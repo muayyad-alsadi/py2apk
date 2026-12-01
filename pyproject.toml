@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "py2apk-compiler"
-version = "0.3.0"
+version = "0.4.0"
 description = "A CLI tool for building Android APKs from Python source trees"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -73,3 +73,11 @@ known-first-party = ["Py2APK"]
 
 [tool.ty.environment]
 extra-paths = ["ty-stubs"]
+
+[tool.ty.analysis]
+strict-equality-semantics = true
+
+[tool.ty.rules]
+missing-type-argument = "error"
+redundant-condition = "error"
+unused-ignore-comment = "error"

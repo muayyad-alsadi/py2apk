@@ -1,8 +1,8 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
-# type-check the compiler package
+# type-check the compiler package and tests
 check:
-    ty check Py2APK
+    ty check --error-on-warning Py2APK tests
 
 # lint the repository
 lint:

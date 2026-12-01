@@ -275,6 +275,7 @@ def _assert_context_managers(test: unittest.TestCase) -> None:
         )
     found = resolve_module("contextlib", Path())
     test.assertIsNotNone(found)
+    assert found is not None
     test.assertEqual(found.name, "contextlib.py")
     test.assertIn("stdlib", found.parts)
 

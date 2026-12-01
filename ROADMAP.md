@@ -35,7 +35,18 @@ possible optimizer for that Smali, not part of the current pipeline.
   SDK surface.
 * `just lint` includes `Py2APK/stdlib` and `templates`. Templates
   ignore listener arguments and the helloworld `if not name`.
-  `just check` typechecks `Py2APK/stdlib`.
+  `just check` typechecks `Py2APK` (including `Py2APK/stdlib`) and `tests`
+  with `--error-on-warning`, `strict-equality-semantics`,
+  `missing-type-argument`, `redundant-condition`, and
+  `unused-ignore-comment`.
+* Remaining `ty 1.0` strictness checks for a follow-up pass: enable
+  `strict-generic-narrowing` (narrowing `tuple`/`dict` lookups in
+  `Py2APK/classfile.py` and `Py2APK/cli_fetch_platform.py`),
+  `unsound-return` (typed boundaries for `struct.unpack_from`, `argparse`
+  handlers, `yaml.safe_load`, and `defusedxml` in `Py2APK/classfile.py`,
+  `Py2APK/cli.py`, and `Py2APK/cli_fetch_platform.py`), and
+  `disjoint-cast` with a `Py2APK/stdlib/**` override (where
+  `cast(int, text[i])` is an intentional JVM `char` codepoint cast).
 * The typed language subset is still the one the templates use, plus
   f-strings and the `java.lang` aliases in the sections below. Keyword
   arguments are not implemented. `try`, `raise`, and `with` compile.

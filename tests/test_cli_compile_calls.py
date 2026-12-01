@@ -256,8 +256,10 @@ class KeywordCallTests(unittest.TestCase):
     def test_rejects_duplicate_keywords_before_lookup(self) -> None:
         expression = ast.parse('builder.show(title="t")').body[0]
         self.assertIsInstance(expression, ast.Expr)
+        assert isinstance(expression, ast.Expr)
         call = expression.value
         self.assertIsInstance(call, ast.Call)
+        assert isinstance(call, ast.Call)
         call.keywords.append(ast.keyword(arg="title", value=ast.Constant(value="u")))
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

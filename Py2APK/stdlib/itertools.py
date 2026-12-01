@@ -17,7 +17,7 @@ def repeat(value: int, times: int) -> Iterator[int]:
         left = left - 1
 
 
-def islice(source: Iterator, stop: int) -> Iterator[int]:
+def islice(source: Iterator[int], stop: int) -> Iterator[int]:
     """Yield ``stop`` values from ``source``.
 
     This is ``islice(iterable, stop)``. ``start`` and ``step`` are not
