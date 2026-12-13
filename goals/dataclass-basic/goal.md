@@ -1,5 +1,12 @@
 # Goal: Lower a basic dataclass
 
+## Chain of Custody (Isnad)
+- **Registered By**: Pending Registration
+- **Spec Audited By**: Pending Spec Audit
+- **Implemented By**: Pending Implementation
+- **Mystery Audited By**: @mystery-auditor | Report: `receipt_dataclass-basic_1797173954`
+
+
 ## Goal Description
 Compile `@dataclass` (and `@dataclasses.dataclass` / `@dataclass()`) with annotated `str`, `int`, `float`, or `bool` fields, zero or more trailing literal defaults, synthesized `__init__` (with positional and keyword default omission), and user methods.
 

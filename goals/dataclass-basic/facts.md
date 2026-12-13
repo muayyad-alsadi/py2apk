@@ -57,3 +57,5 @@ once, so the basic form is a compile-time lowering.
 
 ## Git Pin Points
 - goal claimed: `2583ca4`
+- goal first verification passed: `58180dc`
+- goal last verification passed: `58180dc`
