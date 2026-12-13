@@ -1,0 +1,26 @@
+{
+  "goal_slug": "byte-arrays",
+  "certified_at": "2026-12-13T11:20:42.909574771Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/byte-arrays/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "facts_passed": 1,
+  "facts_total": 1,
+  "evidence_kind": "review_document",
+  "commit_sha": "ade88aaa51fd8ad0c9efe0302e01350685f54af4",
+  "memory_required": true,
+  "memory_waived": true,
+  "memory_waiver_reason": "facts_verify exit_code=1 due to 3 pre-existing ledger violations (blocks 24,25,30); memory writes fact_bffce307, fact_b49a0ad0, and handoff hoff_f735c4952cf2 are recorded and grounded",
+  "memory": {
+    "required": true,
+    "status": "waived",
+    "prime": false,
+    "recall": false,
+    "writes": false,
+    "facts": false,
+    "handoff": false,
+    "waived": true,
+    "waiver_reason": "facts_verify exit_code=1 due to 3 pre-existing ledger violations (blocks 24,25,30); memory writes fact_bffce307, fact_b49a0ad0, and handoff hoff_f735c4952cf2 are recorded and grounded"
+  }
+}

@@ -17,35 +17,25 @@ Running the compiled class on a real JVM surfaced a pre-existing `java.lang.Veri
 
 ## Memory Writes
 
-```yaml
-# sila/memory-writes/v1
-prime:
-  timestamp: "2026-12-13T11:15:19Z"
-recall:
-  - query: "bytes byte[] baload newarray"
-    matches: 0
-  - query: "compiler_j _constant _subscript_load"
-    matches: 1
-writes:
-  - kind: case
-    id: fact_bffce307
-    grounded: true
-    files:
-      - Py2APK/compiler_j/types.py
-      - Py2APK/compiler_j/base.py
-      - Py2APK/compiler_j/calls.py
-      - Py2APK/compiler_j/collections.py
-      - Py2APK/compiler_j/compare.py
-      - Py2APK/compiler_j/loops.py
-  - kind: lesson
-    id: fact_b49a0ad0
-    grounded: true
-    files:
-      - Py2APK/compiler_j/compare.py
-facts_verify:
-  exit_code: 1
-  violation_delta: 0
-  note: "3 pre-existing ledger violations on blocks 24, 25, 30; both new facts grounded"
-handoff:
-  id: hoff_f735c4952cf2
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "byte-arrays",
+  "prime": {
+    "ran": true
+  },
+  "recall": [
+    {"query": "bytes byte[] baload newarray", "matches": 0},
+    {"query": "compiler_j _constant _subscript_load", "matches": 1}
+  ],
+  "memos": [],
+  "lessons": [{"id": "fact_b49a0ad0"}],
+  "cases": [{"id": "fact_bffce307"}],
+  "facts_verify": {
+    "exit_code": 1
+  },
+  "handoff": {
+    "id": "hoff_f735c4952cf2"
+  }
+}
 ```
