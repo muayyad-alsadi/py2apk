@@ -1,5 +1,12 @@
 # Goal: Decode bytes as text
 
+## Chain of Custody (Isnad)
+- **Registered By**: Pending Registration
+- **Spec Audited By**: Pending Spec Audit
+- **Implemented By**: Pending Implementation
+- **Mystery Audited By**: @mystery-auditor | Report: `receipt_bytes-text_1797171848`
+
+
 ## Goal Description
 bytes.decode utf-8 with errors replace
 

@@ -18,3 +18,5 @@ compiler rewrite, like `str` methods. The sample calls
 
 ## Git Pin Points
 - goal claimed: `ddfdb29`
+- goal first verification passed: `b8b5487`
+- goal last verification passed: `b8b5487`
