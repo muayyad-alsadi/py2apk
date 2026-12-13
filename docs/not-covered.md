@@ -73,7 +73,7 @@ Jasmin bytecode without Java 16/17 `Record` or `PermittedSubclasses`
 attributes, `java.lang.Record` requires Android API 34+, and wrapping
 elements in union records would break direct Java collection interop.
 An empty `[]` or `{}` has no type to
-choose. A tuple value is rejected. `bytes` (`b"..."`) compiles to `byte[]` (`[B`), but item assignment (`b[0] = 1`), slicing (`b[:1]`), `for` iteration, `==`/`!=`, `+`, and `bytearray` stay rejected. A set literal
+choose. A tuple value is rejected. `bytes` (`b"..."`) compiles to `byte[]` (`[B`) and supports `.decode("utf-8")` with `errors="strict"` or `errors="replace"`, but other encodings, other `errors` modes, other `bytes` methods, item assignment (`b[0] = 1`), slicing (`b[:1]`), `for` iteration, `==`/`!=`, `+`, and `bytearray` stay rejected. A set literal
 compiles to `HashSet`. Still rejected: `in`, `for x in s`, `add`,
 `remove`, `set()`, `frozenset`, an empty set, and `set[T]`. A set
 does not promise iteration order, and a non-hashable element is not

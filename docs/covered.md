@@ -116,7 +116,11 @@ it. A same-type tuple is an array, the same as a list literal.
 `size`. A set is not an array. `bytes` and `b"..."` literals compile to
 a Java `byte[]` (`[B`); an index read masks `baload` with `sipush 255`
 and `iand` to an `int` in `0..255`, and `len` and `if` use
-`arraylength`. A mixed tuple and a complex number do not compile.
+`arraylength`. `data.decode("utf-8")` (default `errors="strict"`) and
+`data.decode("utf-8", errors="replace")` decode UTF-8 to `str` using
+`java.nio.charset.CharsetDecoder` with `CodingErrorAction.REPORT` or
+`CodingErrorAction.REPLACE`. A mixed tuple and a complex number do not
+compile.
 
 ## for
 

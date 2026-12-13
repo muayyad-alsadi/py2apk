@@ -346,3 +346,143 @@ class BytesLoweringTests(unittest.TestCase):
         for label, source, expected in cases:
             with self.subTest(case=label):
                 _expect_compile_error(self, source, expected)
+
+    def test_lowers_bytes_decode_utf8_strict_and_replace(self) -> None:
+        jasmin = _compiled_class(
+            "\n".join(
+                (
+                    "class Host:",
+                    "    def strict_default(self, data: bytes) -> str:",
+                    '        return data.decode("utf-8")',
+                    "",
+                    "    def strict_no_args(self, data: bytes) -> str:",
+                    "        return data.decode()",
+                    "",
+                    "    def strict_kw(self, data: bytes) -> str:",
+                    '        text = data.decode(encoding="utf-8", errors="strict")',
+                    "        return text.upper()",
+                    "",
+                    "    def replace_kw(self, data: bytes) -> str:",
+                    '        return data.decode("utf-8", errors="replace")',
+                    "",
+                    "    def replace_pos(self, data: bytes) -> str:",
+                    '        return data.decode("utf-8", "replace")',
+                    "",
+                    "    def literal_replace(self) -> str:",
+                    '        return b"hi".decode(errors="replace")',
+                    "",
+                )
+            )
+        )
+        self.assertIn("java/lang/String", jasmin)
+        self.assertNotIn("unsupported builtin", jasmin)
+        self.assertIn(
+            "invokestatic java/nio/ByteBuffer/wrap([B)Ljava/nio/ByteBuffer;",
+            jasmin,
+        )
+        self.assertIn(
+            "invokestatic java/nio/charset/Charset/forName"
+            "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+            jasmin,
+        )
+        self.assertIn(
+            "getstatic java/nio/charset/CodingErrorAction/REPORT "
+            "Ljava/nio/charset/CodingErrorAction;",
+            jasmin,
+        )
+        self.assertIn(
+            "getstatic java/nio/charset/CodingErrorAction/REPLACE "
+            "Ljava/nio/charset/CodingErrorAction;",
+            jasmin,
+        )
+        self.assertIn(
+            "invokevirtual java/nio/CharBuffer/toString()Ljava/lang/String;",
+            jasmin,
+        )
+        self.assertIn(
+            "invokevirtual java/lang/String/toUpperCase()Ljava/lang/String;",
+            jasmin,
+        )
+
+    def test_rejects_unsupported_bytes_decode_calls(self) -> None:
+        cases = (
+            (
+                "latin1",
+                _class_source('text = data.decode("latin-1")', params="data: bytes"),
+                "bytes.decode only supports 'utf-8'",
+            ),
+            (
+                "ascii",
+                _class_source('text = data.decode("ascii")', params="data: bytes"),
+                "bytes.decode only supports 'utf-8'",
+            ),
+            (
+                "dynamic_encoding",
+                _class_source(
+                    "text = data.decode(enc)",
+                    params="data: bytes, enc: str",
+                ),
+                "bytes.decode only supports 'utf-8'",
+            ),
+            (
+                "ignore_kw",
+                _class_source(
+                    'text = data.decode("utf-8", errors="ignore")',
+                    params="data: bytes",
+                ),
+                "bytes.decode errors must be 'strict' or 'replace'",
+            ),
+            (
+                "ignore_pos",
+                _class_source(
+                    'text = data.decode("utf-8", "ignore")',
+                    params="data: bytes",
+                ),
+                "bytes.decode errors must be 'strict' or 'replace'",
+            ),
+            (
+                "dynamic_errors",
+                _class_source(
+                    'text = data.decode("utf-8", errors=mode)',
+                    params="data: bytes, mode: str",
+                ),
+                "bytes.decode errors must be 'strict' or 'replace'",
+            ),
+            (
+                "too_many_args",
+                _class_source(
+                    'text = data.decode("utf-8", "strict", "extra")',
+                    params="data: bytes",
+                ),
+                "bytes.decode takes at most 2 arguments",
+            ),
+            (
+                "encoding_overlap",
+                _class_source(
+                    'text = data.decode("utf-8", encoding="utf-8")',
+                    params="data: bytes",
+                ),
+                "keyword argument 'encoding' overlaps a positional argument",
+            ),
+            (
+                "errors_overlap",
+                _class_source(
+                    'text = data.decode("utf-8", "strict", errors="replace")',
+                    params="data: bytes",
+                ),
+                "keyword argument 'errors' overlaps a positional argument",
+            ),
+            (
+                "unknown_kw",
+                _class_source('text = data.decode(foo="bar")', params="data: bytes"),
+                "unknown keyword argument 'foo'",
+            ),
+            (
+                "other_bytes_method",
+                _class_source("out = data.upper()", params="data: bytes"),
+                "unsupported bytes method upper",
+            ),
+        )
+        for label, source, expected in cases:
+            with self.subTest(case=label):
+                _expect_compile_error(self, source, expected)

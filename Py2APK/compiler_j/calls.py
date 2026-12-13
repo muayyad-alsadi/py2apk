@@ -426,6 +426,101 @@ def _type_string_call(compiler: _CallsMixin, node: ast.Call) -> str | None:
     return _STRING
 
 
+def _lower_bytes_call(compiler: _CallsMixin, node: ast.Call) -> str:
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "decode":
+        attr = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        raise compiler.error(node, f"unsupported bytes method {attr}")
+    action = _bytes_decode_mode(compiler, node)
+    _emit_bytes_decode(compiler, action)
+    return _STRING
+
+
+def _type_bytes_call(compiler: _CallsMixin, node: ast.Call) -> str | None:
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "decode":
+        return None
+    _ = _bytes_decode_mode(compiler, node)
+    return _STRING
+
+
+def _bytes_decode_mode(compiler: _CallsMixin, node: ast.Call) -> str:
+    problem = _keyword_problem(node)
+    if problem is not None:
+        raise compiler.error(node, problem)
+    if len(node.args) > 2:
+        raise compiler.error(node, "bytes.decode takes at most 2 arguments")
+    encoding_node: ast.expr | None = node.args[0] if len(node.args) >= 1 else None
+    errors_node: ast.expr | None = node.args[1] if len(node.args) >= 2 else None
+    for keyword in node.keywords:
+        if keyword.arg == "encoding":
+            if encoding_node is not None:
+                raise compiler.error(
+                    node, "keyword argument 'encoding' overlaps a positional argument"
+                )
+            encoding_node = keyword.value
+            continue
+        if keyword.arg == "errors":
+            if errors_node is not None:
+                raise compiler.error(
+                    node, "keyword argument 'errors' overlaps a positional argument"
+                )
+            errors_node = keyword.value
+            continue
+        raise compiler.error(node, f"unknown keyword argument {keyword.arg!r}")
+    if encoding_node is not None:
+        encoding = compiler._literal_str(encoding_node)
+        if encoding != "utf-8":
+            raise compiler.error(
+                encoding_node, "bytes.decode only supports 'utf-8'"
+            )
+    if errors_node is None:
+        return "REPORT"
+    errors = compiler._literal_str(errors_node)
+    if errors == "strict":
+        return "REPORT"
+    if errors == "replace":
+        return "REPLACE"
+    raise compiler.error(
+        errors_node, "bytes.decode errors must be 'strict' or 'replace'"
+    )
+
+
+def _emit_bytes_decode(compiler: _CallsMixin, action: str) -> None:
+    coding_action = (
+        f"java/nio/charset/CodingErrorAction/{action} "
+        "Ljava/nio/charset/CodingErrorAction;"
+    )
+    compiler._instruction(
+        "invokestatic java/nio/ByteBuffer/wrap([B)Ljava/nio/ByteBuffer;"
+    )
+    compiler._instruction('ldc "UTF-8"')
+    compiler._instruction(
+        "invokestatic java/nio/charset/Charset/forName"
+        "(Ljava/lang/String;)Ljava/nio/charset/Charset;"
+    )
+    compiler._instruction(
+        "invokevirtual java/nio/charset/Charset/newDecoder"
+        "()Ljava/nio/charset/CharsetDecoder;"
+    )
+    compiler._instruction(f"getstatic {coding_action}")
+    compiler._instruction(
+        "invokevirtual java/nio/charset/CharsetDecoder/onMalformedInput"
+        "(Ljava/nio/charset/CodingErrorAction;)Ljava/nio/charset/CharsetDecoder;"
+    )
+    compiler._instruction(f"getstatic {coding_action}")
+    compiler._instruction(
+        "invokevirtual java/nio/charset/CharsetDecoder/onUnmappableCharacter"
+        "(Ljava/nio/charset/CodingErrorAction;)Ljava/nio/charset/CharsetDecoder;"
+    )
+    compiler._instruction("swap")
+    compiler._instruction(
+        "invokevirtual java/nio/charset/CharsetDecoder/decode"
+        "(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;"
+    )
+    compiler._instruction(
+        "invokevirtual java/nio/CharBuffer/toString()Ljava/lang/String;"
+    )
+
+
 def _str_join_signature(
     compiler: _CallsMixin, node: ast.Call, arguments: tuple[str, ...]
 ) -> _MethodSignature | None:
@@ -822,6 +917,8 @@ class _CallsMixin(_CompilerBase):
             )
             return signature.result
         receiver_type = self._expression(node.func.value)
+        if receiver_type == "[B":
+            return _lower_bytes_call(self, node)
         if not receiver_type.startswith("L"):
             raise self.error(
                 node, f"method receiver must be an object, got {receiver_type}"
@@ -931,6 +1028,8 @@ class _CallsMixin(_CompilerBase):
             if typed is not None:
                 return typed
             receiver = self._type_of(node.func.value)
+            if receiver == "[B":
+                return _type_bytes_call(self, node)
             if receiver.startswith("L"):
                 owner = _internal_name(receiver)
                 method_name = _java_method_name(owner, node.func.attr)
