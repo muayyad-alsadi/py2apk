@@ -33,6 +33,14 @@ A field is an annotated name with no initializer. Assign it in
 `onCreate` or `__init__`. One base is allowed. If that base is an
 interface, the class implements it.
 
+`@dataclass` (also `@dataclass()` and `@dataclasses.dataclass` after
+`from dataclasses import dataclass` or `import dataclasses`) lowers at
+compile time without compiling host `dataclasses.py`. Annotated `str`,
+`int`, `float`, and `bool` fields may have zero or more trailing literal
+defaults (including unary `-` on numbers). The compiler emits `<init>`
+assigning each field, keeps normal user methods, and fills omitted
+trailing defaults on both positional and keyword constructor calls.
+
 ```python
 class RefreshClickListener(View.OnClickListener):
     activity: MainActivity

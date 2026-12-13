@@ -35,9 +35,66 @@ class LocalType:
     generators: dict[str, str] = field(default_factory=dict)
     fields: dict[str, str] = field(default_factory=dict)
     constructor_names: tuple[str, ...] = ()
+    constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
 
 
 _STRING = "Ljava/lang/String;"
+
+_DATACLASS_MODULE = "dataclasses"
+
+_DATACLASS_DECORATOR = "dataclasses/dataclass"
+
+_DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "Z"})
+
+
+def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
+    if len(node.decorator_list) != 1:
+        return False
+    decorator = node.decorator_list[0]
+    if isinstance(decorator, ast.Call):
+        if decorator.args or decorator.keywords:
+            return False
+        decorator = decorator.func
+    if isinstance(decorator, ast.Name):
+        return imports.get(decorator.id) == _DATACLASS_DECORATOR
+    if isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name):
+        return (
+            decorator.attr == "dataclass"
+            and imports.get(decorator.value.id) == _DATACLASS_MODULE
+        )
+    return False
+
+
+def _match_numeric_literal(
+    raw: object, descriptor: str, *, negate: bool
+) -> ast.Constant | None:
+    if isinstance(raw, bool):
+        return None
+    if descriptor == "I" and isinstance(raw, int):
+        return ast.Constant(-raw if negate else raw)
+    if descriptor == "F" and isinstance(raw, int | float):
+        number = float(raw)
+        return ast.Constant(-number if negate else number)
+    return None
+
+
+def _dataclass_default_constant(
+    value: ast.expr, descriptor: str
+) -> ast.Constant | None:
+    if (
+        isinstance(value, ast.UnaryOp)
+        and isinstance(value.op, ast.USub)
+        and isinstance(value.operand, ast.Constant)
+    ):
+        return _match_numeric_literal(value.operand.value, descriptor, negate=True)
+    if not isinstance(value, ast.Constant):
+        return None
+    raw = value.value
+    if descriptor == "Z":
+        return ast.Constant(raw) if isinstance(raw, bool) else None
+    if descriptor == _STRING:
+        return ast.Constant(raw) if isinstance(raw, str) else None
+    return _match_numeric_literal(raw, descriptor, negate=False)
 
 _BUILTIN_TYPES = {
     "int": "I",

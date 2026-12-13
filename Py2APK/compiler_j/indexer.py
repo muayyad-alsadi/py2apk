@@ -14,15 +14,18 @@ from Py2APK.compiler_j.generators import (
 )
 from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
+    _DATACLASS_DECORATOR,
     _JAVA_ITERATOR,
     _PY2APK_CALLABLE,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
     _callable_parts,
+    _dataclass_default_constant,
     _descriptor,
     _function_type,
     _internal_name,
+    _is_dataclass_def,
     _listed_element,
     _MethodSignature,
     _package_for,
@@ -143,23 +146,31 @@ def _index_class(
         else None
     )
     base = base_type[1:-1] if base_type and base_type.startswith("L") else base_type
+    is_dataclass = _is_dataclass_def(node, imports)
     constructor: tuple[str, ...] = ()
     constructor_names: tuple[str, ...] = ()
+    constructor_defaults: dict[str, ast.Constant] = {}
+    dc_params: list[str] = []
+    dc_names: list[str] = []
     methods: dict[str, _MethodSignature] = {}
     generators: dict[str, str] = {}
     fields: dict[str, str] = {}
     serial = 0
     context_serial = 0
     for item in node.body:
-        if (
-            isinstance(item, ast.AnnAssign)
-            and isinstance(item.target, ast.Name)
-            and item.value is None
-            and item.annotation is not None
-        ):
-            fields[item.target.id] = _type_from_expr(
-                item.annotation, imports, internal, node.name
+        if isinstance(item, ast.AnnAssign):
+            _index_class_field(
+                item,
+                imports,
+                internal,
+                node.name,
+                is_dataclass,
+                fields,
+                dc_params,
+                dc_names,
+                constructor_defaults,
             )
+            continue
         if not isinstance(item, ast.FunctionDef):
             continue
         parameters, parameter_names = _annotated_parameters(
@@ -193,6 +204,9 @@ def _index_class(
             methods[item.name] = _MethodSignature(
                 parameters, result, owner=internal, parameter_names=parameter_names
             )
+    if is_dataclass and not constructor:
+        constructor = tuple(dc_params)
+        constructor_names = tuple(dc_names)
     found[internal] = LocalType(
         internal,
         base,
@@ -201,6 +215,7 @@ def _index_class(
         generators,
         fields,
         constructor_names=constructor_names,
+        constructor_defaults=constructor_defaults,
     )
 
 
@@ -219,6 +234,61 @@ def _annotated_parameters(
     return parameters, names
 
 
+def _index_class_field(
+    item: ast.AnnAssign,
+    imports: dict[str, str],
+    internal: str,
+    class_name: str,
+    is_dataclass: bool,
+    fields: dict[str, str],
+    dc_params: list[str],
+    dc_names: list[str],
+    constructor_defaults: dict[str, ast.Constant],
+) -> None:
+    if not isinstance(item.target, ast.Name) or item.annotation is None:
+        return
+    if item.value is not None and not is_dataclass:
+        return
+    descriptor = _type_from_expr(item.annotation, imports, internal, class_name)
+    if item.value is not None:
+        default = _dataclass_default_constant(item.value, descriptor)
+        if default is None:
+            return
+        constructor_defaults[item.target.id] = default
+    fields[item.target.id] = descriptor
+    if is_dataclass:
+        dc_params.append(descriptor)
+        dc_names.append(item.target.id)
+
+
+def _collect_from_import(
+    statement: ast.ImportFrom, package: str, imports: dict[str, str]
+) -> None:
+    if statement.level:
+        if statement.level != 1 or not statement.module:
+            return
+        for alias in statement.names:
+            if alias.name == statement.module:
+                imports[alias.asname or alias.name] = "/".join(
+                    filter(None, (package, alias.name))
+                )
+        return
+    if statement.module is None:
+        return
+    if statement.module in {"collections.abc", "typing"}:
+        _collect_type_alias(statement, imports)
+        return
+    if statement.module == "dataclasses":
+        for alias in statement.names:
+            if alias.name == "dataclass":
+                imports[alias.asname or alias.name] = _DATACLASS_DECORATOR
+        return
+    module = statement.module.replace(".", "/")
+    for alias in statement.names:
+        if alias.name != "*":
+            imports[alias.asname or alias.name] = f"{module}/{alias.name}"
+
+
 def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
     imports: dict[str, str] = {}
     statements = list(tree.body)
@@ -231,26 +301,7 @@ def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
             statements.extend(statement.body)
     for statement in statements:
         if isinstance(statement, ast.ImportFrom):
-            if statement.level:
-                if statement.level != 1 or not statement.module:
-                    continue
-                for alias in statement.names:
-                    if alias.name != statement.module:
-                        continue
-                    local_name = alias.asname or alias.name
-                    imports[local_name] = "/".join(filter(None, (package, alias.name)))
-                continue
-            if statement.module is None:
-                continue
-            if statement.module in {"collections.abc", "typing"}:
-                _collect_type_alias(statement, imports)
-                continue
-            module = statement.module.replace(".", "/")
-            for alias in statement.names:
-                if alias.name == "*":
-                    continue
-                local_name = alias.asname or alias.name
-                imports[local_name] = f"{module}/{alias.name}"
+            _collect_from_import(statement, package, imports)
         elif isinstance(statement, ast.Import):
             for alias in statement.names:
                 local_name = alias.asname or alias.name.split(".", 1)[0]

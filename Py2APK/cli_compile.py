@@ -64,12 +64,15 @@ def _imported_modules(source: Path) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.extend(
-                alias.name for alias in node.names if alias.name not in {"typing", "collections.abc"}
+                alias.name
+                for alias in node.names
+                if alias.name not in {"typing", "collections.abc", "dataclasses"}
             )
         elif (
             isinstance(node, ast.ImportFrom)
             and node.level == 0
-            and node.module not in {None, "__future__", "typing", "collections.abc"}
+            and node.module
+            not in {None, "__future__", "typing", "collections.abc", "dataclasses"}
         ):
             names.append(node.module)
     return names
