@@ -44,34 +44,51 @@ For the full list, run `just` without arguments.
     `--signatures-only` or `--token-budget=2000` to keep it short.
   - `ripwire . --callers=SYM` and `--callees=SYM`: one hop up or down.
   - `ripwire . --impact=SYM`: the blast radius, before you change SYM.
-- Agents SHOULD act (new files, edits, refactors, deletes, downloads) by
-  batching tasks into one `.agents/ap.py --verify <<'YML'` call. When you
-  act in another way, say why in your report. See
+- Agents MUST make all file creates, edits, refactors, and deletes
+  through `.agents/ap.py <<'YML'`. Do not fall back to native file-edit
+  or `rm` tools unless `ap.py` itself fails to run; if you depart, quote
+  the error in your report. See
   [docs/agents/ansible.md](docs/agents/ansible.md) for details and `just
   roles` for available roles.
-  - **One round trip:** put all related edits, deletes, validations, and
-    assertions in one batch. `--verify` applies once and reruns `--check`
-    in the same process (fails if `--check` still changes anything).
+  - **One round trip:** put all related edits, deletes, and validations in
+    one batch.
   - **Safe deletes:** MUST use `file: {path: P, state: absent}`, never
     `rm -rf`.
-  - **Literal edits:** prefer `text_replace` (`old_text`/`new_text` with
-    `!unsafe` for short, unindented edits; `old`/`new` files + `--cleanup "$d"`
-    for large or indented multi-line blocks). Note that YAML `|2` strips 2
-    spaces past the parent key, so any leading code spaces must be added on top
-    of that—use `old`/`new` files instead of counting spaces. It reports
-    `Changed 0` when the new text is already present and otherwise fails loudly
-    on 0 or 2+ matches (printing an indent-shift hint when only indentation
-    differs).
+  - **Literal edits (fast, in-process):** use the `- text_replace:`
+    action directly (`old_text`/`new_text` with `!unsafe` for short,
+    unindented edits; `new_text: ""` deletes a block; `old`/`new` files +
+    `--cleanup "$d"` for large or indented multi-line blocks). Note that
+    YAML `|2` strips 2 spaces past the parent key, so add leading code
+    spaces on top of that—or use `old`/`new` files instead of counting
+    spaces. `text_replace` runs in-process (~0.8 s), fails loudly on 0 or
+    2+ matches (printing an indent-shift hint when only indentation
+    differs), and supports `validate: 'python3 -m py_compile %s'` before
+    atomic write.
   - **Python refactors:** use `py_refactor` (`rename`, `move`, `signature`,
     `extract`, `inline`, `imports`, `use_function`, `local_to_field`,
     `introduce_factory`) and `py_restructure` (`pattern` -> `goal`).
-  - **Validate & assert:** use `validate:` (`python3 -m py_compile %s`,
-    `json.tool`, or `xmllint --noout %s`) where supported. End each batch with an `assert`
-    (`when: not ansible_check_mode`) checking what changed and what was
-    skipped.
+  - **Validate vs `--verify`:** always pass `validate: 'python3 -m py_compile %s'`
+    on `.py` `copy` and `text_replace` tasks (catches syntax errors before
+    tests). Pass `--verify` when a batch includes `lineinfile`,
+    `blockinfile`, `replace`, or AST refactors (`py_refactor`,
+    `py_restructure`); plain `.agents/ap.py <<'YML'` is enough for pure
+    `copy`/`text_replace`/`file` batches.
 
 ```bash
-# Daily batch: create, edit, refactor, delete, and assert in one round trip
+# Fast literal Python edit + delete (in-process text_replace + py_compile)
+.agents/ap.py <<'YML'
+- text_replace:
+    validate: 'python3 -m py_compile %s'
+    edits:
+      - path: Py2APK/cli_build.py
+        old_text: !unsafe 'return err'
+        new_text: !unsafe 'return f"build: {err}"'
+      - path: README.md
+        old_text: !unsafe "## Draft\n"
+        new_text: ""
+YML
+
+# Stateful batch (lineinfile, blockinfile, refactors): use --verify
 .agents/ap.py --verify <<'YML'
 - copy:
     dest: Py2APK/notes.py
@@ -81,8 +98,8 @@ For the full list, run `just` without arguments.
       """Notes helper."""
       PORT = 8080
   register: created
-- include_role: {name: text_replace}
-  vars:
+- text_replace:
+    validate: 'python3 -m py_compile %s'
     edits:
       - path: Py2APK/cli_build.py
         old_text: !unsafe 'return err'
