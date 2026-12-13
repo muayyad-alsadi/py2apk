@@ -67,6 +67,8 @@ max-complexity = 20
 "ty-stubs/**" = ["A001"]
 "Py2APK/cli_*.py" = ["T201", "S603"]
 "Py2APK/jar_index.py" = ["S608"]
+".agents/ap_hack.py" = ["A002", "BLE001", "PERF203", "PTH", "S102", "S110", "S301", "S302", "SIM105", "T201"]
+".agents/ansible_callback_plugins/**" = ["ARG002"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["Py2APK"]

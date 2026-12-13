@@ -1,11 +1,151 @@
 # AGENTS.md
 
-Operational guidance for humans and coding agents working in this repo: file
-structure, commands, artifact policy, boundaries, current state.
-
+Rules for agents that work in this repo. 
 For *why* the system is designed this way — see [README.md](README.md).
 
 For *what comes next* — see [ROADMAP.md](ROADMAP.md).
+
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are used as in
+RFC 2119 and RFC 8174. When you depart from a SHOULD, say so and why in the PR.
+
+## Agent Language
+
+Agent must write in ASD-STE100 Simplified Technical English. Use short sentences.
+Agent must write for readers who use English as a second language.
+Agent must write clearly, as one human talking to another human.
+
+## Commands
+
+The `justfile` is the one workflow for people, agents, and CI. You MUST run
+housekeeping through `just`. If no recipe covers a task, add one first.
+
+```bash
+just check
+just lint
+just publish
+```
+
+For the full list, run `just` without arguments.
+
+
+## Required reading
+
+- Before you edit any `.py` file, you MUST read
+  [docs/agents/golang.md](docs/agents/python.md). After you edit, you MUST
+  run `just lint`.
+- You MUST NOT run `rg`, `grep`, `find`, `git grep`, or `ls -R`, and you
+  MUST NOT search the code or the docs in any other way, until you have
+  run ripwire for the same question. Use another tool only when ripwire
+  does not answer it, and say so in your report. Ripwire searches the
+  code and the docs of this repo. For more, read
+  [docs/agents/ripwire.md](docs/agents/ripwire.md).
+  - `ripwire . --recall="<topic>"`: find the doc sections on a topic.
+  - `ripwire . --for="<task>"`: find the code a task touches. Add
+    `--signatures-only` or `--token-budget=2000` to keep it short.
+  - `ripwire . --callers=SYM` and `--callees=SYM`: one hop up or down.
+  - `ripwire . --impact=SYM`: the blast radius, before you change SYM.
+- Agents SHOULD act (new files, edits, refactors, deletes, downloads) by
+  batching tasks into one `.agents/ap.py --verify <<'YML'` call. When you
+  act in another way, say why in your report. See
+  [docs/agents/ansible.md](docs/agents/ansible.md) for details and `just
+  roles` for available roles.
+  - **One round trip:** put all related edits, deletes, validations, and
+    assertions in one batch. `--verify` applies once and reruns `--check`
+    in the same process (fails if `--check` still changes anything).
+  - **Safe deletes:** MUST use `file: {path: P, state: absent}`, never
+    `rm -rf`.
+  - **Literal edits:** prefer `text_replace` (`old_text`/`new_text` with
+    `!unsafe` for short edits; `old`/`new` files + `--cleanup "$d"` for
+    large blocks). It fails loudly on 0 or 2+ matches and is idempotent.
+  - **Python refactors:** use `py_refactor` (`rename`, `move`, `signature`,
+    `extract`, `inline`, `imports`, `use_function`, `local_to_field`,
+    `introduce_factory`) and `py_restructure` (`pattern` -> `goal`).
+  - **Validate & assert:** use `validate:` (`python3 -m py_compile %s`,
+    `json.tool`, or `xmllint --noout %s`) where supported. End each batch with an `assert`
+    (`when: not ansible_check_mode`) checking what changed and what was
+    skipped.
+
+```bash
+# Daily batch: create, edit, refactor, delete, and assert in one round trip
+.agents/ap.py --verify <<'YML'
+- copy:
+    dest: Py2APK/notes.py
+    force: false
+    validate: 'python3 -m py_compile %s'
+    content: !unsafe |2
+      """Notes helper."""
+      PORT = 8080
+  register: created
+- include_role: {name: text_replace}
+  vars:
+    edits:
+      - path: Py2APK/cli_build.py
+        old_text: !unsafe 'return err'
+        new_text: !unsafe 'return f"build: {err}"'
+- lineinfile: {path: .env, regexp: '^PORT=', line: 'PORT=8080', create: true}
+- blockinfile:
+    path: README.md
+    marker: '<!-- {mark} ap: notes -->'
+    insertafter: EOF
+    block: !unsafe |2
+      ## Notes
+- include_role: {name: py_refactor}
+  vars: {op: rename, path: Py2APK/cli_build.py, symbol: 'run_build:apk', to: apk_path}
+- include_role: {name: py_restructure}
+  vars: {pattern: 'legacy_add(${a}, ${b})', goal: '(${a} + ${b})'}
+- file: {path: tmp/old.txt, state: absent}
+- debug: {msg: "skipped optional step"}
+  when: false
+  register: optional_step
+- assert:
+    that:
+      - "created.changed or 'PORT = 8080' in lookup('file', 'Py2APK/notes.py')"
+      - "'build: {err}' in lookup('file', 'Py2APK/cli_build.py')"
+      - "optional_step is skipped"
+    fail_msg: batch result mismatch
+  when: not ansible_check_mode
+YML
+```
+
+  - **Secondary — escaping & mixing Ansible variables:** when a task uses
+    inline `replace`/`lineinfile` or mixes Ansible vars with literal
+    `{{ }}`:
+    - Pure literal code (no Ansible vars): wrap with `!unsafe '...'` or
+      `!unsafe |2`. For `replace`, escape with `regex_escape` and double
+      backslashes.
+    - Ansible vars + literal `{{ }}`: never use `!unsafe`; use
+      `{% raw %}...{% endraw %}` (short) or `template` with
+      `variable_start_string: '[['` / `variable_end_string: ']]'`.
+
+```bash
+.agents/ap.py --verify -e "port=8080" <<'YML'
+- lineinfile:
+    path: config.tmpl
+    search_string: !unsafe 'host={{ .Host }}'
+    line: "host={% raw %}{{ .Host }}{% endraw %}:{{ port }}"
+- replace:
+    path: Py2APK/example.py
+    regexp: '{{ old | regex_escape }}'
+    replace: '{{ new.replace("\\", "\\\\") }}'
+  vars:
+    old: !unsafe 'fmt = "a\\nb"'
+    new: !unsafe 'fmt = "a\\r\\nb"'
+YML
+```
+
+- Sila searches shared memory: lessons, fixes, and decisions from past
+  sessions in this project and in other projects. When you are stuck on an
+  error, or before you design a fix, you MUST search Sila first. Another Go
+  project may have met the same problem.
+  - `sila recall "<error text>"`: find how this error was fixed before.
+  - `sila search "<q>" --omni`: search past sessions and docs.
+  - `sila lesson "<symptom>" --cause=... --fix=...`: record a new fix.
+  - `sila prime`: start a session, list the goals.
+- Before you create or work on a goal under `goals/`, or write to project
+  memory, you MUST read [docs/agents/sila.md](docs/agents/sila.md).
+- Ripwire answers "where is it in this repo?". Sila answers "did we solve
+  this before, in any project?". Use both before you search by hand.
+
 
 ## Repository layout
 
@@ -98,7 +238,9 @@ just lint
 `just check` typechecks `Py2APK` with ty. `just lint` runs Ruff on the
 repository, including `Py2APK/stdlib` and `templates`.
 
-Run the standard-library test suite from the repository root:
+For quick edits, use fast checks (`just check`, `just lint`, or one
+targeted test file) instead of the full suite. Run the full test suite
+once before finishing:
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -148,50 +290,3 @@ Run `./clean.sh` to remove the setuptools-generated `build/` and
 - Do not commit generated or downloaded build artifacts.
 - Do not nest the success path under a passing `if`. Return from the
   failing guard instead.
-
-<!-- sila:begin (managed by sila; content inside is regenerated by `sila install` / `sila agents sync`) -->
-<!-- sila:meta rev=1 scope=core hash=59cb217132170414 -->
-## 0. Safety Rails (NEVER Do This)
-- No unprompted remote push: Local commits are autonomous; remote push requires user consent.
-- No unauthorized repo creation or re-homing: NEVER run 'gh repo create' or push external specs to personal namespaces; fail closed on auth hurdles.
-
-## 1. Working Relationship & Discipline
-- Concise and direct.
-- Terminal Markdown: Keep visible line and table width under 80 chars; no hard breaks inside bullets or links.
-- Decision Brief & `/adoo` Receipts: Lead with 1-line verdict ("X happens because Y, confirmed by Z"), compact receipt/risk table, file links, and a 1-line next action at the end (never bury actions or questions in prose). No 1-5 scores.
-- Verified Repo Runbook Primacy: Never guess commands; verify exit code 0 locally.
-- Closed-Loop Goal Attribution (6 Steps) for `goals/<slug>/`:
-  1. Check every completed task `- [x]` in `goals/<slug>/plan.md`.
-  2. Write markdown evidence with a standalone `Verdict: PASS` line.
-  3. Commit with `(goals/<slug>/goal.md)` or `[goal: <slug>]` under `feat:`, `fix:`, `refactor:`, `perf:`, or `chore:` (`docs:`/`test:` ignored).
-  4. Certify via `sila goals certify <slug> --evidence=goals/<slug>/evidence.md` or `sila goals audit <slug>`.
-  5. Run `sila goals` to reconcile `goals/README.md` and commit receipts.
-  6. Verify `sila goals --json` reports `status: "implemented"`, `verification_status: "verified"`, `unverified_count: 0`, and clean `git status`.
-
-## Sila Trigger Contract
-
-Memory writes are required by the goal contract and enforced by `sila gate`.
-- `sila prime` (start) → briefing + goals.
-- `sila recall "<symptom>"` (stuck) → prior resolutions.
-- `sila memo "<directive>" --files=...` (decision) → grounded directive.
-- `sila lesson "<symptom>" --cause=... --fix=...` (solved) → grounded lesson.
-- `sila case "<intent>" --approach=... --invariant=...` (pattern) → case record.
-- `sila facts verify` (grounding) → file/ledger evidence.
-- `sila gate` (before commit) → deterministic quality receipt.
-- `sila handoff "<summary>" --open=...` (end) → handoff record.
-- `sila sync` (after changes) → cross-harness continuity.
-- `sila salam`, `sila guide`, `docs/reference.md` → detail.
-- Prior research/specs (BEFORE grep/find): `sila search "<q>" --omni` (`omni_search`), `sila search expand <id>` (`get_message_context`), `sila doc search "<q>"` (`search_docs`).
-- Activity/domains/review/skills: `sila standup last 24h`, `sila digest --since=24h`, `sila recap`; `sila guide` (`get_operational_guidebook`), `sila learn`, `sila persona`, `sila hire --for-goal=<slug>`, `sila audit` (`audit_goal`), `sila skill` (`skill_search`, `skill_load`).
-- Symbols/decisions: `sila edit-check --symbol=<sym>`, `sila safe-delete --symbol=<sym>`, `sila note --symbol=<sym>`, `sila decision` (`create_decision`), `sila vision triage`.
-
----
-
-## Stack-Specific Standards (Python)
-
-- Type Hinting & Mypy: Full PEP 484 type annotations on all function signatures; enforce strict typing.
-- Pure Functions: Prefer dataclasses, pydantic frozen models, and pure transformations over deep mutable class hierarchies.
-- Resource Management: Always use context managers ('with' statements) for file and network handles.
-
----
-<!-- sila:end -->
