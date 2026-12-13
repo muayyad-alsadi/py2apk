@@ -72,7 +72,9 @@ For the full list, run `just` without arguments.
     tests). Pass `--verify` when a batch includes `lineinfile`,
     `blockinfile`, `replace`, or AST refactors (`py_refactor`,
     `py_restructure`); plain `.agents/ap.py <<'YML'` is enough for pure
-    `copy`/`text_replace`/`file` batches.
+    `copy`/`text_replace`/`file` batches. During `--verify` pass 2, `ap.py`
+    automatically skips `assert` and read-only (`changed_when: false`)
+    `command`/`shell` tasks so they run only once.
 
 ```bash
 # Fast literal Python edit + delete (in-process text_replace + py_compile)

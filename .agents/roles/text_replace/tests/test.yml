@@ -63,6 +63,21 @@
             new_text: !unsafe "def broken(:\n"
       register: bad_val
       failed_when: false
+    - name: --verify skips assert and read-only command tasks on pass 2 automatically
+      command:
+        argv: [.agents/ap.py, --verify, -e, 'p={{ tmp.path }}/verify.txt', -e, 'c={{ tmp.path }}/verify.count']
+        stdin: !unsafe |2
+          - copy: {dest: '{{ p }}', content: "ok\n"}
+            register: v_copy
+          - shell: 'printf x >> {{ c }}'
+            changed_when: false
+            check_mode: false
+          - assert:
+              that:
+                - v_copy.changed
+              fail_msg: expected apply pass to change file
+      register: verify_run
+      changed_when: false
     - stat: {path: '{{ tmp.path }}/b_link.py', follow: false}
       register: link_stat
     - assert:
@@ -75,6 +90,8 @@
           - "'import sys' not in lookup('file', tmp.path ~ '/b.py')"
           - "'validate failed' in bad_val.msg"
           - "'import json' in lookup('file', tmp.path ~ '/b.py')"
+          - verify_run.rc == 0
+          - "lookup('file', tmp.path ~ '/verify.count') == 'x'"
         fail_msg: "{{ bad.results | map(attribute='stderr') | list }} / {{ bad_val.msg | default('') }}"
   always:
     - file: {path: '{{ tmp.path }}', state: absent}
