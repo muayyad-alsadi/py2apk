@@ -269,6 +269,8 @@ class AliasLoweringTests(unittest.TestCase):
         self.assertIn("Thread/sleep(J)V", jasmin)
         self.assertIn("i2l", jasmin)
 
+
+class BytesLoweringTests(unittest.TestCase):
     def test_lowers_bytes_literals_index_len_and_truth(self) -> None:
         jasmin = _compiled_class(
             "\n".join(
@@ -280,6 +282,8 @@ class AliasLoweringTests(unittest.TestCase):
                     '        high: bytes = b"\\x80\\xff"',
                     "        first: int = data[0] + 1",
                     "        size: int = len(data) + len(hi) + len(empty)",
+                    "        if not data:",
+                    "            return empty",
                     "        if data and data is not None:",
                     "            return high",
                     "        return data",
@@ -297,6 +301,8 @@ class AliasLoweringTests(unittest.TestCase):
         self.assertIn("baload", jasmin)
         self.assertIn("iand", jasmin)
         self.assertIn("arraylength", jasmin)
+        self.assertIn("truthnull", jasmin)
+        self.assertIn("pop", jasmin)
         self.assertNotIn("iconst_255", jasmin)
 
     def test_rejects_unsupported_bytes_operations(self) -> None:

@@ -259,15 +259,7 @@ class _CompilerBase:
             self._instruction("iconst_1" if value else "iconst_0")
             return "Z"
         if isinstance(value, int):
-            if -1 <= value <= 5:
-                name = "m1" if value == -1 else str(value)
-                self._instruction(f"iconst_{name}")
-            elif -128 <= value <= 127:
-                self._instruction(f"bipush {value}")
-            elif -32768 <= value <= 32767:
-                self._instruction(f"sipush {value}")
-            else:
-                self._instruction(f"ldc {value}")
+            self._emit_int(value)
             return "I"
         if isinstance(value, float):
             self._instruction(f"ldc {value!r}")
