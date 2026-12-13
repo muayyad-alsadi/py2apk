@@ -57,4 +57,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
-| [`byte-arrays`](byte-arrays/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `ade88aa` |
+| [`byte-arrays`](byte-arrays/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `2d759cd` |
