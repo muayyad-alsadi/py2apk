@@ -54,6 +54,34 @@ def _load_edit_bytes(edit: dict[str, Any]) -> tuple[str, bytes, bytes, str]:
     return raw_path, old, new, label
 
 
+def _indent_hint(text: bytes, old: bytes) -> str:
+    try:
+        text_str = text.decode("utf-8")
+        old_str = old.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    lines = old_str.splitlines(keepends=True)
+    non_blank = [line for line in lines if line.strip()]
+    if not non_blank:
+        return ""
+    min_indent = min(len(line) - len(line.lstrip(" ")) for line in non_blank)
+    for delta in (-2, 2, -4, 4, -6, 6, -8, 8, -1, 1, -3, 3):
+        if delta < 0 and -delta > min_indent:
+            continue
+        shifted = "".join(
+            line
+            if not line.strip()
+            else (line[-delta:] if delta < 0 else (" " * delta) + line)
+            for line in lines
+        )
+        if text_str.count(shifted) == 1:
+            return (
+                f" (hint: matches once if shifted by {delta:+d} spaces; "
+                "check YAML '|2' indent or use old/new files)"
+            )
+    return ""
+
+
 def _apply_bytes(
     raw_path: str, text: bytes, old: bytes, new: bytes, label: str
 ) -> tuple[bytes, bool]:
@@ -62,9 +90,10 @@ def _apply_bytes(
         return text, False
     count = text.count(old)
     if count != 1:
+        hint = _indent_hint(text, old) if count == 0 else ""
         sys.exit(
             f"{raw_path}: the old text ({label}) is there {count} times; "
-            "it must be there once"
+            f"it must be there once{hint}"
         )
     return text.replace(old, new), True
 

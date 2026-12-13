@@ -15,6 +15,8 @@
         - [2.old, "x\n"]
         - [2.new, "y\n"]
         - [3.old, "absent\n"]
+        - [c.py, "def g():\n    return 1\n"]
+        - [4.old, "      return 1\n"]
     - name: file mode and inline mode both apply once and stay idempotent
       include_role: {name: text_replace}
       vars:
@@ -32,6 +34,10 @@
       loop: [2.old, 3.old]
       register: bad
       failed_when: false
+    - name: shifted indentation reports a shift hint
+      command: python3 .agents/roles/text_replace/files/text_replace.py {{ tmp.path }}/c.py {{ tmp.path }}/4.old {{ tmp.path }}/2.new check
+      register: shifted
+      failed_when: false
     - name: symlink destination updates backing file and stays a symlink
       file: {src: '{{ tmp.path }}/b.py', dest: '{{ tmp.path }}/b_link.py', state: link}
     - include_role: {name: text_replace}
@@ -46,6 +52,7 @@
         that:
           - bad.results[0].rc != 0 and 'there 2 times' in bad.results[0].stderr
           - bad.results[1].rc != 0 and 'there 0 times' in bad.results[1].stderr
+          - shifted.rc != 0 and 'shifted by -2 spaces' in shifted.stderr
           - link_stat.stat.islnk
           - "'import sys' in lookup('file', tmp.path ~ '/b.py')"
         fail_msg: "{{ bad.results | map(attribute='stderr') | list }}"

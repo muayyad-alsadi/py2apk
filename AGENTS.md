@@ -55,9 +55,13 @@ For the full list, run `just` without arguments.
   - **Safe deletes:** MUST use `file: {path: P, state: absent}`, never
     `rm -rf`.
   - **Literal edits:** prefer `text_replace` (`old_text`/`new_text` with
-    `!unsafe` for short edits; `old`/`new` files + `--cleanup "$d"` for
-    large blocks). It reports `Changed 0` when the new text is already present
-    and otherwise fails loudly on 0 or 2+ matches.
+    `!unsafe` for short, unindented edits; `old`/`new` files + `--cleanup "$d"`
+    for large or indented multi-line blocks). Note that YAML `|2` strips 2
+    spaces past the parent key, so any leading code spaces must be added on top
+    of that—use `old`/`new` files instead of counting spaces. It reports
+    `Changed 0` when the new text is already present and otherwise fails loudly
+    on 0 or 2+ matches (printing an indent-shift hint when only indentation
+    differs).
   - **Python refactors:** use `py_refactor` (`rename`, `move`, `signature`,
     `extract`, `inline`, `imports`, `use_function`, `local_to_field`,
     `introduce_factory`) and `py_restructure` (`pattern` -> `goal`).

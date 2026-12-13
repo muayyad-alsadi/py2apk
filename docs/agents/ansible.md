@@ -42,9 +42,14 @@ atomic batch and reports `Changed 0` when the new text is already present (add
 an `assert` if the new text could already appear elsewhere; otherwise it fails
 on 0 or 2+ matches of the old text).
 
-- **Short edits:** pass inline `old_text` and `new_text` with `!unsafe`.
-- **Large blocks:** write bytes to `$d/1.old` and `$d/1.new`, pass `old`
-  and `new`, and add `--cleanup "$d"`.
+- **Short, unindented edits:** pass inline `old_text` and `new_text` with
+  `!unsafe`.
+- **Large or indented multi-line blocks:** write exact bytes to `$d/1.old` and
+  `$d/1.new`, pass `old` and `new`, and add `--cleanup "$d"`. YAML `!unsafe |2`
+  strips 2 spaces past the parent key (`old_text:`), so leading Python spaces
+  must be added on top of that (`key_col + 2 + code_indent`). Use `old`/`new`
+  files instead of counting spaces; on a 0-match failure, `text_replace` also
+  prints an indent-shift hint when shifting spaces yields a unique match.
 
 ```bash
 .agents/ap.py --verify <<'YML'
