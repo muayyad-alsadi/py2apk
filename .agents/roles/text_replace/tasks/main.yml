@@ -1,20 +1,14 @@
 # text_replace: see meta/argument_specs.yml.
 - name: replace text
   command:
-    argv: [python3, '{{ role_path }}/files/text_replace.py', '--json']
+    argv: [python3, '{{ role_path }}/files/text_replace.py', '--batch']
     stdin: >-
       {{
         {
-          'path': _tr_edit.path,
-          'old': _tr_edit.old | default(none),
-          'new': _tr_edit.new | default(none),
-          'old_text': _tr_edit.old_text | default(none),
-          'new_text': _tr_edit.new_text | default(none),
           'mode': 'check' if ansible_check_mode else 'apply',
+          'edits': edits,
         } | to_json
       }}
-  loop: '{{ edits }}'
-  loop_control: {loop_var: _tr_edit, label: '{{ _tr_edit.path }}'}
   register: _tr_run
-  changed_when: _tr_run.stdout == 'changed'
+  changed_when: (_tr_run.stdout | from_json).changed > 0
   check_mode: false
