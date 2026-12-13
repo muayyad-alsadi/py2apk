@@ -146,6 +146,8 @@ class CallbackModule(CallbackBase):
             self._targets.append(s)
 
     def _record_target_from_task(self, res):
+        if res.get('_ansible_no_log') or res.get('censored') or getattr(self._task, 'no_log', False):
+            return
         args = getattr(self._task, 'args', None) or {}
         target = res.get('dest') or res.get('path') or args.get('dest') or args.get('path')
         if target:
@@ -267,6 +269,26 @@ class CallbackModule(CallbackBase):
             lines = lines[:DIFF_LINES] + [f'... {cut} more diff lines']
         self._errs.extend(lines)
 
+    @staticmethod
+    def _debug_lines(text):
+        lines = str(text).rstrip().splitlines()
+        cut_lines = max(0, len(lines) - TAIL_LINES)
+        if cut_lines:
+            lines = lines[:TAIL_LINES]
+        joined = '\n'.join(lines)
+        cut_chars = max(0, len(joined) - MAX_CHARS)
+        if cut_chars:
+            joined = joined[:MAX_CHARS]
+        out = joined.splitlines() if joined else []
+        if cut_lines or cut_chars:
+            parts = []
+            if cut_lines:
+                parts.append(f'{cut_lines} more lines')
+            if cut_chars:
+                parts.append(f'{cut_chars} more chars')
+            out.append('... (' + ', '.join(parts) + ' omitted)')
+        return out
+
     def _debug(self, r):
         # debug is how a task list reports a value: print msg or var
         if r._task.action not in ('debug', 'ansible.builtin.debug'):
@@ -278,7 +300,7 @@ class CallbackModule(CallbackBase):
                 v = '\n'.join(v)   # a list of strings: one line each
             elif not isinstance(v, str):
                 v = json.dumps(v, default=str)
-            self._errs.extend('> ' + ln for ln in self._tail(v).splitlines())
+            self._errs.extend('> ' + ln for ln in self._debug_lines(v))
 
     def v2_runner_on_ok(self, r):
         self._count(r)

@@ -155,6 +155,8 @@ def _run_cli(args: list[str], *, fork: bool = False) -> int:
         pid = os.fork()
         if pid == 0:
             rc = _run_cli(args, fork=False)
+            sys.stdout.flush()
+            sys.stderr.flush()
             os._exit(rc)
         _, status = os.waitpid(pid, 0)
         return os.waitstatus_to_exitcode(status)
@@ -165,11 +167,30 @@ def _run_cli(args: list[str], *, fork: bool = False) -> int:
     return 0
 
 
+def _has_playbook_arg(args: list[str]) -> bool:
+    """Return True when args includes a positional playbook path."""
+    cli = PlaybookCLI(["ap", *args])
+    cli.init_parser()
+    for action in cli.parser._actions:
+        if action.dest == "args":
+            action.nargs = "*"
+    try:
+        opts, _ = cli.parser.parse_known_args(args)
+    except SystemExit:
+        return False
+    return bool(getattr(opts, "args", None))
+
+
 def main(argv: list[str]) -> None:
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     verify, cleanups, args = _split_ap_flags(list(argv))
     try:
-        use_stdin = not any(a.endswith((".yml", ".yaml")) for a in args)
+        if any(a in ("-h", "--help", "--version") for a in args):
+            rc = _run_cli(args, fork=False)
+            if rc != 0:
+                raise SystemExit(rc)
+            return
+        use_stdin = not _has_playbook_arg(args)
         if use_stdin:
             if sys.stdin.isatty():
                 sys.exit("ap: give tasks on stdin, or a playbook file")

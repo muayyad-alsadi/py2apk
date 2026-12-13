@@ -32,10 +32,22 @@
       loop: [2.old, 3.old]
       register: bad
       failed_when: false
+    - name: symlink destination updates backing file and stays a symlink
+      file: {src: '{{ tmp.path }}/b.py', dest: '{{ tmp.path }}/b_link.py', state: link}
+    - include_role: {name: text_replace}
+      vars:
+        edits:
+          - path: '{{ tmp.path }}/b_link.py'
+            old_text: !unsafe "import os\n"
+            new_text: !unsafe "import sys\n"
+    - stat: {path: '{{ tmp.path }}/b_link.py', follow: false}
+      register: link_stat
     - assert:
         that:
           - bad.results[0].rc != 0 and 'there 2 times' in bad.results[0].stderr
           - bad.results[1].rc != 0 and 'there 0 times' in bad.results[1].stderr
+          - link_stat.stat.islnk
+          - "'import sys' in lookup('file', tmp.path ~ '/b.py')"
         fail_msg: "{{ bad.results | map(attribute='stderr') | list }}"
   always:
     - file: {path: '{{ tmp.path }}', state: absent}

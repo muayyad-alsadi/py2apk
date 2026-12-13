@@ -88,8 +88,19 @@ def _find_assigned_name(
     return None
 
 
+def _iter_func_scope(stmts: list[ast.stmt]):
+    """Yield AST nodes in a function's own scope, skipping nested defs/classes."""
+    stack: list[ast.AST] = list(reversed(stmts))
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
 def _find_in_function(func: FuncNode, var_name: str, source: str) -> int | None:
-    """Find a parameter or local variable inside a function definition."""
+    """Find a parameter or local binding inside a function definition."""
     all_args = (
         list(func.args.posonlyargs)
         + list(func.args.args)
@@ -102,8 +113,8 @@ def _find_in_function(func: FuncNode, var_name: str, source: str) -> int | None:
     for arg in all_args:
         if arg.arg == var_name:
             return _node_pos_to_offset(source, arg.lineno, arg.col_offset)
-    for node in ast.walk(func):
-        if isinstance(node, ast.Name) and node.id == var_name:
+    for node in _iter_func_scope(func.body):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == var_name:
             return _node_pos_to_offset(source, node.lineno, node.col_offset)
     return None
 
@@ -294,6 +305,8 @@ def _do_move(project: Project, root: Path, req: dict[str, Any]) -> ChangeSet | N
         dest_folder: Folder = project.get_folder(dest_rel)
         return create_move(project, src_res).get_changes(dest_folder)
 
+    if src_rel == dest_rel:
+        raise RefactorError(f"source and target are the same file: {src_rel}")
     if not (root / src_rel).exists():
         raise RefactorError(f"source file not found: {src_rel}")
     if not (root / dest_rel).exists():
@@ -302,10 +315,13 @@ def _do_move(project: Project, root: Path, req: dict[str, Any]) -> ChangeSet | N
     src_res = project.get_file(src_rel)
     dest_res: File = project.get_file(dest_rel)
     offset = _find_symbol_offset(src_res.read(), symbol)
+    dest_offset = _find_symbol_offset(dest_res.read(), symbol)
     if offset is None:
-        if _find_symbol_offset(dest_res.read(), symbol) is not None:
+        if dest_offset is not None:
             return None
         raise RefactorError(f"{symbol!r} is in neither {src_rel} nor {dest_rel}")
+    if dest_offset is not None:
+        raise RefactorError(f"{symbol!r} already exists in {dest_rel}")
     return create_move(project, src_res, offset).get_changes(dest_res)
 
 

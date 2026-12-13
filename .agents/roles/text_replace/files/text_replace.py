@@ -19,13 +19,20 @@ from typing import Any
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
-    """Write data atomically to path while preserving permissions."""
-    fd, tmp_name = tempfile.mkstemp(dir=path.resolve().parent)
+    """Write data atomically to path while preserving symlinks and permissions."""
+    target = path.resolve()
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent)
     tmp_path = Path(tmp_name)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-    shutil.copymode(path, tmp_path)
-    tmp_path.replace(path)
+    replaced = False
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        shutil.copymode(target, tmp_path)
+        tmp_path.replace(target)
+        replaced = True
+    finally:
+        if not replaced and tmp_path.exists():
+            tmp_path.unlink()
 
 
 def _load_edit_bytes(edit: dict[str, Any]) -> tuple[str, bytes, bytes, str]:
@@ -74,7 +81,7 @@ def _run_batch(req: dict[str, Any]) -> None:
 
     for edit in edits:
         raw_path, old, new, label = _load_edit_bytes(edit)
-        path = Path(raw_path)
+        path = Path(raw_path).resolve()
         if path not in buffers:
             buffers[path] = path.read_bytes()
         updated, did_change = _apply_bytes(raw_path, buffers[path], old, new, label)
@@ -91,7 +98,7 @@ def _run_batch(req: dict[str, Any]) -> None:
 
 
 def _run_single(raw_path: str, old: bytes, new: bytes, mode: str, label: str) -> None:
-    path = Path(raw_path)
+    path = Path(raw_path).resolve()
     if not old:
         sys.exit(f"{raw_path}: the old text ({label}) is empty")
     updated, did_change = _apply_bytes(raw_path, path.read_bytes(), old, new, label)

@@ -56,7 +56,8 @@ For the full list, run `just` without arguments.
     `rm -rf`.
   - **Literal edits:** prefer `text_replace` (`old_text`/`new_text` with
     `!unsafe` for short edits; `old`/`new` files + `--cleanup "$d"` for
-    large blocks). It fails loudly on 0 or 2+ matches and is idempotent.
+    large blocks). It reports `Changed 0` when the new text is already present
+    and otherwise fails loudly on 0 or 2+ matches.
   - **Python refactors:** use `py_refactor` (`rename`, `move`, `signature`,
     `extract`, `inline`, `imports`, `use_function`, `local_to_field`,
     `introduce_factory`) and `py_restructure` (`pattern` -> `goal`).
