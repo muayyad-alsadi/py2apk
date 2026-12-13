@@ -31,7 +31,7 @@ For the full list, run `just` without arguments.
 ## Required reading
 
 - Before you edit any `.py` file, you MUST read
-  [docs/agents/golang.md](docs/agents/python.md). After you edit, you MUST
+  [docs/agents/python.md](docs/agents/python.md). After you edit, you MUST
   run `just lint`.
 - You MUST NOT run `rg`, `grep`, `find`, `git grep`, or `ls -R`, and you
   MUST NOT search the code or the docs in any other way, until you have
@@ -135,7 +135,7 @@ YML
 
 - Sila searches shared memory: lessons, fixes, and decisions from past
   sessions in this project and in other projects. When you are stuck on an
-  error, or before you design a fix, you MUST search Sila first. Another Go
+  error, or before you design a fix, you MUST search Sila first. Another Python
   project may have met the same problem.
   - `sila recall "<error text>"`: find how this error was fixed before.
   - `sila search "<q>" --omni`: search past sessions and docs.
