@@ -46,6 +46,23 @@
           - path: '{{ tmp.path }}/b_link.py'
             old_text: !unsafe "import os\n"
             new_text: !unsafe "import sys\n"
+    - name: direct text_replace action supports delete (!unsafe "") and py_compile validate
+      text_replace:
+        validate: 'python3 -m py_compile %s'
+        edits:
+          - path: '{{ tmp.path }}/b.py'
+            old_text: !unsafe "import sys\n"
+            new_text: !unsafe ""
+      register: del_run
+    - name: failed py_compile validate rolls back without touching file
+      text_replace:
+        validate: 'python3 -m py_compile %s'
+        edits:
+          - path: '{{ tmp.path }}/b.py'
+            old_text: !unsafe "import json\n"
+            new_text: !unsafe "def broken(:\n"
+      register: bad_val
+      failed_when: false
     - stat: {path: '{{ tmp.path }}/b_link.py', follow: false}
       register: link_stat
     - assert:
@@ -54,7 +71,10 @@
           - bad.results[1].rc != 0 and 'there 0 times' in bad.results[1].stderr
           - shifted.rc != 0 and 'shifted by -2 spaces' in shifted.stderr
           - link_stat.stat.islnk
-          - "'import sys' in lookup('file', tmp.path ~ '/b.py')"
-        fail_msg: "{{ bad.results | map(attribute='stderr') | list }}"
+          - del_run.changed
+          - "'import sys' not in lookup('file', tmp.path ~ '/b.py')"
+          - "'validate failed' in bad_val.msg"
+          - "'import json' in lookup('file', tmp.path ~ '/b.py')"
+        fail_msg: "{{ bad.results | map(attribute='stderr') | list }} / {{ bad_val.msg | default('') }}"
   always:
     - file: {path: '{{ tmp.path }}', state: absent}
