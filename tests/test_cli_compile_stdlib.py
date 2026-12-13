@@ -488,6 +488,10 @@ class BytesLoweringTests(unittest.TestCase):
                 _expect_compile_error(self, source, expected)
 
 
+def _class_output(outputs: dict[str, str], name: str) -> str:
+    return next(text for text in outputs.values() if f".class public {name}" in text)
+
+
 class DataclassLoweringTests(unittest.TestCase):
     def test_lowers_inventory_item_dataclass_and_defaults(self) -> None:
         outputs = _compiled_outputs(
@@ -520,12 +524,8 @@ class DataclassLoweringTests(unittest.TestCase):
                 )
             )
         )
-        item_j = next(
-            text for text in outputs.values() if ".class public InventoryItem" in text
-        )
-        caller_j = next(
-            text for text in outputs.values() if ".class public Caller" in text
-        )
+        item_j = _class_output(outputs, "InventoryItem")
+        caller_j = _class_output(outputs, "Caller")
         self.assertIn(".method public <init>(Ljava/lang/String;FI)V", item_j)
         self.assertIn("putfield InventoryItem/name Ljava/lang/String;", item_j)
         self.assertIn("putfield InventoryItem/unit_price F", item_j)
@@ -558,14 +558,14 @@ class DataclassLoweringTests(unittest.TestCase):
                     "",
                     "class Runner:",
                     "    def make(self) -> Reading:",
-                    '        t = Tag()',
-                    '        return Reading(t.name)',
+                    "        t = Tag()",
+                    "        return Reading(t.name)",
                     "",
                 )
             )
         )
-        reading_j = next(text for text in outputs.values() if ".class public Reading" in text)
-        runner_j = next(text for text in outputs.values() if ".class public Runner" in text)
+        reading_j = _class_output(outputs, "Reading")
+        runner_j = _class_output(outputs, "Runner")
         self.assertIn(
             ".method public <init>(Ljava/lang/String;IFZLjava/lang/String;)V",
             reading_j,
@@ -693,6 +693,26 @@ class DataclassLoweringTests(unittest.TestCase):
                     )
                 ),
                 "missing argument for parameter 'price'",
+            ),
+            (
+                "too_many_positional",
+                "\n".join(
+                    (
+                        "from dataclasses import dataclass",
+                        "",
+                        "@dataclass",
+                        "class Item:",
+                        "    name: str",
+                        "    price: float",
+                        "    qty: int = 0",
+                        "",
+                        "class Host:",
+                        "    def run(self) -> None:",
+                        '        item = Item("widget", 3.0, 5, 9)',
+                        "",
+                    )
+                ),
+                "expected 3 arguments, got 4",
             ),
         )
         for label, source, expected in cases:

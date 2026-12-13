@@ -47,27 +47,35 @@ _DATACLASS_DECORATOR = "dataclasses/dataclass"
 _DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "Z"})
 
 
-def _is_dataclass_decorator(decorator: ast.expr, imports: dict[str, str]) -> bool:
+def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
+    if len(node.decorator_list) != 1:
+        return False
+    decorator = node.decorator_list[0]
     if isinstance(decorator, ast.Call):
         if decorator.args or decorator.keywords:
             return False
-        target = decorator.func
-    else:
-        target = decorator
-    if isinstance(target, ast.Name):
-        return imports.get(target.id) == _DATACLASS_DECORATOR
-    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        decorator = decorator.func
+    if isinstance(decorator, ast.Name):
+        return imports.get(decorator.id) == _DATACLASS_DECORATOR
+    if isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name):
         return (
-            target.attr == "dataclass"
-            and imports.get(target.value.id) == _DATACLASS_MODULE
+            decorator.attr == "dataclass"
+            and imports.get(decorator.value.id) == _DATACLASS_MODULE
         )
     return False
 
 
-def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
-    return len(node.decorator_list) == 1 and _is_dataclass_decorator(
-        node.decorator_list[0], imports
-    )
+def _match_numeric_literal(
+    raw: object, descriptor: str, *, negate: bool
+) -> ast.Constant | None:
+    if isinstance(raw, bool):
+        return None
+    if descriptor == "I" and isinstance(raw, int):
+        return ast.Constant(-raw if negate else raw)
+    if descriptor == "F" and isinstance(raw, int | float):
+        number = float(raw)
+        return ast.Constant(-number if negate else number)
+    return None
 
 
 def _dataclass_default_constant(
@@ -78,34 +86,15 @@ def _dataclass_default_constant(
         and isinstance(value.op, ast.USub)
         and isinstance(value.operand, ast.Constant)
     ):
-        raw = value.operand.value
-        if descriptor == "I" and isinstance(raw, int) and not isinstance(raw, bool):
-            return ast.Constant(-raw)
-        if descriptor == "F" and isinstance(raw, float):
-            return ast.Constant(-raw)
-        if descriptor == "F" and isinstance(raw, int) and not isinstance(raw, bool):
-            return ast.Constant(float(-raw))
-        return None
+        return _match_numeric_literal(value.operand.value, descriptor, negate=True)
     if not isinstance(value, ast.Constant):
         return None
     raw = value.value
     if descriptor == "Z":
         return ast.Constant(raw) if isinstance(raw, bool) else None
-    if descriptor == "I":
-        return (
-            ast.Constant(raw)
-            if isinstance(raw, int) and not isinstance(raw, bool)
-            else None
-        )
-    if descriptor == "F":
-        if isinstance(raw, float):
-            return ast.Constant(raw)
-        if isinstance(raw, int) and not isinstance(raw, bool):
-            return ast.Constant(float(raw))
-        return None
     if descriptor == _STRING:
         return ast.Constant(raw) if isinstance(raw, str) else None
-    return None
+    return _match_numeric_literal(raw, descriptor, negate=False)
 
 _BUILTIN_TYPES = {
     "int": "I",

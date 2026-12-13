@@ -90,14 +90,23 @@ def _order_arguments(
         if slots[index] is not None:
             return f"collision:{name}"
         slots[index] = keyword.value
+    return _resolve_ordered_slots(names, slots, defaults)
+
+
+def _resolve_ordered_slots(
+    names: tuple[str, ...],
+    slots: list[ast.expr | None],
+    defaults: dict[str, ast.Constant] | None,
+) -> tuple[ast.expr, ...] | str:
     ordered: list[ast.expr] = []
     for name, slot in zip(names, slots, strict=True):
-        if slot is None:
-            if defaults is not None and name in defaults:
-                ordered.append(defaults[name])
-                continue
-            return "nameless" if not name else f"missing:{name}"
-        ordered.append(slot)
+        if slot is not None:
+            ordered.append(slot)
+            continue
+        if defaults is not None and name in defaults:
+            ordered.append(defaults[name])
+            continue
+        return "nameless" if not name else f"missing:{name}"
     return tuple(ordered)
 
 
@@ -208,6 +217,10 @@ def _ordered_named(
 ) -> tuple[ast.expr, ...]:
     if not node.keywords and not defaults:
         return tuple(node.args)
+    if not node.keywords and len(node.args) > len(names):
+        raise compiler.error(
+            node, f"expected {len(names)} arguments, got {len(node.args)}"
+        )
     problem = _keyword_problem(node)
     if problem is not None:
         raise compiler.error(node, problem)

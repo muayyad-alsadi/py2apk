@@ -224,9 +224,6 @@ class _ModuleMixin(_CompilerBase):
             for alias in node.names:
                 if alias.name == "typing":
                     continue
-                if alias.name == "dataclasses":
-                    self.imports[alias.asname or "dataclasses"] = _DATACLASS_MODULE
-                    continue
                 local_name = alias.asname or alias.name.split(".", 1)[0]
                 if "." in alias.name and alias.asname is None:
                     local_name = alias.name.rsplit(".", 1)[-1]
@@ -331,6 +328,9 @@ class _ModuleMixin(_CompilerBase):
 
     def _bind_module(self, module: str, local_name: str, node: ast.AST) -> bool:
         _ = node
+        if module == "dataclasses":
+            self.imports[local_name] = _DATACLASS_MODULE
+            return True
         internal = module.replace(".", "/")
         if module == "math" and "math" not in self.project:
             self.imports[local_name] = "java/lang/Math"
@@ -411,7 +411,6 @@ class _ModuleMixin(_CompilerBase):
                 self.super_internal = base
 
         functions: list[ast.FunctionDef] = []
-        dc_fields: list[tuple[str, str]] = []
         dc_defaults: dict[str, ast.Constant] = {}
         seen_default = False
         for item in node.body:
@@ -428,7 +427,7 @@ class _ModuleMixin(_CompilerBase):
                     self.fields[item.target.id] = self._annotation(item.annotation)
                     continue
                 seen_default = self._record_dataclass_field(
-                    item, dc_fields, dc_defaults, seen_default
+                    item, dc_defaults, seen_default
                 )
             elif isinstance(item, ast.FunctionDef):
                 functions.append(item)
@@ -460,9 +459,7 @@ class _ModuleMixin(_CompilerBase):
         if self.fields:
             self.lines.append("")
 
-        self._emit_class_constructors(
-            node, functions, is_dataclass, dc_fields, dc_defaults
-        )
+        self._emit_class_constructors(node, functions, is_dataclass, dc_defaults)
         self._bind_generators(functions)
         self._bind_context_managers(functions)
         for function in functions:
@@ -474,7 +471,6 @@ class _ModuleMixin(_CompilerBase):
         node: ast.ClassDef,
         functions: list[ast.FunctionDef],
         is_dataclass: bool,
-        dc_fields: list[tuple[str, str]],
         dc_defaults: dict[str, ast.Constant],
     ) -> None:
         constructors = [
@@ -485,6 +481,7 @@ class _ModuleMixin(_CompilerBase):
         if len(constructors) > 1:
             raise self.error(node, "multiple constructors are unsupported")
         if is_dataclass:
+            dc_fields = list(self.fields.items())
             self._emit_dataclass_constructor(dc_fields)
             self.project[self.class_internal] = LocalType(
                 self.class_internal,
@@ -507,7 +504,6 @@ class _ModuleMixin(_CompilerBase):
     def _record_dataclass_field(
         self,
         item: ast.AnnAssign,
-        dc_fields: list[tuple[str, str]],
         dc_defaults: dict[str, ast.Constant],
         seen_default: bool,
     ) -> bool:
@@ -527,7 +523,6 @@ class _ModuleMixin(_CompilerBase):
                     item, f"non-default dataclass field {name!r} follows default field"
                 )
             self.fields[name] = descriptor
-            dc_fields.append((name, descriptor))
             return seen_default
         default = _dataclass_default_constant(item.value, descriptor)
         if default is None:
@@ -535,7 +530,6 @@ class _ModuleMixin(_CompilerBase):
                 item.value, f"dataclass default for {name!r} must be a matching literal"
             )
         self.fields[name] = descriptor
-        dc_fields.append((name, descriptor))
         dc_defaults[name] = default
         return True
 
