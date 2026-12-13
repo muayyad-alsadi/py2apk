@@ -1,0 +1,41 @@
+# run from the repo root: .agents/ap.py < .agents/roles/text_replace/tests/test.yml
+- tempfile: {state: directory, suffix: text_replace}
+  register: tmp
+- block:
+    - name: create sample files
+      copy: {dest: '{{ tmp.path }}/{{ item.0 }}', content: '{{ item.1 }}'}
+      loop: !unsafe
+        - [a.py, "def f():\n    return 1\n"]
+        - [1.old, "    return 1\n"]
+        - [1.new, "    return '{{ x }}' + \"\\n\"\n"]
+        - [want.a.py, "def f():\n    return '{{ x }}' + \"\\n\"\n"]
+        - [b.py, "import json\n"]
+        - [want.b.py, "import json\nimport os\n"]
+        - [dup.txt, "x\nx\n"]
+        - [2.old, "x\n"]
+        - [2.new, "y\n"]
+        - [3.old, "absent\n"]
+    - name: file mode and inline mode both apply once and stay idempotent
+      include_role: {name: text_replace}
+      vars:
+        edits:
+          - {path: '{{ tmp.path }}/a.py', old: '{{ tmp.path }}/1.old', new: '{{ tmp.path }}/1.new'}
+          - path: '{{ tmp.path }}/b.py'
+            old_text: !unsafe "import json\n"
+            new_text: !unsafe "import json\nimport os\n"
+      loop: [1, 2]
+    - command: cmp {{ tmp.path }}/{{ item }} {{ tmp.path }}/want.{{ item }}
+      loop: [a.py, b.py]
+      changed_when: false
+    - name: duplicate and missing old text both fail loudly
+      command: python3 .agents/roles/text_replace/files/text_replace.py {{ tmp.path }}/dup.txt {{ tmp.path }}/{{ item }} {{ tmp.path }}/2.new apply
+      loop: [2.old, 3.old]
+      register: bad
+      failed_when: false
+    - assert:
+        that:
+          - bad.results[0].rc != 0 and 'there 2 times' in bad.results[0].stderr
+          - bad.results[1].rc != 0 and 'there 0 times' in bad.results[1].stderr
+        fail_msg: "{{ bad.results | map(attribute='stderr') | list }}"
+  always:
+    - file: {path: '{{ tmp.path }}', state: absent}
