@@ -74,6 +74,7 @@ def _order_arguments(
     positional: list[ast.expr],
     keywords: list[ast.keyword],
     names: tuple[str, ...],
+    defaults: dict[str, ast.Constant] | None = None,
 ) -> tuple[ast.expr, ...] | str:
     if not names or all(not name for name in names):
         return "nameless"
@@ -92,6 +93,9 @@ def _order_arguments(
     ordered: list[ast.expr] = []
     for name, slot in zip(names, slots, strict=True):
         if slot is None:
+            if defaults is not None and name in defaults:
+                ordered.append(defaults[name])
+                continue
             return "nameless" if not name else f"missing:{name}"
         ordered.append(slot)
     return tuple(ordered)
@@ -197,14 +201,17 @@ def _ordered_exprs(
 
 
 def _ordered_named(
-    compiler: _CompilerBase, node: ast.Call, names: tuple[str, ...]
+    compiler: _CompilerBase,
+    node: ast.Call,
+    names: tuple[str, ...],
+    defaults: dict[str, ast.Constant] | None = None,
 ) -> tuple[ast.expr, ...]:
-    if not node.keywords:
+    if not node.keywords and not defaults:
         return tuple(node.args)
     problem = _keyword_problem(node)
     if problem is not None:
         raise compiler.error(node, problem)
-    ordered = _order_arguments(node.args, node.keywords, names)
+    ordered = _order_arguments(node.args, node.keywords, names, defaults)
     if isinstance(ordered, str):
         raise compiler.error(node, _failure_message(ordered))
     return ordered
@@ -955,13 +962,15 @@ class _CallsMixin(_CompilerBase):
             self._instruction(f"invokespecial {owner}/<init>(Ljava/lang/Object;)V")
             return _descriptor(owner)
         signature = _bound_constructor(self, owner, node)
+        local = self.project.get(owner)
+        defaults = local.constructor_defaults if local is not None else None
         parameters = signature.parameters
         self._instruction(f"new {owner}")
         self._instruction("dup")
         self._emit_arguments(
             node,
             parameters,
-            _ordered_named(self, node, signature.parameter_names),
+            _ordered_named(self, node, signature.parameter_names, defaults),
         )
         self._instruction(f"invokespecial {owner}/<init>({''.join(parameters)})V")
         return _descriptor(owner)

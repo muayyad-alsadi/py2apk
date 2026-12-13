@@ -486,3 +486,215 @@ class BytesLoweringTests(unittest.TestCase):
         for label, source, expected in cases:
             with self.subTest(case=label):
                 _expect_compile_error(self, source, expected)
+
+
+class DataclassLoweringTests(unittest.TestCase):
+    def test_lowers_inventory_item_dataclass_and_defaults(self) -> None:
+        outputs = _compiled_outputs(
+            "\n".join(
+                (
+                    "from dataclasses import dataclass",
+                    "",
+                    "@dataclass",
+                    "class InventoryItem:",
+                    "    name: str",
+                    "    unit_price: float",
+                    "    quantity: int = 0",
+                    "",
+                    "    def total_cost(self) -> float:",
+                    "        return self.unit_price * self.quantity",
+                    "",
+                    "class Caller:",
+                    "    def build_default(self) -> float:",
+                    '        item = InventoryItem("widget", 3.0)',
+                    "        return item.total_cost()",
+                    "",
+                    "    def build_explicit(self) -> float:",
+                    '        item = InventoryItem("widget", 3.0, 5)',
+                    "        return item.total_cost()",
+                    "",
+                    "    def build_kw(self) -> float:",
+                    '        item = InventoryItem(name="widget", unit_price=3.0)',
+                    "        return item.total_cost()",
+                    "",
+                )
+            )
+        )
+        item_j = next(
+            text for text in outputs.values() if ".class public InventoryItem" in text
+        )
+        caller_j = next(
+            text for text in outputs.values() if ".class public Caller" in text
+        )
+        self.assertIn(".method public <init>(Ljava/lang/String;FI)V", item_j)
+        self.assertIn("putfield InventoryItem/name Ljava/lang/String;", item_j)
+        self.assertIn("putfield InventoryItem/unit_price F", item_j)
+        self.assertIn("putfield InventoryItem/quantity I", item_j)
+        self.assertIn(".method public total_cost()F", item_j)
+        self.assertIn("iconst_0", caller_j)
+        self.assertIn("iconst_5", caller_j)
+        self.assertIn(
+            "invokespecial InventoryItem/<init>(Ljava/lang/String;FI)V", caller_j
+        )
+
+    def test_lowers_multiple_defaults_negative_and_module_import(self) -> None:
+        outputs = _compiled_outputs(
+            "\n".join(
+                (
+                    "import dataclasses",
+                    "from dataclasses import dataclass as dc",
+                    "",
+                    "@dataclasses.dataclass",
+                    "class Reading:",
+                    "    label: str",
+                    "    offset: int = -1",
+                    "    scale: float = -0.5",
+                    "    active: bool = True",
+                    '    note: str = "ok"',
+                    "",
+                    "@dc()",
+                    "class Tag:",
+                    '    name: str = "empty"',
+                    "",
+                    "class Runner:",
+                    "    def make(self) -> Reading:",
+                    '        t = Tag()',
+                    '        return Reading(t.name)',
+                    "",
+                )
+            )
+        )
+        reading_j = next(text for text in outputs.values() if ".class public Reading" in text)
+        runner_j = next(text for text in outputs.values() if ".class public Runner" in text)
+        self.assertIn(
+            ".method public <init>(Ljava/lang/String;IFZLjava/lang/String;)V",
+            reading_j,
+        )
+        self.assertIn("iconst_m1", runner_j)
+        self.assertIn("ldc -0.5", runner_j)
+        self.assertIn("iconst_1", runner_j)
+        self.assertIn('ldc "ok"', runner_j)
+        self.assertIn('ldc "empty"', runner_j)
+
+    def test_compiles_dataclass_across_files_without_host_stdlib(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary) / "app"
+            app_src = project / "src"
+            app_src.mkdir(parents=True)
+            _ = (project / "AndroidManifest.xml").write_text("<manifest />")
+            _ = (app_src / "InventoryItem.py").write_text(
+                "\n".join(
+                    (
+                        "from dataclasses import dataclass",
+                        "",
+                        "@dataclass",
+                        "class InventoryItem:",
+                        "    name: str",
+                        "    unit_price: float",
+                        "    quantity: int = 0",
+                        "",
+                        "    def total_cost(self) -> float:",
+                        "        return self.unit_price * self.quantity",
+                        "",
+                    )
+                )
+            )
+            _ = (app_src / "Host.py").write_text(
+                "\n".join(
+                    (
+                        "from .InventoryItem import InventoryItem",
+                        "",
+                        "class Host:",
+                        "    def price(self) -> float:",
+                        '        item = InventoryItem("bolt", 2.5)',
+                        "        return item.total_cost()",
+                        "",
+                    )
+                )
+            )
+            _alias_catalog(project / "jars.db")
+            self.assertEqual(compile_project(project), 0)
+            self.assertFalse((project / ".py2apk" / "j" / "dataclasses.j").exists())
+            host_j = (project / ".py2apk" / "j" / "Host.j").read_text(encoding="utf-8")
+            self.assertIn("iconst_0", host_j)
+            self.assertIn(
+                "invokespecial InventoryItem/<init>(Ljava/lang/String;FI)V",
+                host_j,
+            )
+
+    def test_rejects_unsupported_dataclass_shapes(self) -> None:
+        cases = (
+            (
+                "required_after_default",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    a: int = 1\n    b: int\n",
+                "non-default dataclass field 'b' follows default field",
+            ),
+            (
+                "explicit_init",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    a: int\n    def __init__(self, a: int) -> None:\n        self.a = a\n",
+                "dataclass cannot define __init__",
+            ),
+            (
+                "inheritance",
+                "from dataclasses import dataclass\n\nclass Base:\n    pass\n\n@dataclass\nclass Bad(Base):\n    a: int\n",
+                "dataclass inheritance is unsupported",
+            ),
+            (
+                "frozen_keyword",
+                "from dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass Bad:\n    a: int\n",
+                "class decorators and class keywords are unsupported",
+            ),
+            (
+                "field_import",
+                "from dataclasses import field\n\nclass Bad:\n    pass\n",
+                "only dataclasses.dataclass is supported",
+            ),
+            (
+                "duplicate_field",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    a: int\n    a: int = 1\n",
+                "duplicate dataclass field 'a'",
+            ),
+            (
+                "bool_default_for_int",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    a: int = True\n",
+                "dataclass default for 'a' must be a matching literal",
+            ),
+            (
+                "int_default_for_bool",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    flag: bool = 1\n",
+                "dataclass default for 'flag' must be a matching literal",
+            ),
+            (
+                "non_literal_default",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    a: int = 1 + 2\n",
+                "dataclass default for 'a' must be a matching literal",
+            ),
+            (
+                "unsupported_field_type",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    raw: bytes\n",
+                "unsupported dataclass field type [B",
+            ),
+            (
+                "missing_required_arg",
+                "\n".join(
+                    (
+                        "from dataclasses import dataclass",
+                        "",
+                        "@dataclass",
+                        "class Item:",
+                        "    name: str",
+                        "    price: float",
+                        "    qty: int = 0",
+                        "",
+                        "class Host:",
+                        "    def run(self) -> None:",
+                        '        item = Item("widget")',
+                        "",
+                    )
+                ),
+                "missing argument for parameter 'price'",
+            ),
+        )
+        for label, source, expected in cases:
+            with self.subTest(case=label):
+                _expect_compile_error(self, source, expected)

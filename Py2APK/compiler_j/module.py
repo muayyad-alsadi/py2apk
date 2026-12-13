@@ -20,12 +20,18 @@ from Py2APK.compiler_j.indexer import (
 from Py2APK.compiler_j.lambdas import _non_final_names
 from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
+    _DATACLASS_DECORATOR,
+    _DATACLASS_FIELD_TYPES,
+    _DATACLASS_MODULE,
     _JAVA_ITERATOR,
     _PY2APK_CALLABLE,
     JasminCompilerError,
+    LocalType,
+    _dataclass_default_constant,
     _descriptor,
     _function_type,
     _internal_name,
+    _is_dataclass_def,
     _is_function_type,
     _jvm_descriptor,
     _list_element,
@@ -152,11 +158,25 @@ class _ModuleMixin(_CompilerBase):
         if not classes and not functions:
             raise JasminCompilerError(f"{self.source}: expected a class or a function")
 
+        saved_package = self.package
+        class_package = saved_package
+        if functions:
+            module_stem = (
+                self.source.parent.name
+                if self.source.name == "__init__.py"
+                else self.source.stem
+            )
+            class_package = "/".join(filter(None, (saved_package, module_stem)))
+        elif len(classes) != 1 and _in_stdlib(self.source):
+            class_package = _indexed_module_name(self.source)
+        for node in classes:
+            self.imports.setdefault(
+                node.name, "/".join(filter(None, (class_package, node.name)))
+            )
         primary = ""
         if functions:
             self._compile_module(functions)
             primary = self._take_text()
-        saved_package = self.package
         if functions:
             self.package = self.class_internal
         elif len(classes) != 1 and _in_stdlib(self.source):
@@ -204,6 +224,9 @@ class _ModuleMixin(_CompilerBase):
             for alias in node.names:
                 if alias.name == "typing":
                     continue
+                if alias.name == "dataclasses":
+                    self.imports[alias.asname or "dataclasses"] = _DATACLASS_MODULE
+                    continue
                 local_name = alias.asname or alias.name.split(".", 1)[0]
                 if "." in alias.name and alias.asname is None:
                     local_name = alias.name.rsplit(".", 1)[-1]
@@ -219,6 +242,9 @@ class _ModuleMixin(_CompilerBase):
             return
         if node.module in {"typing", "collections.abc"}:
             self._record_type_alias_import(node)
+            return
+        if node.module == "dataclasses":
+            self._record_dataclass_import(node)
             return
         if any(alias.name == "*" for alias in node.names):
             raise self.error(node, "wildcard imports are unsupported")
@@ -252,6 +278,12 @@ class _ModuleMixin(_CompilerBase):
         for alias in node.names:
             local_name = alias.asname or alias.name
             self.imports[local_name] = f"{module_internal}/{alias.name}"
+
+    def _record_dataclass_import(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            if alias.name != "dataclass":
+                raise self.error(node, "only dataclasses.dataclass is supported")
+            self.imports[alias.asname or alias.name] = _DATACLASS_DECORATOR
 
     def _record_type_alias_import(self, node: ast.ImportFrom) -> None:
         if node.module == "typing":
@@ -357,10 +389,13 @@ class _ModuleMixin(_CompilerBase):
         self.lines.append(f".super {self.super_internal}")
 
     def _compile_class(self, node: ast.ClassDef) -> None:
-        if node.decorator_list or node.keywords:
+        is_dataclass = _is_dataclass_def(node, self.imports)
+        if node.keywords or (node.decorator_list and not is_dataclass):
             raise self.error(
                 node, "class decorators and class keywords are unsupported"
             )
+        if is_dataclass and node.bases:
+            raise self.error(node, "dataclass inheritance is unsupported")
         self._begin_type()
         self.class_name = node.name
         self.class_internal = "/".join(filter(None, (self.package, node.name)))
@@ -376,13 +411,25 @@ class _ModuleMixin(_CompilerBase):
                 self.super_internal = base
 
         functions: list[ast.FunctionDef] = []
+        dc_fields: list[tuple[str, str]] = []
+        dc_defaults: dict[str, ast.Constant] = {}
+        seen_default = False
         for item in node.body:
             if isinstance(item, ast.AnnAssign):
-                if not isinstance(item.target, ast.Name) or item.value is not None:
+                if not isinstance(item.target, ast.Name):
                     raise self.error(
                         item, "fields must be uninitialized annotated names"
                     )
-                self.fields[item.target.id] = self._annotation(item.annotation)
+                if not is_dataclass:
+                    if item.value is not None:
+                        raise self.error(
+                            item, "fields must be uninitialized annotated names"
+                        )
+                    self.fields[item.target.id] = self._annotation(item.annotation)
+                    continue
+                seen_default = self._record_dataclass_field(
+                    item, dc_fields, dc_defaults, seen_default
+                )
             elif isinstance(item, ast.FunctionDef):
                 functions.append(item)
                 if item.name != "__init__":
@@ -413,24 +460,103 @@ class _ModuleMixin(_CompilerBase):
         if self.fields:
             self.lines.append("")
 
-        constructors = [
-            function for function in functions if function.name == "__init__"
-        ]
-        if len(constructors) > 1:
-            raise self.error(node, "multiple constructors are unsupported")
-        if constructors:
-            if _has_yield(constructors[0]):
-                raise self.error(
-                    constructors[0], "yield is unsupported in a constructor"
-                )
-            self._compile_method(constructors[0], constructor=True)
-        else:
-            self._emit_default_constructor()
+        self._emit_class_constructors(
+            node, functions, is_dataclass, dc_fields, dc_defaults
+        )
         self._bind_generators(functions)
         self._bind_context_managers(functions)
         for function in functions:
             if function.name != "__init__":
                 self._compile_method(function, constructor=False)
+
+    def _emit_class_constructors(
+        self,
+        node: ast.ClassDef,
+        functions: list[ast.FunctionDef],
+        is_dataclass: bool,
+        dc_fields: list[tuple[str, str]],
+        dc_defaults: dict[str, ast.Constant],
+    ) -> None:
+        constructors = [
+            function for function in functions if function.name == "__init__"
+        ]
+        if is_dataclass and constructors:
+            raise self.error(constructors[0], "dataclass cannot define __init__")
+        if len(constructors) > 1:
+            raise self.error(node, "multiple constructors are unsupported")
+        if is_dataclass:
+            self._emit_dataclass_constructor(dc_fields)
+            self.project[self.class_internal] = LocalType(
+                self.class_internal,
+                None,
+                tuple(descriptor for _, descriptor in dc_fields),
+                dict(self.methods),
+                {},
+                dict(self.fields),
+                constructor_names=tuple(name for name, _ in dc_fields),
+                constructor_defaults=dc_defaults,
+            )
+            return
+        if not constructors:
+            self._emit_default_constructor()
+            return
+        if _has_yield(constructors[0]):
+            raise self.error(constructors[0], "yield is unsupported in a constructor")
+        self._compile_method(constructors[0], constructor=True)
+
+    def _record_dataclass_field(
+        self,
+        item: ast.AnnAssign,
+        dc_fields: list[tuple[str, str]],
+        dc_defaults: dict[str, ast.Constant],
+        seen_default: bool,
+    ) -> bool:
+        if not isinstance(item.target, ast.Name):
+            raise self.error(item, "fields must be uninitialized annotated names")
+        name = item.target.id
+        if name in self.fields:
+            raise self.error(item, f"duplicate dataclass field {name!r}")
+        descriptor = self._annotation(item.annotation)
+        if descriptor not in _DATACLASS_FIELD_TYPES:
+            raise self.error(
+                item.annotation, f"unsupported dataclass field type {descriptor}"
+            )
+        if item.value is None:
+            if seen_default:
+                raise self.error(
+                    item, f"non-default dataclass field {name!r} follows default field"
+                )
+            self.fields[name] = descriptor
+            dc_fields.append((name, descriptor))
+            return seen_default
+        default = _dataclass_default_constant(item.value, descriptor)
+        if default is None:
+            raise self.error(
+                item.value, f"dataclass default for {name!r} must be a matching literal"
+            )
+        self.fields[name] = descriptor
+        dc_fields.append((name, descriptor))
+        dc_defaults[name] = default
+        return True
+
+    def _emit_dataclass_constructor(
+        self, dc_fields: list[tuple[str, str]]
+    ) -> None:
+        params = "".join(descriptor for _, descriptor in dc_fields)
+        self.lines.append(f".method public <init>({params})V")
+        self.lines.append("    .limit stack 4")
+        self.lines.append(f"    .limit locals {1 + len(dc_fields)}")
+        self.lines.append("    aload_0")
+        self.lines.append(f"    invokespecial {self.super_internal}/<init>()V")
+        for slot, (name, descriptor) in enumerate(dc_fields, start=1):
+            self.lines.append("    aload_0")
+            self.lines.append(f"    {self._load_opcode(descriptor)} {slot}")
+            self.lines.append(
+                f"    putfield {self.class_internal}/{name} {descriptor}"
+            )
+        self.lines.append("    return")
+        self.lines.append(".end method")
+        self.lines.append("")
 
     def _method_signature(self, node: ast.FunctionDef) -> _MethodSignature:
         if node.decorator_list and not _is_contextmanager_def(node, self.imports):

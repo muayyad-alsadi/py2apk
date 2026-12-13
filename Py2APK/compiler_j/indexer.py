@@ -14,15 +14,18 @@ from Py2APK.compiler_j.generators import (
 )
 from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
+    _DATACLASS_DECORATOR,
     _JAVA_ITERATOR,
     _PY2APK_CALLABLE,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
     _callable_parts,
+    _dataclass_default_constant,
     _descriptor,
     _function_type,
     _internal_name,
+    _is_dataclass_def,
     _listed_element,
     _MethodSignature,
     _package_for,
@@ -143,8 +146,12 @@ def _index_class(
         else None
     )
     base = base_type[1:-1] if base_type and base_type.startswith("L") else base_type
+    is_dataclass = _is_dataclass_def(node, imports)
     constructor: tuple[str, ...] = ()
     constructor_names: tuple[str, ...] = ()
+    constructor_defaults: dict[str, ast.Constant] = {}
+    dc_params: list[str] = []
+    dc_names: list[str] = []
     methods: dict[str, _MethodSignature] = {}
     generators: dict[str, str] = {}
     fields: dict[str, str] = {}
@@ -154,12 +161,26 @@ def _index_class(
         if (
             isinstance(item, ast.AnnAssign)
             and isinstance(item.target, ast.Name)
-            and item.value is None
             and item.annotation is not None
         ):
-            fields[item.target.id] = _type_from_expr(
-                item.annotation, imports, internal, node.name
-            )
+            if item.value is None:
+                descriptor = _type_from_expr(
+                    item.annotation, imports, internal, node.name
+                )
+                fields[item.target.id] = descriptor
+                if is_dataclass:
+                    dc_params.append(descriptor)
+                    dc_names.append(item.target.id)
+            elif is_dataclass:
+                descriptor = _type_from_expr(
+                    item.annotation, imports, internal, node.name
+                )
+                default = _dataclass_default_constant(item.value, descriptor)
+                if default is not None:
+                    fields[item.target.id] = descriptor
+                    dc_params.append(descriptor)
+                    dc_names.append(item.target.id)
+                    constructor_defaults[item.target.id] = default
         if not isinstance(item, ast.FunctionDef):
             continue
         parameters, parameter_names = _annotated_parameters(
@@ -193,6 +214,9 @@ def _index_class(
             methods[item.name] = _MethodSignature(
                 parameters, result, owner=internal, parameter_names=parameter_names
             )
+    if is_dataclass and not constructor:
+        constructor = tuple(dc_params)
+        constructor_names = tuple(dc_names)
     found[internal] = LocalType(
         internal,
         base,
@@ -201,6 +225,7 @@ def _index_class(
         generators,
         fields,
         constructor_names=constructor_names,
+        constructor_defaults=constructor_defaults,
     )
 
 
@@ -244,6 +269,11 @@ def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
                 continue
             if statement.module in {"collections.abc", "typing"}:
                 _collect_type_alias(statement, imports)
+                continue
+            if statement.module == "dataclasses":
+                for alias in statement.names:
+                    if alias.name == "dataclass":
+                        imports[alias.asname or alias.name] = _DATACLASS_DECORATOR
                 continue
             module = statement.module.replace(".", "/")
             for alias in statement.names:

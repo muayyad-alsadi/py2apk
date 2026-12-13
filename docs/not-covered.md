@@ -158,20 +158,22 @@ class ApiService:
     def getUser(self, userId: str) -> Call:
         pass
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class User:
     name: str
 ```
 
-A decorator other than `@contextmanager`, a nested class, and a second
-base are rejected. Several classes in one file compile.
+A decorator other than `@contextmanager` or basic `@dataclass` (no
+arguments, no `field()`, `frozen`, `order`, `__eq__`/`__repr__`
+synthesis, `__post_init__`, or inheritance), a nested class, and a
+second base are rejected. Several classes in one file compile.
 The compiler emits `.class` and `.implements`, not `.interface`, and it
 does not emit runtime-visible annotations or a generic `Signature`.
 Retrofit's `ApiService` needs those, so declaring it does not compile.
 Implementing `Callback` in a named class does.
 
-Fields cannot be initialized where they are declared, and `private` and
-`final` are not emitted.
+Fields outside `@dataclass` cannot be initialized where they are
+declared, and `private` and `final` are not emitted.
 
 ## API levels not checked
 

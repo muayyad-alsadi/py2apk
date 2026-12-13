@@ -35,9 +35,77 @@ class LocalType:
     generators: dict[str, str] = field(default_factory=dict)
     fields: dict[str, str] = field(default_factory=dict)
     constructor_names: tuple[str, ...] = ()
+    constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
 
 
 _STRING = "Ljava/lang/String;"
+
+_DATACLASS_MODULE = "dataclasses"
+
+_DATACLASS_DECORATOR = "dataclasses/dataclass"
+
+_DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "Z"})
+
+
+def _is_dataclass_decorator(decorator: ast.expr, imports: dict[str, str]) -> bool:
+    if isinstance(decorator, ast.Call):
+        if decorator.args or decorator.keywords:
+            return False
+        target = decorator.func
+    else:
+        target = decorator
+    if isinstance(target, ast.Name):
+        return imports.get(target.id) == _DATACLASS_DECORATOR
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        return (
+            target.attr == "dataclass"
+            and imports.get(target.value.id) == _DATACLASS_MODULE
+        )
+    return False
+
+
+def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
+    return len(node.decorator_list) == 1 and _is_dataclass_decorator(
+        node.decorator_list[0], imports
+    )
+
+
+def _dataclass_default_constant(
+    value: ast.expr, descriptor: str
+) -> ast.Constant | None:
+    if (
+        isinstance(value, ast.UnaryOp)
+        and isinstance(value.op, ast.USub)
+        and isinstance(value.operand, ast.Constant)
+    ):
+        raw = value.operand.value
+        if descriptor == "I" and isinstance(raw, int) and not isinstance(raw, bool):
+            return ast.Constant(-raw)
+        if descriptor == "F" and isinstance(raw, float):
+            return ast.Constant(-raw)
+        if descriptor == "F" and isinstance(raw, int) and not isinstance(raw, bool):
+            return ast.Constant(float(-raw))
+        return None
+    if not isinstance(value, ast.Constant):
+        return None
+    raw = value.value
+    if descriptor == "Z":
+        return ast.Constant(raw) if isinstance(raw, bool) else None
+    if descriptor == "I":
+        return (
+            ast.Constant(raw)
+            if isinstance(raw, int) and not isinstance(raw, bool)
+            else None
+        )
+    if descriptor == "F":
+        if isinstance(raw, float):
+            return ast.Constant(raw)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return ast.Constant(float(raw))
+        return None
+    if descriptor == _STRING:
+        return ast.Constant(raw) if isinstance(raw, str) else None
+    return None
 
 _BUILTIN_TYPES = {
     "int": "I",
