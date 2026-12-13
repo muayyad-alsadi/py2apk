@@ -259,15 +259,7 @@ class _CompilerBase:
             self._instruction("iconst_1" if value else "iconst_0")
             return "Z"
         if isinstance(value, int):
-            if -1 <= value <= 5:
-                name = "m1" if value == -1 else str(value)
-                self._instruction(f"iconst_{name}")
-            elif -128 <= value <= 127:
-                self._instruction(f"bipush {value}")
-            elif -32768 <= value <= 32767:
-                self._instruction(f"sipush {value}")
-            else:
-                self._instruction(f"ldc {value}")
+            self._emit_int(value)
             return "I"
         if isinstance(value, float):
             self._instruction(f"ldc {value!r}")
@@ -275,7 +267,19 @@ class _CompilerBase:
         if isinstance(value, str):
             self._instruction(f"ldc {json.dumps(value)}")
             return _STRING
+        if isinstance(value, bytes):
+            return self._emit_bytes_literal(value)
         raise self.error(node, f"unsupported constant {value!r}")
+
+    def _emit_bytes_literal(self, value: bytes) -> str:
+        self._emit_int(len(value))
+        self._instruction("newarray byte")
+        for index, byte in enumerate(value):
+            self._instruction("dup")
+            self._emit_int(index)
+            self._emit_int(byte)
+            self._instruction("bastore")
+        return "[B"
 
     def _emit_int(self, value: int) -> None:
         if -1 <= value <= 5:

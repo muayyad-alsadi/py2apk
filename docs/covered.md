@@ -113,8 +113,10 @@ it. `HashMap` would drop insertion order, so the literal does not use
 it. A same-type tuple is an array, the same as a list literal.
 `{"a", "b"}` is a `HashSet`. Elements share one type, and each one is
 `add`. A primitive element is boxed. `len` and an `if` test use
-`size`. A set is not an array. A mixed tuple, `bytes`, and a complex
-number do not compile.
+`size`. A set is not an array. `bytes` and `b"..."` literals compile to
+a Java `byte[]` (`[B`); an index read masks `baload` with `sipush 255`
+and `iand` to an `int` in `0..255`, and `len` and `if` use
+`arraylength`. A mixed tuple and a complex number do not compile.
 
 ## for
 
