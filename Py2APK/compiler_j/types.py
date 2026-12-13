@@ -45,6 +45,7 @@ _BUILTIN_TYPES = {
     "float": "F",
     "double": "D",
     "str": _STRING,
+    "bytes": "[B",
     "None": "V",
 }
 
@@ -66,10 +67,11 @@ _LINKED_HASH_MAP_OWNER = "java/util/LinkedHashMap"
 
 _HASH_SET_OWNER = "java/util/HashSet"
 
-_NEWARRAY = {"Z": "boolean", "I": "int", "F": "float", "D": "double", "J": "long"}
+_NEWARRAY = {"Z": "boolean", "B": "byte", "I": "int", "F": "float", "D": "double", "J": "long"}
 
 _ARRAY_STORE = {
     "Z": "bastore",
+    "B": "bastore",
     "I": "iastore",
     "F": "fastore",
     "D": "dastore",
@@ -78,6 +80,7 @@ _ARRAY_STORE = {
 
 _ARRAY_LOAD = {
     "Z": "baload",
+    "B": "baload",
     "I": "iaload",
     "F": "faload",
     "D": "daload",

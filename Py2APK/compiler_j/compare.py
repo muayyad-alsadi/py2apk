@@ -107,6 +107,8 @@ class _CompareMixin(_CompilerBase):
                 )
             return
         if isinstance(op, ast.Eq | ast.NotEq):
+            if left == "[B" or right == "[B":
+                raise self.error(node, "bytes equality comparison is unsupported")
             numeric = _numeric(left) and _numeric(right)
             refs = _reference(left) and _reference(right)
             mixed = (_reference(left) and _numeric(right)) or (
@@ -217,16 +219,21 @@ class _CompareMixin(_CompilerBase):
         if boolean is None and not self._len_accepted(descriptor):
             raise self.error(node, f"not does not accept {descriptor}")
         _ = self._expression(node)
-        present = self._label("present")
+        is_null = self._label("truthnull")
+        done = self._label("truthdone")
         self._instruction("dup")
-        self._instruction(f"ifnull {present if negated else label}")
+        self._instruction(f"ifnull {is_null}")
         if boolean is not None:
             self._invoke(boolean, "__bool__")
         else:
             self._emit_len(node, descriptor)
         self._instruction(f"{'ifne' if negated else 'ifeq'} {label}")
-        if negated:
-            self._instruction(f"{present}:", indented=False)
+        self._instruction(f"goto {done}")
+        self._instruction(f"{is_null}:", indented=False)
+        self._instruction("pop")
+        if not negated:
+            self._instruction(f"goto {label}")
+        self._instruction(f"{done}:", indented=False)
 
     def _bool_method(self, descriptor: str) -> _MethodSignature | None:
         jvm = _jvm_descriptor(descriptor)
@@ -396,6 +403,8 @@ class _CompareMixin(_CompilerBase):
         equal: bool,
         swapped: bool,
     ) -> None:
+        if left == "[B" or right == "[B":
+            raise self.error(node, "bytes equality comparison is unsupported")
         if left in {"I", "Z"} and right in {"I", "Z"}:
             opcode = "if_icmpne" if equal else "if_icmpeq"
             self._instruction(f"{opcode} {label}")

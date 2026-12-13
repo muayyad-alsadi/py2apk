@@ -171,6 +171,8 @@ class _LoopsMixin(_CompilerBase):
                 raise self.error(iterable, "subscript is unsupported")
             iterable = iterable.value
         descriptor = self._expression(iterable)
+        if descriptor == "[B":
+            raise self.error(node.iter, "for over bytes is unsupported")
         if descriptor == "Ljava/util/Iterator;":
             self.generator_elements["java/util/Iterator"] = "I"
         if self._is_generator_type(descriptor):

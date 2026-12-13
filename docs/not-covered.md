@@ -51,7 +51,7 @@ mixed = [1, "a"]
 pairs = {"a": 1, "b": "c"}
 flags = {True}
 point = (1, 2)
-blob = b"hi"
+buf = bytearray(b"hi")
 ```
 
 `+` concatenates `str`. `+`, `-`, `*`, `/`, `//`, and `%` work when
@@ -73,7 +73,7 @@ Jasmin bytecode without Java 16/17 `Record` or `PermittedSubclasses`
 attributes, `java.lang.Record` requires Android API 34+, and wrapping
 elements in union records would break direct Java collection interop.
 An empty `[]` or `{}` has no type to
-choose. A tuple value and `bytes` are rejected. A set literal
+choose. A tuple value is rejected. `bytes` (`b"..."`) compiles to `byte[]` (`[B`), but item assignment (`b[0] = 1`), slicing (`b[:1]`), `for` iteration, `==`/`!=`, `+`, and `bytearray` stay rejected. A set literal
 compiles to `HashSet`. Still rejected: `in`, `for x in s`, `add`,
 `remove`, `set()`, `frozenset`, an empty set, and `set[T]`. A set
 does not promise iteration order, and a non-hashable element is not

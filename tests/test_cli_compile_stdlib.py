@@ -268,3 +268,75 @@ class AliasLoweringTests(unittest.TestCase):
         self.assertIn("fdiv", jasmin)
         self.assertIn("Thread/sleep(J)V", jasmin)
         self.assertIn("i2l", jasmin)
+
+    def test_lowers_bytes_literals_index_len_and_truth(self) -> None:
+        jasmin = _compiled_class(
+            "\n".join(
+                (
+                    "class Host:",
+                    "    def echo(self, data: bytes) -> bytes:",
+                    "        empty: bytes = b''",
+                    '        hi: bytes = b"hi"',
+                    '        high: bytes = b"\\x80\\xff"',
+                    "        first: int = data[0] + 1",
+                    "        size: int = len(data) + len(hi) + len(empty)",
+                    "        if data and data is not None:",
+                    "            return high",
+                    "        return data",
+                    "",
+                )
+            )
+        )
+        self.assertIn(".method public echo([B)[B", jasmin)
+        self.assertIn("newarray byte", jasmin)
+        self.assertIn("bipush 104", jasmin)
+        self.assertIn("bipush 105", jasmin)
+        self.assertIn("sipush 128", jasmin)
+        self.assertIn("sipush 255", jasmin)
+        self.assertIn("bastore", jasmin)
+        self.assertIn("baload", jasmin)
+        self.assertIn("iand", jasmin)
+        self.assertIn("arraylength", jasmin)
+        self.assertNotIn("iconst_255", jasmin)
+
+    def test_rejects_unsupported_bytes_operations(self) -> None:
+        cases = (
+            (
+                "item_assign",
+                _class_source("data[0] = 65", params="data: bytes"),
+                "bytes does not support item assignment",
+            ),
+            (
+                "slice",
+                _class_source("part: bytes = data[:1]", params="data: bytes"),
+                "bytes slicing is not supported yet",
+            ),
+            (
+                "concat",
+                _class_source('joined = b"a" + b"b"'),
+                "arithmetic needs int or float",
+            ),
+            (
+                "eq",
+                _class_source('same: bool = b"a" == b"a"'),
+                "bytes equality comparison is unsupported",
+            ),
+            (
+                "neq",
+                _class_source('diff: bool = data != b"a"', params="data: bytes"),
+                "bytes equality comparison is unsupported",
+            ),
+            (
+                "for_loop",
+                _class_source("for b in data:\n    pass", params="data: bytes"),
+                "for over bytes is unsupported",
+            ),
+            (
+                "bytearray",
+                _class_source('buf = bytearray(b"hi")'),
+                "unsupported builtin bytearray",
+            ),
+        )
+        for label, source, expected in cases:
+            with self.subTest(case=label):
+                _expect_compile_error(self, source, expected)

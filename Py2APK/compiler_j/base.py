@@ -275,7 +275,19 @@ class _CompilerBase:
         if isinstance(value, str):
             self._instruction(f"ldc {json.dumps(value)}")
             return _STRING
+        if isinstance(value, bytes):
+            return self._emit_bytes_literal(value)
         raise self.error(node, f"unsupported constant {value!r}")
+
+    def _emit_bytes_literal(self, value: bytes) -> str:
+        self._emit_int(len(value))
+        self._instruction("newarray byte")
+        for index, byte in enumerate(value):
+            self._instruction("dup")
+            self._emit_int(index)
+            self._emit_int(byte)
+            self._instruction("bastore")
+        return "[B"
 
     def _emit_int(self, value: int) -> None:
         if -1 <= value <= 5:

@@ -73,6 +73,11 @@ class _CollectionsMixin(_CompilerBase):
         if sequence == _STRING:
             self._instruction("invokevirtual java/lang/String/charAt(I)C")
             return "I"
+        if sequence == "[B":
+            self._instruction("baload")
+            self._emit_int(255)
+            self._instruction("iand")
+            return "I"
         element = self._sequence_element(sequence)
         if element is None:
             raise self.error(node, "subscript needs an array, a list, or a string")
@@ -86,6 +91,8 @@ class _CollectionsMixin(_CompilerBase):
         if isinstance(target.slice, ast.Slice):
             raise self.error(target, "a slice is only supported as a for iterable")
         sequence = self._type_of(target.value)
+        if sequence == "[B":
+            raise self.error(target, "bytes does not support item assignment")
         element = self._sequence_element(sequence)
         if element is None:
             raise self.error(target, "subscript assignment needs an array or a list")
@@ -116,7 +123,7 @@ class _CollectionsMixin(_CompilerBase):
         if isinstance(node.slice, ast.Slice):
             return self._type_of_subscript_slice(node)
         sequence = self._type_of(node.value)
-        if sequence == _STRING:
+        if sequence in {_STRING, "[B"}:
             return "I"
         element = self._sequence_element(sequence)
         if element is None:
@@ -125,6 +132,8 @@ class _CollectionsMixin(_CompilerBase):
 
     def _type_of_subscript_slice(self, node: ast.Subscript) -> str:
         sequence = self._type_of(node.value)
+        if sequence == "[B":
+            raise self.error(node, "bytes slicing is not supported yet")
         if sequence == _STRING or sequence.startswith("arraylist:"):
             return sequence
         if sequence.startswith("["):
@@ -860,6 +869,8 @@ class _CollectionsMixin(_CompilerBase):
                 return "F"
             if isinstance(value, str):
                 return _STRING
+            if isinstance(value, bytes):
+                return "[B"
             return None
         if isinstance(node, ast.Name):
             return self.preview_locals.get(node.id)

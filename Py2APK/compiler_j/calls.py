@@ -884,6 +884,8 @@ class _CallsMixin(_CompilerBase):
             return "F"
         if isinstance(value, str):
             return _STRING
+        if isinstance(value, bytes):
+            return "[B"
         return None
 
     def _type_of_attribute(self, node: ast.Attribute) -> str:
