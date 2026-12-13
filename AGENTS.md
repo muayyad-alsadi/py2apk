@@ -77,12 +77,12 @@ For the full list, run `just` without arguments.
     `command`/`shell` tasks so they run only once.
 
 ```bash
-# Fast literal Python edit + delete (in-process text_replace + py_compile)
+# Fast literal Python edit + delete (in-process text_replace + per-edit py_compile)
 .agents/ap.py <<'YML'
 - text_replace:
-    validate: 'python3 -m py_compile %s'
     edits:
       - path: Py2APK/cli_build.py
+        validate: 'python3 -m py_compile %s'
         old_text: !unsafe 'return err'
         new_text: !unsafe 'return f"build: {err}"'
       - path: README.md
@@ -127,7 +127,6 @@ YML
       - "'build: {err}' in lookup('file', 'Py2APK/cli_build.py')"
       - "optional_step is skipped"
     fail_msg: batch result mismatch
-  when: not ansible_check_mode
 YML
 ```
 
