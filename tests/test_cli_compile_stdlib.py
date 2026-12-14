@@ -718,3 +718,296 @@ class DataclassLoweringTests(unittest.TestCase):
         for label, source, expected in cases:
             with self.subTest(case=label):
                 _expect_compile_error(self, source, expected)
+
+
+_ORG_JSON_SHIM = r"""
+package org.json;
+import java.util.LinkedHashMap;
+import java.util.Map;
+public class JSONObject {
+    private final Map<String, Object> map = new LinkedHashMap<>();
+    public JSONObject() {}
+    public JSONObject(String text) {
+        String s = text.trim();
+        if (s.startsWith("{") && s.endsWith("}")) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        if (s.isEmpty()) return;
+        int i = 0;
+        while (i < s.length()) {
+            while (i < s.length() && (s.charAt(i) == ' ' || s.charAt(i) == ',' || s.charAt(i) == '\n')) i++;
+            if (i >= s.length()) break;
+            int k1 = s.indexOf('"', i) + 1;
+            int k2 = s.indexOf('"', k1);
+            String key = s.substring(k1, k2);
+            int colon = s.indexOf(':', k2) + 1;
+            while (colon < s.length() && s.charAt(colon) == ' ') colon++;
+            if (s.charAt(colon) == '"') {
+                int v1 = colon + 1;
+                int v2 = s.indexOf('"', v1);
+                map.put(key, s.substring(v1, v2));
+                i = v2 + 1;
+            } else {
+                int end = colon;
+                while (end < s.length() && s.charAt(end) != ',' && s.charAt(end) != '\n') end++;
+                String raw = s.substring(colon, end).trim();
+                if (raw.equals("null")) map.put(key, null);
+                else if (raw.equals("true")) map.put(key, Boolean.TRUE);
+                else if (raw.equals("false")) map.put(key, Boolean.FALSE);
+                else if (raw.contains(".")) map.put(key, Double.valueOf(raw));
+                else map.put(key, Integer.valueOf(raw));
+                i = end + 1;
+            }
+        }
+    }
+    public JSONObject put(String k, boolean v) { map.put(k, v); return this; }
+    public JSONObject put(String k, double v) { map.put(k, v); return this; }
+    public JSONObject put(String k, int v) { map.put(k, v); return this; }
+    public JSONObject put(String k, Object v) { map.put(k, v); return this; }
+    public boolean has(String k) { return map.containsKey(k); }
+    public boolean isNull(String k) { return !map.containsKey(k) || map.get(k) == null; }
+    public String getString(String k) { return (String) map.get(k); }
+    public int getInt(String k) { return ((Number) map.get(k)).intValue(); }
+    public double getDouble(String k) { return ((Number) map.get(k)).doubleValue(); }
+    public boolean getBoolean(String k) { return (Boolean) map.get(k); }
+    public static String quote(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+    public String toString() { return toString(0); }
+    public String toString(int indent) {
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, Object> e : map.entrySet()) {
+            if (!first) sb.append(indent > 0 ? ",\n" : ",");
+            first = false;
+            sb.append(quote(e.getKey())).append(":");
+            Object v = e.getValue();
+            if (v instanceof String) sb.append(quote((String) v));
+            else sb.append(String.valueOf(v));
+        }
+        return sb.append("}").toString();
+    }
+}
+"""
+
+
+class JsonValuesLoweringTests(unittest.TestCase):
+    def test_lowers_json_dumps_and_from_json_for_dataclass(self) -> None:
+        outputs = _compiled_outputs(
+            "\n".join(
+                (
+                    "import json",
+                    "from json import dumps as jd",
+                    "from dataclasses import dataclass",
+                    "",
+                    "@dataclass",
+                    "class InventoryItem:",
+                    "    name: str",
+                    "    unit_price: float",
+                    "    quantity: int = 0",
+                    "    active: bool = True",
+                    "",
+                    "class Caller:",
+                    "    def dump_one(self, item: InventoryItem) -> str:",
+                    "        return json.dumps(item)",
+                    "",
+                    "    def dump_pretty(self, item: InventoryItem) -> str:",
+                    "        return jd(item, indent=2)",
+                    "",
+                    "    def load_one(self, text: str) -> InventoryItem:",
+                    "        return InventoryItem.from_json(text)",
+                    "",
+                    "    def dump_scalars(self) -> str:",
+                    '        return json.dumps("hi") + json.dumps(3) + json.dumps(1.5) + json.dumps(True)',
+                    "",
+                )
+            )
+        )
+        item_j = _class_output(outputs, "InventoryItem")
+        host_j = _class_output(outputs, "Caller")
+        self.assertIn(
+            ".method public static from_json(Ljava/lang/String;)LInventoryItem;",
+            item_j,
+        )
+        self.assertIn("new org/json/JSONObject", item_j)
+        self.assertIn("invokevirtual org/json/JSONObject/getString(Ljava/lang/String;)Ljava/lang/String;", item_j)
+        self.assertIn("invokevirtual org/json/JSONObject/getDouble(Ljava/lang/String;)D", item_j)
+        self.assertIn("d2f", item_j)
+        self.assertIn("invokevirtual org/json/JSONObject/has(Ljava/lang/String;)Z", item_j)
+        self.assertIn("invokevirtual org/json/JSONObject/isNull(Ljava/lang/String;)Z", item_j)
+        self.assertIn("f2d", host_j)
+        self.assertIn("invokevirtual org/json/JSONObject/put(Ljava/lang/String;D)Lorg/json/JSONObject;", host_j)
+        self.assertIn("pop", host_j)
+        self.assertIn("invokevirtual org/json/JSONObject/toString()Ljava/lang/String;", host_j)
+        self.assertIn("invokevirtual org/json/JSONObject/toString(I)Ljava/lang/String;", host_j)
+        self.assertIn("invokestatic InventoryItem/from_json(Ljava/lang/String;)LInventoryItem;", host_j)
+        self.assertIn("invokestatic org/json/JSONObject/quote(Ljava/lang/String;)Ljava/lang/String;", host_j)
+        self.assertIn("invokestatic java/lang/String/valueOf(I)Ljava/lang/String;", host_j)
+
+    def test_compiles_json_across_files_and_stdlib_cache(self) -> None:
+        from Py2APK.stdlib_cache import ensure_stdlib_jasmin
+
+        with tempfile.TemporaryDirectory() as temporary:
+            cache_dir = Path(temporary) / "stdlib_j"
+            built = ensure_stdlib_jasmin(cache=cache_dir)
+            self.assertTrue((built / "json.j").is_file())
+            project = Path(temporary) / "app"
+            app_src = project / "src"
+            app_src.mkdir(parents=True)
+            _ = (project / "AndroidManifest.xml").write_text("<manifest />")
+            _ = (app_src / "InventoryItem.py").write_text(
+                "\n".join(
+                    (
+                        "from dataclasses import dataclass",
+                        "",
+                        "@dataclass",
+                        "class InventoryItem:",
+                        "    name: str",
+                        "    unit_price: float",
+                        "    quantity: int = 0",
+                        "",
+                    )
+                )
+            )
+            _ = (app_src / "Host.py").write_text(
+                "\n".join(
+                    (
+                        "import json",
+                        "from .InventoryItem import InventoryItem",
+                        "",
+                        "class Host:",
+                        "    def round_trip(self) -> InventoryItem:",
+                        '        text = json.dumps(InventoryItem("bolt", 2.5))',
+                        "        return InventoryItem.from_json(text)",
+                        "",
+                    )
+                )
+            )
+            _alias_catalog(project / "jars.db")
+            self.assertEqual(compile_project(project), 0)
+            host_j = (project / ".py2apk" / "j" / "Host.j").read_text(encoding="utf-8")
+            self.assertIn("org/json/JSONObject", host_j)
+            self.assertIn("invokestatic InventoryItem/from_json(Ljava/lang/String;)LInventoryItem;", host_j)
+
+    def test_rejects_unsupported_json_shapes(self) -> None:
+        cases = (
+            (
+                "json_loads",
+                'import json\n\nclass Host:\n    def run(self, s: str) -> str:\n        return json.loads(s)\n',
+                "unsupported json.loads",
+            ),
+            (
+                "from_json_import_loads",
+                "from json import loads\n\nclass Host:\n    def run(self) -> None:\n        pass\n",
+                "unsupported import json.loads",
+            ),
+            (
+                "plain_class_dumps",
+                "import json\n\nclass Box:\n    x: int\n\nclass Host:\n    def run(self, b: Box) -> str:\n        return json.dumps(b)\n",
+                "json.dumps does not support LBox;",
+            ),
+            (
+                "user_defined_from_json",
+                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    x: int\n\n    def from_json(self, s: str) -> str:\n        return s\n",
+                "dataclass cannot define from_json",
+            ),
+            (
+                "unsupported_keyword",
+                "import json\nfrom dataclasses import dataclass\n\n@dataclass\nclass Item:\n    x: int\n\nclass Host:\n    def run(self, item: Item) -> str:\n        return json.dumps(item, sort_keys=True)\n",
+                "json.dumps only supports keyword indent",
+            ),
+            (
+                "non_int_indent",
+                'import json\nfrom dataclasses import dataclass\n\n@dataclass\nclass Item:\n    x: int\n\nclass Host:\n    def run(self, item: Item) -> str:\n        return json.dumps(item, indent="2")\n',
+                "json.dumps indent must be int",
+            ),
+            (
+                "indent_on_primitive",
+                "import json\n\nclass Host:\n    def run(self) -> str:\n        return json.dumps(3, indent=2)\n",
+                "json.dumps indent is only supported for dataclasses",
+            ),
+            (
+                "wrong_arg_count",
+                "import json\n\nclass Host:\n    def run(self) -> str:\n        return json.dumps(1, 2)\n",
+                "json.dumps expects one positional argument",
+            ),
+        )
+        for label, source, expected in cases:
+            with self.subTest(case=label):
+                _expect_compile_error(self, source, expected)
+
+    def test_jvm_round_trip_with_json_shim(self) -> None:
+        import shutil
+        import subprocess
+
+        cache_root = Path.home() / ".cache/py2apk"
+        jasmin_jar = next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
+        javac_bin = shutil.which("javac")
+        java_bin = shutil.which("java")
+        if jasmin_jar is None or javac_bin is None or java_bin is None:
+            self.skipTest("jasmin or JDK not available")
+        outputs = _compiled_outputs(
+            "\n".join(
+                (
+                    "import json",
+                    "from dataclasses import dataclass",
+                    "",
+                    "@dataclass",
+                    "class InventoryItem:",
+                    "    name: str",
+                    "    unit_price: float",
+                    "    quantity: int = 7",
+                    "    active: bool = True",
+                    "",
+                    "class Caller:",
+                    "    def dump(self, item: InventoryItem) -> str:",
+                    "        return json.dumps(item)",
+                    "",
+                    "    def dump_indent(self, item: InventoryItem) -> str:",
+                    "        return json.dumps(item, indent=2)",
+                    "",
+                    "    def load(self, text: str) -> InventoryItem:",
+                    "        return InventoryItem.from_json(text)",
+                    "",
+                    "    def dump_scalar(self) -> str:",
+                    '        return json.dumps("ok") + "|" + json.dumps(42)',
+                    "",
+                )
+            )
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shim_dir = root / "org" / "json"
+            shim_dir.mkdir(parents=True)
+            _ = (shim_dir / "JSONObject.java").write_text(_ORG_JSON_SHIM, encoding="utf-8")
+            subprocess.run([javac_bin, str(shim_dir / "JSONObject.java"), "-d", str(root)], check=True)  # noqa: S603
+            for filename, content in outputs.items():
+                j_path = root / filename
+                _ = j_path.write_text(content, encoding="utf-8")
+                subprocess.run([java_bin, "-jar", str(jasmin_jar), "-d", str(root), str(j_path)], check=True, capture_output=True)  # noqa: S603
+            driver = root / "Driver.java"
+            _ = driver.write_text(
+                "\n".join(
+                    (
+                        "public class Driver {",
+                        "    public static void main(String[] args) {",
+                        "        Caller h = new Caller();",
+                        '        InventoryItem a = new InventoryItem("bolt", 2.5f, 3, false);',
+                        "        String raw = h.dump(a);",
+                        "        InventoryItem b = h.load(raw);",
+                        '        if (!b.name.equals("bolt") || b.unit_price != 2.5f || b.quantity != 3 || b.active) throw new AssertionError(raw);',
+                        r'        InventoryItem c = h.load("{\"name\":\"nut\",\"unit_price\":1.25,\"quantity\":null}");',
+                        '        if (!c.name.equals("nut") || c.unit_price != 1.25f || c.quantity != 7 || !c.active) throw new AssertionError("defaults");',
+                        "        String pretty = h.dump_indent(a);",
+                        r'        if (!pretty.contains("\n")) throw new AssertionError(pretty);',
+                        r'        if (!h.dump_scalar().equals("\"ok\"|42")) throw new AssertionError(h.dump_scalar());',
+                        '        System.out.println("JVM_JSON_OK");',
+                        "    }",
+                        "}",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run([javac_bin, "-cp", str(root), str(driver), "-d", str(root)], check=True)  # noqa: S603
+            run = subprocess.run([java_bin, "-Xverify:all", "-cp", str(root), "Driver"], check=True, capture_output=True, text=True)  # noqa: S603
+            self.assertEqual(run.stdout.strip(), "JVM_JSON_OK")

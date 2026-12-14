@@ -17,6 +17,7 @@ from Py2APK.compiler_j.types import (
     _DATACLASS_DECORATOR,
     _JAVA_ITERATOR,
     _PY2APK_CALLABLE,
+    _STRING,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
@@ -207,6 +208,14 @@ def _index_class(
     if is_dataclass and not constructor:
         constructor = tuple(dc_params)
         constructor_names = tuple(dc_names)
+    if is_dataclass and "from_json" not in methods:
+        methods["from_json"] = _MethodSignature(
+            (_STRING,),
+            f"L{internal};",
+            opcode="invokestatic",
+            owner=internal,
+            parameter_names=("text",),
+        )
     found[internal] = LocalType(
         internal,
         base,
@@ -216,6 +225,7 @@ def _index_class(
         fields,
         constructor_names=constructor_names,
         constructor_defaults=constructor_defaults,
+        is_dataclass=is_dataclass,
     )
 
 

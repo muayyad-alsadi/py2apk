@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from typing import Any, ClassVar
 
 from Py2APK.classfile import parameter_descriptors
@@ -12,11 +13,16 @@ from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
 from Py2APK.compiler_j.types import (
+    _DATACLASS_FIELD_TYPES,
+    _JSON_DUMPS,
+    _JSON_MODULE,
+    _JSON_OBJECT,
     _NUMERIC_CASTS,
     _PARSE_METHODS,
     _STRING,
     _STRING_ARRAY,
     _WIDEN,
+    LocalType,
     _array_descriptor,
     _descriptor,
     _internal_name,
@@ -877,6 +883,14 @@ class _CallsMixin(_CompilerBase):
         if self._names_imported(node.func, _SUPPRESS):
             _reject_unsupported_keywords(self, node)
             raise self.error(node, "suppress is only supported in with")
+        if self._names_imported(node.func, _JSON_DUMPS):
+            return self._emit_json_dumps(node)
+        if (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and self.imports.get(node.func.value.id) == _JSON_MODULE
+        ):
+            raise self.error(node, f"unsupported json.{node.func.attr}")
         if (
             isinstance(node.func, ast.Attribute)
             and node.func.attr == "append"
@@ -1025,6 +1039,15 @@ class _CallsMixin(_CompilerBase):
         return found[0]
 
     def _type_of_call(self, node: ast.Call) -> str | None:
+        if self._names_imported(node.func, _JSON_DUMPS):
+            _ = self._json_dumps_plan(node)
+            return _STRING
+        if (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and self.imports.get(node.func.value.id) == _JSON_MODULE
+        ):
+            raise self.error(node, f"unsupported json.{node.func.attr}")
         if isinstance(node.func, ast.Name) and not self._is_type_reference(node.func):
             return self._builtin_result(node)
         if isinstance(node.func, ast.Attribute) and self._is_type_reference(
@@ -1121,6 +1144,85 @@ class _CallsMixin(_CompilerBase):
         if self.catalog.is_interface(internal):
             return {internal}
         return set()
+
+    def _json_dumps_plan(
+        self, node: ast.Call
+    ) -> tuple[str, str, LocalType | None, ast.expr | None]:
+        if len(node.args) != 1:
+            raise self.error(node, "json.dumps expects one positional argument")
+        indent_expr: ast.expr | None = None
+        for keyword in node.keywords:
+            if keyword.arg != "indent" or indent_expr is not None:
+                raise self.error(node, "json.dumps only supports keyword indent")
+            indent_expr = keyword.value
+        if indent_expr is not None and self._type_of(indent_expr) != "I":
+            raise self.error(indent_expr, "json.dumps indent must be int")
+        value_type = self._type_of(node.args[0])
+        if value_type in _DATACLASS_FIELD_TYPES:
+            if indent_expr is not None:
+                raise self.error(
+                    node, "json.dumps indent is only supported for dataclasses"
+                )
+            return "primitive", value_type, None, None
+        if value_type.startswith("L"):
+            owner = _internal_name(value_type)
+            local = self.project.get(owner)
+            if local is not None and local.is_dataclass:
+                return "dataclass", value_type, local, indent_expr
+        raise self.error(node, f"json.dumps does not support {value_type}")
+
+    def _emit_json_dumps(self, node: ast.Call) -> str:
+        kind, value_type, local, indent_expr = self._json_dumps_plan(node)
+        if kind == "primitive":
+            _ = self._expression(node.args[0])
+            if value_type == _STRING:
+                self._instruction(
+                    f"invokestatic {_JSON_OBJECT}/quote({_STRING}){_STRING}"
+                )
+                return _STRING
+            self._instruction(
+                f"invokestatic java/lang/String/valueOf({value_type}){_STRING}"
+            )
+            return _STRING
+        if local is None:
+            raise self.error(node, f"json.dumps does not support {value_type}")
+        _ = self._expression(node.args[0])
+        item_slot = self.next_local
+        self.next_local += 1
+        self._instruction(f"astore {item_slot}")
+        obj_slot = self.next_local
+        self.next_local += 1
+        self._instruction(f"new {_JSON_OBJECT}")
+        self._instruction("dup")
+        self._instruction(f"invokespecial {_JSON_OBJECT}/<init>()V")
+        self._instruction(f"astore {obj_slot}")
+        for field_name, field_desc in local.fields.items():
+            self._instruction(f"aload {obj_slot}")
+            self._instruction(f"ldc {json.dumps(field_name)}")
+            self._instruction(f"aload {item_slot}")
+            self._instruction(
+                f"getfield {local.internal}/{field_name} {field_desc}"
+            )
+            if field_desc == "F":
+                self._instruction("f2d")
+                put_desc = "D"
+            elif field_desc == _STRING:
+                put_desc = "Ljava/lang/Object;"
+            else:
+                put_desc = field_desc
+            self._instruction(
+                f"invokevirtual {_JSON_OBJECT}/put({_STRING}{put_desc})L{_JSON_OBJECT};"
+            )
+            self._instruction("pop")
+        self._instruction(f"aload {obj_slot}")
+        if indent_expr is not None:
+            _ = self._expression(indent_expr)
+            self._instruction(
+                f"invokevirtual {_JSON_OBJECT}/toString(I){_STRING}"
+            )
+            return _STRING
+        self._instruction(f"invokevirtual {_JSON_OBJECT}/toString(){_STRING}")
+        return _STRING
 
     def _is_type_reference(self, node: ast.expr) -> bool:
         root = node

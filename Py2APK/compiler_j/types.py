@@ -36,6 +36,7 @@ class LocalType:
     fields: dict[str, str] = field(default_factory=dict)
     constructor_names: tuple[str, ...] = ()
     constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
+    is_dataclass: bool = False
 
 
 _STRING = "Ljava/lang/String;"
@@ -45,6 +46,12 @@ _DATACLASS_MODULE = "dataclasses"
 _DATACLASS_DECORATOR = "dataclasses/dataclass"
 
 _DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "Z"})
+
+_JSON_MODULE = "json"
+
+_JSON_DUMPS = "json/dumps"
+
+_JSON_OBJECT = "org/json/JSONObject"
 
 
 def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
