@@ -61,3 +61,5 @@ compiler rules cover `dumps` and `<Dataclass>.from_json`.
 
 ## Git Pin Points
 - goal claimed: `66edce3`
+- goal first verification passed: `6728b57`
+- goal last verification passed: `6728b57`

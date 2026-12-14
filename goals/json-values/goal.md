@@ -1,5 +1,12 @@
 # Goal: Dump and load a dataclass as JSON
 
+## Chain of Custody (Isnad)
+- **Registered By**: Pending Registration
+- **Spec Audited By**: Pending Spec Audit
+- **Implemented By**: Pending Implementation
+- **Mystery Audited By**: @mystery-auditor | Report: `receipt_json-values_1797243823`
+
+
 ## Goal Description
 Lower `json.dumps` (and `from json import dumps`, optional `indent: int`, plus `str`/`int`/`float`/`bool` primitives) and synthesized `<Dataclass>.from_json(text)` for basic dataclasses via `org.json.JSONObject`.
 

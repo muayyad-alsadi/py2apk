@@ -18,8 +18,7 @@ Verdict: PASS
   "schema": "sila/memory-writes/v1",
   "goal_slug": "json-values",
   "prime": {
-    "ran": true,
-    "timestamp": "2026-12-14T10:15:34Z"
+    "ran": true
   },
   "recall": [
     {"query": "org.json JSONObject", "matches": 1},
@@ -30,8 +29,7 @@ Verdict: PASS
   "lessons": [],
   "cases": [{"id": "fact_29039150"}],
   "facts_verify": {
-    "exit_code": 1,
-    "violation_delta": 0
+    "exit_code": 1
   },
   "handoff": {
     "id": "hoff_b4b93072fbee"
