@@ -1,135 +1,73 @@
-# `ap`: act with Ansible tasks
+# `aaah` Reference (Python)
 
-**Make all file creates, edits, Python refactors, and deletes through
-`.agents/ap.py <<'YML'`.** Use `- text_replace:` (in-process, ~0.8 s) for
-literal edits and `py_refactor` / `py_restructure` for Python refactors.
+`aaah` runs idempotent Ansible task lists for authoring code edits, creates,
+refactors, and deletes (`pip3 install aaah`). Bundled roles and their vars are
+listed below; do not run `aaah --roles`.
 
-See [AGENTS.md](../../AGENTS.md) for the repo rules.
+## `aaah`-Specific Behavior
 
-## Run, validate, and verify
+- **JSONL or bare YAML on stdin:** pipe one JSON object per line
+  (`aaah <<'JSONL'`), or `- ...` YAML tasks (`aaah <<'YML'`). Agents SHOULD
+  prefer JSONL: YAML block indent is the top failure. Full playbooks also work.
+- **One list per chore:** put every file change in one task list.
+- **Direct fast actions:** use `text_replace`, `copy`, `file`, `py_refactor`,
+  and `py_restructure` directly (`include_role` also works). Prefer
+  `text_replace` over `blockinfile` unless comment markers are wanted.
+- **Automatic idempotency check:** every run applies, then reruns `--check`
+  and exits 2 if any task still changes (`--no-verify` or `AAAH_NO_VERIFY=1` to opt out).
+- **Token-minimal output:** clean runs print one line (`changed N, ok N, skipped 0, failed 0`).
+- **Auto-validation & auto-mkdir:** `copy` creates missing parent directories and
+  keeps literal `{{ }}` / `${{ }}` untouched unless Ansible vars are in scope.
+  Both `copy` and `text_replace` validate `.py`, `.go`, `.json`, `.yml`,
+  `.xml`, `.svg`, and `.ini` before atomic write (`validate: false` to opt out).
+- **External state & recovery:** failed stdin batches and `text_replace`/`copy`
+  undo snapshots stay outside the repo (`aaah --retry [--from-failed]`, `aaah undo [--list]`).
 
-- **Plain run vs `--verify`:** use `.agents/ap.py <<'YML'` for pure
-  `copy`, `text_replace`, and `file` batches (atomic `count == 1` +
-  `validate:` already guards them). Use `.agents/ap.py --verify <<'YML'`
-  when a batch includes `lineinfile`, `blockinfile`, `replace`, or AST
-  refactors (`--verify` reruns `--check` in the same process, automatically
-  skipping `assert` and read-only `changed_when: false` `command`/`shell`
-  tasks, and fails with exit 2 if anything still changes).
-- **Quote the tag:** always use `<<'YML'` so the shell does not expand
-  `$` or backticks.
-- **Flags:** `--check --diff` (preview), `-e k=v` (vars), `--cleanup "$d"`
-  (deletes temp dir `$d` when done), or `.agents/ap.py site.yml`.
-- **Safe deletes:** use `file: {path: P, state: absent}`, never `rm -rf`.
-- **Always validate Python files:** pass `validate: 'python3 -m py_compile %s'`
-  on `.py` `copy` and `text_replace` tasks (and `python3 -m json.tool %s`
-  / `xmllint --noout %s` for JSON/XML). Failed validation rolls back
-  before touching the target file.
+## Bundled Roles
 
-<!-- BEGIN ap: roles -->
-## Reuse with roles
-
-A role does a job that a few inline tasks cannot do safely. Use one with `include_role` and its vars (see the example in AGENTS.md). `just roles` prints this list; `just roles-doc` writes it here.
-
-Propose a new role when a job repeats, or when it needs care, as `py_refactor` does for Python code. Put it in `.agents/roles/NAME/`: `meta/argument_specs.yml` (a `short_description` and the vars, so `just roles` lists it), `tasks/main.yml`, a helper in `files/`, and `tests/test.yml` (run by `just test-agents`). Ask the user before you add it. When the user agrees, add it, run `just test-agents`, and then run `just roles-doc`.
-
-- `py_refactor`: Refactor Python code across the project with rope. Vars: `docs`?, `lines`?, `op`, `params`?, `path`, `root`?, `symbol`?, `to`?.
-- `py_restructure`: Rewrite Python code patterns across the project with rope. Vars: `args`?, `goal`, `imports`?, `paths`?, `pattern`, `root`?.
-- `text_replace`: Replace literal text byte for byte (inline or from files); fails on 0 or 2+ matches. Vars: `edits`, `validate`?.
-<!-- END ap: roles -->
+- `text_replace`: literal byte-for-byte edits; fails on 0 or 2+ matches.
+  Vars: `edits`, `validate`?, `autofix`?, `atomic`?.
+- `py_refactor`: project-wide Python AST refactor with `rope` (`op: move`
+  auto-creates missing target files/folders).
+  Vars: `op`, `path`, `symbol`?, `to`?, `lines`?, `params`?, `docs`?, `root`?.
+- `py_restructure`: project-wide Python pattern rewrite with `rope`.
+  Vars: `pattern`, `goal`, `paths`?, `args`?, `imports`?, `root`?.
 
 ## Recipes
 
-### 1. Literal edits (`text_replace`)
-
-Use the direct `- text_replace:` action (in-process; skips role and
-subprocess overhead). It runs all edits in one atomic batch, validates
-modified files before replacing them when `validate:` is set, and reports
-`Changed 0` when the new text is already present (otherwise failing loudly
-on 0 or 2+ matches).
-
-- **Short, unindented edits:** pass inline `old_text` and `new_text` with
-  `!unsafe`. To delete a block, set `new_text: ""` (or `new_text: !unsafe ""`).
-- **Large or indented multi-line blocks:** write exact bytes to `$d/1.old`
-  and `$d/1.new`, pass `old` and `new`, and add `--cleanup "$d"`. YAML
-  `!unsafe |2` strips 2 spaces past the parent key (`old_text:`), so
-  leading Python spaces must be added on top of that (`key_col + 2 +
-  code_indent`). Use `old`/`new` files instead of counting spaces; on a
-  0-match failure, `text_replace` prints an indent-shift hint when
-  shifting spaces yields a unique match.
+### 1. Literal edits & file creation (`text_replace`, `copy`, `file`)
 
 ```bash
-.agents/ap.py <<'YML'
-- text_replace:
-    validate: 'python3 -m py_compile %s'
-    edits:
-      - path: Py2APK/cli_build.py
-        old_text: !unsafe 'return err'
-        new_text: !unsafe 'return f"build: {err}"'
-      - path: README.md
-        old_text: !unsafe "## Draft\n"
-        new_text: ""
-YML
+aaah <<'JSONL'
+{"copy": {"dest": "docs/page.html", "content": "<title>{{ title }}</title>\n"}}
+{"text_replace": {"autofix": true, "edits": [{"path": "pkg/cli.py", "old_text": "    return err\n", "new_text": "    return f\"build: {err}\"\n"}, {"path": "README.md", "old_text": "## Draft\n", "new_text": ""}]}}
+{"file": {"path": "old/notes.txt", "state": "absent"}}
+JSONL
 ```
 
-### 2. Python refactors (`py_refactor`, `py_restructure`)
+JSON strings are literal: `\n` is a newline, `\"` is a quote, and `{{ }}` needs
+no `!unsafe`. That is why JSONL is the default for tasks that embed code.
 
-Both roles use `rope`, update all callers and imports, support `--check`,
-and report `Changed 0` on a second run. Pass symbol names, not offsets:
-`func`, `Class`, `Class.method`, `func:var`, or `Class.method:var`.
+### 2. Python AST refactors (`py_refactor`, `py_restructure`)
+
+Symbols accept `func`, `Class`, `Class.method`, `func:var`, or
+`Class.method:var`.
 
 ```bash
-.agents/ap.py --verify <<'YML'
-- include_role: {name: py_refactor}
-  vars: {op: rename, path: Py2APK/cli_build.py, symbol: 'run_build:apk', to: apk_path, docs: true}
-- include_role: {name: py_refactor}
-  vars: {op: move, path: Py2APK/cli_build.py, symbol: find_jar, to: Py2APK/jars.py}
-- include_role: {name: py_refactor}
-  vars:
-    op: signature
-    path: Py2APK/cli_build.py
-    symbol: run_build
-    params: {add: [{name: verbose, default: 'False'}], remove: [unused], reorder: [project_dir, verbose]}
-- include_role: {name: py_refactor}
-  vars: {op: extract, path: Py2APK/cli_build.py, lines: '40-55', to: sign_apk}
-- include_role: {name: py_refactor}
-  vars: {op: inline, path: Py2APK/cli_build.py, symbol: tiny_wrapper}
-- include_role: {name: py_refactor}
-  vars: {op: imports, path: Py2APK/cli_build.py, to: expand_stars}
-- include_role: {name: py_refactor}
-  vars: {op: use_function, path: Py2APK/cli_build.py, symbol: norm_path}
-- include_role: {name: py_refactor}
-  vars: {op: local_to_field, path: Py2APK/cli_build.py, symbol: 'Builder.run:out'}
-- include_role: {name: py_refactor}
-  vars: {op: introduce_factory, path: Py2APK/cli_build.py, symbol: Builder, to: create}
-- include_role: {name: py_restructure}
-  vars: {pattern: 'legacy_add(${a}, ${b})', goal: '(${a} + ${b})', paths: [Py2APK/cli_build.py]}
-YML
+aaah <<'JSONL'
+{"py_refactor": {"op": "rename", "path": "pkg/cli.py", "symbol": "run_build:out", "to": "out_path", "docs": true}}
+{"py_refactor": {"op": "move", "path": "pkg/cli.py", "symbol": "find_jar", "to": "pkg/jars.py"}}
+{"py_refactor": {"op": "signature", "path": "pkg/cli.py", "symbol": "run_build", "params": {"add": [{"name": "verbose", "default": "False"}], "remove": ["unused"]}}}
+{"py_refactor": {"op": "extract", "path": "pkg/cli.py", "lines": "40-55", "to": "sign_pkg"}}
+{"py_refactor": {"op": "inline", "path": "pkg/cli.py", "symbol": "tiny_wrapper"}}
+{"py_refactor": {"op": "imports", "path": "pkg/cli.py", "to": "expand_stars"}}
+{"py_restructure": {"pattern": "legacy_add(${a}, ${b})", "goal": "(${a} + ${b})", "paths": ["pkg/cli.py"]}}
+JSONL
 ```
 
-### 3. Built-in modules and escaping (secondary)
+### 3. Literal braces with Ansible variables
 
-| Module | Use for |
-| --- | --- |
-| `copy` | New file (`force: false`, `content: !unsafe \|2`, `validate:`) |
-| `lineinfile` | Single key/line (`regexp:` + `line:`, or `search_string:` for literal) |
-| `blockinfile` | Managed block (`marker: '<!-- {mark} ap: NAME -->'`, `insertafter:`) |
-| `replace` | Regex across all matches (needs `regex_escape` for literal text) |
-| `file` | `state: directory\|absent\|link\|touch` |
-
-When mixing Ansible vars with literal `{{ }}` (do not use `!unsafe`):
-
-```bash
-.agents/ap.py --verify -e "port=8080" <<'YML'
-- lineinfile:
-    path: config.tmpl
-    search_string: !unsafe 'host={{ .Host }}'
-    line: "host={% raw %}{{ .Host }}{% endraw %}:{{ port }}"
-- replace:
-    path: Py2APK/example.py
-    regexp: '{{ old | regex_escape }}'
-    replace: '{{ new.replace("\\", "\\\\") }}'
-  vars:
-    old: !unsafe 'fmt = "a\\nb"'
-    new: !unsafe 'fmt = "a\\r\\nb"'
-YML
-```
+In JSONL, `{{ }}` inside a JSON string stays literal; no `!unsafe` is needed.
+In YAML, wrap literal `{{ }}` in `!unsafe` or `{% raw %}...{% endraw %}` when
+`-e` or task `vars` are in scope. Literal `replace` needs
+`{{ old | regex_escape }}` and doubled backslashes.

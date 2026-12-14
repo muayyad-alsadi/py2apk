@@ -44,118 +44,6 @@ For the full list, run `just` without arguments.
     `--signatures-only` or `--token-budget=2000` to keep it short.
   - `ripwire . --callers=SYM` and `--callees=SYM`: one hop up or down.
   - `ripwire . --impact=SYM`: the blast radius, before you change SYM.
-- Agents MUST make all file creates, edits, refactors, and deletes
-  through `.agents/ap.py <<'YML'`. Do not fall back to native file-edit
-  or `rm` tools unless `ap.py` itself fails to run; if you depart, quote
-  the error in your report. See
-  [docs/agents/ansible.md](docs/agents/ansible.md) for details and `just
-  roles` for available roles.
-  - **One round trip:** put all related edits, deletes, and validations in
-    one batch.
-  - **Safe deletes:** MUST use `file: {path: P, state: absent}`, never
-    `rm -rf`.
-  - **Literal edits (fast, in-process):** use the `- text_replace:`
-    action directly (`old_text`/`new_text` with `!unsafe` for short,
-    unindented edits; `new_text: ""` deletes a block; `old`/`new` files +
-    `--cleanup "$d"` for large or indented multi-line blocks). Note that
-    YAML `|2` strips 2 spaces past the parent key, so add leading code
-    spaces on top of that—or use `old`/`new` files instead of counting
-    spaces. `text_replace` runs in-process (~0.8 s), fails loudly on 0 or
-    2+ matches (printing an indent-shift hint when only indentation
-    differs), and supports `validate: 'python3 -m py_compile %s'` before
-    atomic write.
-  - **Python refactors:** use `py_refactor` (`rename`, `move`, `signature`,
-    `extract`, `inline`, `imports`, `use_function`, `local_to_field`,
-    `introduce_factory`) and `py_restructure` (`pattern` -> `goal`).
-  - **Validate vs `--verify`:** always pass `validate: 'python3 -m py_compile %s'`
-    on `.py` `copy` and `text_replace` tasks (catches syntax errors before
-    tests). Pass `--verify` when a batch includes `lineinfile`,
-    `blockinfile`, `replace`, or AST refactors (`py_refactor`,
-    `py_restructure`); plain `.agents/ap.py <<'YML'` is enough for pure
-    `copy`/`text_replace`/`file` batches. During `--verify` pass 2, `ap.py`
-    automatically skips `assert` and read-only (`changed_when: false`)
-    `command`/`shell` tasks so they run only once.
-
-```bash
-# Fast literal Python edit + delete (in-process text_replace + per-edit py_compile)
-.agents/ap.py <<'YML'
-- text_replace:
-    edits:
-      - path: Py2APK/cli_build.py
-        validate: 'python3 -m py_compile %s'
-        old_text: !unsafe 'return err'
-        new_text: !unsafe 'return f"build: {err}"'
-      - path: README.md
-        old_text: !unsafe "## Draft\n"
-        new_text: ""
-YML
-
-# Stateful batch (lineinfile, blockinfile, refactors): use --verify
-.agents/ap.py --verify <<'YML'
-- copy:
-    dest: Py2APK/notes.py
-    force: false
-    validate: 'python3 -m py_compile %s'
-    content: !unsafe |2
-      """Notes helper."""
-      PORT = 8080
-  register: created
-- text_replace:
-    validate: 'python3 -m py_compile %s'
-    edits:
-      - path: Py2APK/cli_build.py
-        old_text: !unsafe 'return err'
-        new_text: !unsafe 'return f"build: {err}"'
-- lineinfile: {path: .env, regexp: '^PORT=', line: 'PORT=8080', create: true}
-- blockinfile:
-    path: README.md
-    marker: '<!-- {mark} ap: notes -->'
-    insertafter: EOF
-    block: !unsafe |2
-      ## Notes
-- include_role: {name: py_refactor}
-  vars: {op: rename, path: Py2APK/cli_build.py, symbol: 'run_build:apk', to: apk_path}
-- include_role: {name: py_restructure}
-  vars: {pattern: 'legacy_add(${a}, ${b})', goal: '(${a} + ${b})'}
-- file: {path: tmp/old.txt, state: absent}
-- debug: {msg: "skipped optional step"}
-  when: false
-  register: optional_step
-- assert:
-    that:
-      - "created.changed or 'PORT = 8080' in lookup('file', 'Py2APK/notes.py')"
-      - "'build: {err}' in lookup('file', 'Py2APK/cli_build.py')"
-      - "optional_step is skipped"
-    fail_msg: batch result mismatch
-YML
-```
-
-  - **Secondary — escaping & mixing Ansible variables:** when a task uses
-    inline `replace`/`lineinfile` or mixes Ansible vars with literal
-    `{{ }}`:
-    - Pure literal code (no Ansible vars): wrap with `!unsafe '...'` or
-      `!unsafe |2`. For `replace`, escape with `regex_escape` and double
-      backslashes.
-    - Ansible vars + literal `{{ }}`: never use `!unsafe`; use
-      `{% raw %}...{% endraw %}` (short) or `template` with
-      `variable_start_string: '[['` / `variable_end_string: ']]'`.
-
-```bash
-.agents/ap.py --verify -e "port=8080" <<'YML'
-- lineinfile:
-    path: config.tmpl
-    search_string: !unsafe 'host={{ .Host }}'
-    line: "host={% raw %}{{ .Host }}{% endraw %}:{{ port }}"
-- replace:
-    path: Py2APK/example.py
-    regexp: '{{ old | regex_escape }}'
-    replace: '{{ new.replace("\\", "\\\\") }}'
-  vars:
-    old: !unsafe 'fmt = "a\\nb"'
-    new: !unsafe 'fmt = "a\\r\\nb"'
-YML
-```
-
 - Sila searches shared memory: lessons, fixes, and decisions from past
   sessions in this project and in other projects. When you are stuck on an
   error, or before you design a fix, you MUST search Sila first. Another Python
@@ -168,6 +56,53 @@ YML
   memory, you MUST read [docs/agents/sila.md](docs/agents/sila.md).
 - Ripwire answers "where is it in this repo?". Sila answers "did we solve
   this before, in any project?". Use both before you search by hand.
+
+## Agent Tooling (aaah)
+
+- Agents MUST author file creates, edits, refactors, and deletes through
+  `aaah <<'JSONL'` (one JSON task per line; `pip3 install aaah`) in one
+  planned, idempotent Ansible task list. Agents MUST NOT use ad-hoc inline
+  scripts, shell redirection, or built-in edit tools for those changes.
+- Agents MUST put every file change of the chore in one task list. A task list
+  can create, edit, move, and delete files, so agents MUST NOT split the chore
+  into several batches.
+- Agents MUST inspect related files with one shell command, and MUST NOT issue
+  one read call per file.
+- Agents MUST NOT write text before the first tool call or between tool calls.
+  Agents MUST finish the work and its verification, then send one final
+  summary.
+- Agents MUST NOT run `aaah --help`, `aaah --roles`, or `aaah --version`; this
+  section is complete.
+- Agents SHOULD log any failure departure in `docs/agents/failure-acks.md`.
+- **How `aaah` differs from `ansible-playbook`:**
+  - Accepts JSONL (`{...}` per line) or bare YAML (`- ...`) on stdin. Agents
+    SHOULD prefer JSONL; YAML block indent is the top failure.
+  - Runs `text_replace`, `copy`, `file`, `py_refactor`, and
+    `py_restructure` directly as tasks in-process (`include_role` also works).
+    Agents SHOULD prefer `text_replace` over `blockinfile` when comment
+    markers are unwanted.
+  - Role vars: `py_refactor` (`op`, `path`, `symbol`?, `to`?, `lines`?,
+    `expr`?, `root`?), `py_restructure` (`pattern`, `goal`, `paths`?,
+    `root`?), `text_replace` (`edits`, `autofix`?). Agents MUST call
+    `- include_role: {name: py_refactor}` with `vars:`.
+  - Verifies idempotency automatically with `--check` (`--no-verify` to opt
+    out). `copy` creates parent dirs and keeps literal `{{ }}`/`${{ }}`
+    when no Ansible vars apply; both `copy` and `text_replace` validate
+    `.py`/`.go`/`.json`/`.yml`/`.xml`/`.svg`/`.ini` before write
+    (`validate: false` to opt out).
+  - `py_refactor` (`op: move`) auto-creates missing destination files/folders.
+  - Stores retry and undo state outside the repo (`aaah --retry
+    [--from-failed]`, `aaah undo`) so `git status` stays clean.
+- Most used tasks, one batch:
+
+  ```bash
+  aaah <<'JSONL'
+  {"copy": {"dest": "docs/note.md", "content": "# Note\n"}}
+  {"text_replace": {"edits": [{"path": "pkg/cli.py", "old_text": "    return err\n", "new_text": "    return f\"build: {err}\"\n"}]}}
+  {"py_refactor": {"op": "rename", "path": "pkg/cli.py", "symbol": "run_build:out", "to": "out_path", "docs": true}}
+  JSONL
+  ```
+<!-- /aaah -->
 
 
 ## Repository layout
