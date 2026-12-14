@@ -73,3 +73,5 @@ modules.
 
 ## Git Pin Points
 - goal claimed: `10adbb6`
+- goal first verification passed: `c286215`
+- goal last verification passed: `c286215`

@@ -1,5 +1,12 @@
 # Goal: Lower module-level constants
 
+## Chain of Custody (Isnad)
+- **Registered By**: Pending Registration
+- **Spec Audited By**: Pending Spec Audit
+- **Implemented By**: Pending Implementation
+- **Mystery Audited By**: @mystery-auditor | Report: `receipt_module-constants_1797250385`
+
+
 ## Goal Description
 
 Module-level annotated literal constants (`int`, `bool`, `float`, `str`,
