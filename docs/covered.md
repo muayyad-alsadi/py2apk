@@ -40,6 +40,11 @@ compile time without compiling host `dataclasses.py`. Annotated `str`,
 defaults (including unary `-` on numbers). The compiler emits `<init>`
 assigning each field, keeps normal user methods, and fills omitted
 trailing defaults on both positional and keyword constructor calls.
+Each basic `@dataclass` also gets a static `from_json(text: str)`
+constructor backed by `org.json.JSONObject` (omitted or `null` keys
+use the recorded default). `json.dumps` (and `from json import dumps`)
+serializes a basic `@dataclass` via `org.json.JSONObject` (with
+optional `indent: int`) or a `str`/`int`/`float`/`bool` scalar.
 
 ```python
 class RefreshClickListener(View.OnClickListener):

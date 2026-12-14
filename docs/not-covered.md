@@ -117,7 +117,7 @@ still take positional arguments only.
 * `print`, `repr`, `reversed`, `enumerate`, `zip`
 * `any`, `all`, `sum`, `open`, `round`
 * `list`, `dict`, `set`, `tuple`
-* `json`, `pickle`, `pathlib`, `os`, `hashlib`
+* `json.loads`, `pickle`, `pathlib`, `os`, `hashlib`
 * `threading`, `asyncio`, `sqlite3`, `subprocess`
 * `copy`, `enum`, `dataclasses`, `random`, `heapq`, `collections.deque`
 
@@ -194,8 +194,10 @@ The `minSdkVersion` check does not cover:
 `contextlib` compile from `Py2APK/stdlib`. A project file of the same
 name wins. The host `.py` is used only when neither of those exists.
 `*args` and `re` do not compile, so those modules are the subset that
-does. `json`, `heapq`, `difflib`, `argparse`, and `pprint` are not
-bundled. `aiohttp` is not bundled.
+does. `json.dumps` and dataclass `from_json` are lowered via
+`org.json.JSONObject`, while `json.loads`, lists, and nested
+dataclasses stay rejected. `heapq`, `difflib`, `argparse`, and
+`pprint` are not bundled. `aiohttp` is not bundled.
 
 `contextlib` covers `@contextmanager`, `closing`, `nullcontext`, and
 `suppress`. These stay rejected:

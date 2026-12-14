@@ -1,0 +1,83 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "json-values",
+  "level": "L3",
+  "outcome": "passed",
+  "method": "audit",
+  "spec_hash": "a3169b421d332810aa53cd386f2ed5eae3206043c2987c8ab6e93b4bc3056a45",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "6f8398d9be1c5c7cff2fd8ce2f63e0f3fa7aeb968b174e1258671762b53858cd",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/calls.py",
+        "kind": "file",
+        "hash": "3dce8048f3fb38b66013e410f31f1097130546187843652583ff0dc613485300"
+      },
+      {
+        "path": "Py2APK/compiler_j/indexer.py",
+        "kind": "file",
+        "hash": "e295e24192e90a4c9eb319b516d5ed1d853e183d5ed7756c9136d918b0ed2c7e"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "8dcfb8c9fbab0ca225615adf65e08b2d7ed4fd34324a600f48ac948d5ae779bc"
+      },
+      {
+        "path": "Py2APK/compiler_j/types.py",
+        "kind": "file",
+        "hash": "fdd8e9aa9fa4dc0223f5b285c0db80ea1a14b159c26fc85d2d3468633f7aab96"
+      },
+      {
+        "path": "Py2APK/stdlib/json.py",
+        "kind": "file",
+        "hash": "bcb00c356e74f637b8817e8b51fb2e269c57b6cd46fd7c6321aea372ee51944c"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "8d7ffa35965f977a48746e4a77b892bf597a69231d1c556650e309bd92926ca2"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "35bcb0ea6a0246340a45254308a5023c1d547b5826c534be9b6e0936c35c01ff"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/test_cli_compile_stdlib.py",
+        "kind": "file",
+        "hash": "01f77eca3da3cf5bddc792c13ef5240c2467561cf3e87d7eab3cf1efd62fb819"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.4",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.2",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "previous": "23e482cfb9a0aba3bfeba0c786a8a73cd08fc176fcbab209feb9065ce766fc66",
+  "verified_at": "2026-12-14T10:23:44Z"
+}

@@ -24,7 +24,11 @@ from Py2APK.compiler_j.types import (
     _DATACLASS_FIELD_TYPES,
     _DATACLASS_MODULE,
     _JAVA_ITERATOR,
+    _JSON_DUMPS,
+    _JSON_MODULE,
+    _JSON_OBJECT,
     _PY2APK_CALLABLE,
+    _STRING,
     JasminCompilerError,
     LocalType,
     _dataclass_default_constant,
@@ -39,6 +43,16 @@ from Py2APK.compiler_j.types import (
     _return_opcode,
     math_method,
 )
+
+
+def _json_getter(descriptor: str) -> tuple[str, str, bool]:
+    if descriptor == _STRING:
+        return "getString", _STRING, False
+    if descriptor == "I":
+        return "getInt", "I", False
+    if descriptor == "F":
+        return "getDouble", "D", True
+    return "getBoolean", "Z", False
 
 
 class _ModuleMixin(_CompilerBase):
@@ -243,6 +257,9 @@ class _ModuleMixin(_CompilerBase):
         if node.module == "dataclasses":
             self._record_dataclass_import(node)
             return
+        if node.module == _JSON_MODULE:
+            self._record_json_import(node)
+            return
         if any(alias.name == "*" for alias in node.names):
             raise self.error(node, "wildcard imports are unsupported")
 
@@ -281,6 +298,12 @@ class _ModuleMixin(_CompilerBase):
             if alias.name != "dataclass":
                 raise self.error(node, "only dataclasses.dataclass is supported")
             self.imports[alias.asname or alias.name] = _DATACLASS_DECORATOR
+
+    def _record_json_import(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            if alias.name != "dumps":
+                raise self.error(node, f"unsupported import json.{alias.name}")
+            self.imports[alias.asname or alias.name] = _JSON_DUMPS
 
     def _record_type_alias_import(self, node: ast.ImportFrom) -> None:
         if node.module == "typing":
@@ -330,6 +353,9 @@ class _ModuleMixin(_CompilerBase):
         _ = node
         if module == "dataclasses":
             self.imports[local_name] = _DATACLASS_MODULE
+            return True
+        if module == _JSON_MODULE:
+            self.imports[local_name] = _JSON_MODULE
             return True
         internal = module.replace(".", "/")
         if module == "math" and "math" not in self.project:
@@ -478,11 +504,23 @@ class _ModuleMixin(_CompilerBase):
         ]
         if is_dataclass and constructors:
             raise self.error(constructors[0], "dataclass cannot define __init__")
+        if is_dataclass:
+            for function in functions:
+                if function.name == "from_json":
+                    raise self.error(function, "dataclass cannot define from_json")
         if len(constructors) > 1:
             raise self.error(node, "multiple constructors are unsupported")
         if is_dataclass:
             dc_fields = list(self.fields.items())
             self._emit_dataclass_constructor(dc_fields)
+            self.methods["from_json"] = _MethodSignature(
+                (_STRING,),
+                f"L{self.class_internal};",
+                opcode="invokestatic",
+                owner=self.class_internal,
+                parameter_names=("text",),
+            )
+            self._emit_dataclass_from_json(dc_fields, dc_defaults)
             self.project[self.class_internal] = LocalType(
                 self.class_internal,
                 None,
@@ -492,6 +530,7 @@ class _ModuleMixin(_CompilerBase):
                 dict(self.fields),
                 constructor_names=tuple(name for name, _ in dc_fields),
                 constructor_defaults=dc_defaults,
+                is_dataclass=True,
             )
             return
         if not constructors:
@@ -551,6 +590,84 @@ class _ModuleMixin(_CompilerBase):
         self.lines.append("    return")
         self.lines.append(".end method")
         self.lines.append("")
+
+    def _emit_dataclass_from_json(
+        self,
+        dc_fields: list[tuple[str, str]],
+        dc_defaults: dict[str, ast.Constant],
+    ) -> None:
+        params = "".join(descriptor for _, descriptor in dc_fields)
+        stack_limit = max(4, len(dc_fields) + 4)
+        self.lines.append(
+            f".method public static from_json({_STRING})L{self.class_internal};"
+        )
+        self.lines.append(f"    .limit stack {stack_limit}")
+        self.lines.append("    .limit locals 2")
+        self.lines.append(f"    new {_JSON_OBJECT}")
+        self.lines.append("    dup")
+        self.lines.append("    aload_0")
+        self.lines.append(
+            f"    invokespecial {_JSON_OBJECT}/<init>({_STRING})V"
+        )
+        self.lines.append("    astore_1")
+        self.lines.append(f"    new {self.class_internal}")
+        self.lines.append("    dup")
+        for name, descriptor in dc_fields:
+            self._emit_json_field_read(name, descriptor, dc_defaults.get(name))
+        self.lines.append(
+            f"    invokespecial {self.class_internal}/<init>({params})V"
+        )
+        self.lines.append("    areturn")
+        self.lines.append(".end method")
+        self.lines.append("")
+
+    def _emit_json_field_read(
+        self,
+        name: str,
+        descriptor: str,
+        default: ast.Constant | None,
+    ) -> None:
+        key = json.dumps(name)
+        getter, ret_desc, needs_d2f = _json_getter(descriptor)
+        if default is None:
+            self.lines.append("    aload_1")
+            self.lines.append(f"    ldc {key}")
+            self.lines.append(
+                f"    invokevirtual {_JSON_OBJECT}/{getter}({_STRING}){ret_desc}"
+            )
+            if needs_d2f:
+                self.lines.append("    d2f")
+            return
+        default_label = self._label("json_default")
+        done_label = self._label("json_done")
+        self.lines.append("    aload_1")
+        self.lines.append(f"    ldc {key}")
+        self.lines.append(
+            f"    invokevirtual {_JSON_OBJECT}/has({_STRING})Z"
+        )
+        self.lines.append(f"    ifeq {default_label}")
+        self.lines.append("    aload_1")
+        self.lines.append(f"    ldc {key}")
+        self.lines.append(
+            f"    invokevirtual {_JSON_OBJECT}/isNull({_STRING})Z"
+        )
+        self.lines.append(f"    ifne {default_label}")
+        self.lines.append("    aload_1")
+        self.lines.append(f"    ldc {key}")
+        self.lines.append(
+            f"    invokevirtual {_JSON_OBJECT}/{getter}({_STRING}){ret_desc}"
+        )
+        if needs_d2f:
+            self.lines.append("    d2f")
+        self.lines.append(f"    goto {done_label}")
+        self.lines.append(f"{default_label}:")
+        saved = self.instructions
+        self.instructions = []
+        _ = self._constant(default)
+        constant_lines = self.instructions
+        self.instructions = saved
+        self.lines.extend(constant_lines)
+        self.lines.append(f"{done_label}:")
 
     def _method_signature(self, node: ast.FunctionDef) -> _MethodSignature:
         if node.decorator_list and not _is_contextmanager_def(node, self.imports):
