@@ -90,6 +90,13 @@ names = ["a", "b"]
 `double`. `True` and `False` are Java `boolean`. `None` is `null`.
 A string is a `java.lang.String`.
 
+Module-level annotated literal constants compile to
+`public static final` fields initialized in `<clinit>`. Supported types
+are `int`, `bool`, `float`, `str`, and `bytes` (including unary `-` on
+`int` and `float`). Same-module reads (`NAME`), attribute reads
+(`mod.NAME`), and `from mod import NAME` (including `as` aliases) emit
+`getstatic`.
+
 A list or dict needs one element type. A constant list that is created
 and used on the same line is an array. Nothing is stored, so there is
 no `ArrayList` and no `toArray`.

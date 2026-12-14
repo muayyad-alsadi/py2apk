@@ -16,12 +16,14 @@ from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
     _JAVA_ITERATOR,
+    _MODULE_CONSTANT_TYPES,
     _PY2APK_CALLABLE,
     _STRING,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
     _callable_parts,
+    _constant_annotation_descriptor,
     _dataclass_default_constant,
     _descriptor,
     _function_type,
@@ -29,6 +31,7 @@ from Py2APK.compiler_j.types import (
     _is_dataclass_def,
     _listed_element,
     _MethodSignature,
+    _module_constant_literal,
     _package_for,
 )
 
@@ -45,20 +48,48 @@ def index_project_types(
     return found
 
 
+def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
+    constants: dict[str, str] = {}
+    for statement in tree.body:
+        if not isinstance(statement, ast.AnnAssign) or statement.value is None:
+            continue
+        if not isinstance(statement.target, ast.Name):
+            continue
+        descriptor = _constant_annotation_descriptor(statement.annotation)
+        if descriptor is None or descriptor not in _MODULE_CONSTANT_TYPES:
+            continue
+        if _module_constant_literal(statement.value, descriptor) is None:
+            continue
+        if statement.target.id in constants:
+            raise JasminCompilerError(
+                f"{source}:{statement.lineno}: duplicate module constant {statement.target.id!r}"
+            )
+        constants[statement.target.id] = descriptor
+    return constants
+
+
 def _index_source(source: Path, found: dict[str, LocalType]) -> None:
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     package = _package_for(source, source)
     imports = _collect_imports(tree, package)
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
-    if functions:
-        _index_functions(functions, _indexed_module_name(source), imports, found)
+    constants = _index_module_constants(tree, source)
+    has_module = bool(functions or constants)
+    if has_module:
+        _index_functions(
+            functions,
+            _indexed_module_name(source),
+            imports,
+            found,
+            static_fields=constants,
+        )
     class_package = (
         _indexed_module_name(source)
-        if functions or (_in_stdlib(source) and len(classes) != 1)
+        if has_module or (_in_stdlib(source) and len(classes) != 1)
         else package
     )
-    if len(classes) == 1 and not functions:
+    if len(classes) == 1 and not has_module:
         _index_class(classes[0], package, imports, found)
         return
     for node in classes:
@@ -91,6 +122,8 @@ def _index_functions(
     internal: str,
     imports: dict[str, str],
     found: dict[str, LocalType],
+    *,
+    static_fields: dict[str, str] | None = None,
 ) -> None:
     methods: dict[str, _MethodSignature] = {}
     generators: dict[str, str] = {}
@@ -129,7 +162,14 @@ def _index_functions(
             owner=internal,
             parameter_names=parameter_names,
         )
-    found[internal] = LocalType(internal, None, (), methods, generators)
+    found[internal] = LocalType(
+        internal,
+        None,
+        (),
+        methods,
+        generators,
+        static_fields=dict(static_fields or {}),
+    )
 
 
 def _index_class(

@@ -873,6 +873,10 @@ class _CallsMixin(_CompilerBase):
             return field_type
 
         owner = self._resolve_type_name(node.value)
+        project_field = self._project_static_field(owner, node.attr)
+        if project_field is not None:
+            self._instruction(f"getstatic {owner}/{node.attr} {project_field}")
+            return project_field
         found = self.catalog.field(owner, node.attr)
         if found is None or not found[1]:
             raise self.error(node, f"unknown static field {owner}.{node.attr}")
@@ -1033,10 +1037,20 @@ class _CallsMixin(_CompilerBase):
             if field_type is None:
                 raise self.error(node, f"unknown field {node.attr!r}")
             return field_type
-        found = self.catalog.field(self._resolve_type_name(node.value), node.attr)
+        owner = self._resolve_type_name(node.value)
+        project_field = self._project_static_field(owner, node.attr)
+        if project_field is not None:
+            return project_field
+        found = self.catalog.field(owner, node.attr)
         if found is None:
             raise self.error(node, f"unknown static field {node.attr}")
         return found[0]
+
+    def _project_static_field(self, owner: str, name: str) -> str | None:
+        typed = self.project.get(owner)
+        if typed is None:
+            return None
+        return typed.static_fields.get(name)
 
     def _type_of_call(self, node: ast.Call) -> str | None:
         if self._names_imported(node.func, _JSON_DUMPS):

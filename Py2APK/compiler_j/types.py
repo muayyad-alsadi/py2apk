@@ -34,6 +34,7 @@ class LocalType:
     # Synthetic ``Class$gen$N`` internal name -> yielded JVM element type.
     generators: dict[str, str] = field(default_factory=dict)
     fields: dict[str, str] = field(default_factory=dict)
+    static_fields: dict[str, str] = field(default_factory=dict)
     constructor_names: tuple[str, ...] = ()
     constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
     is_dataclass: bool = False
@@ -46,6 +47,8 @@ _DATACLASS_MODULE = "dataclasses"
 _DATACLASS_DECORATOR = "dataclasses/dataclass"
 
 _DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "Z"})
+
+_MODULE_CONSTANT_TYPES = frozenset({_STRING, "I", "F", "Z", "[B"})
 
 _JSON_MODULE = "json"
 
@@ -102,6 +105,25 @@ def _dataclass_default_constant(
     if descriptor == _STRING:
         return ast.Constant(raw) if isinstance(raw, str) else None
     return _match_numeric_literal(raw, descriptor, negate=False)
+
+
+def _module_constant_literal(
+    value: ast.expr, descriptor: str
+) -> ast.Constant | None:
+    if descriptor == "[B":
+        if isinstance(value, ast.Constant) and isinstance(value.value, bytes):
+            return ast.Constant(value.value)
+        return None
+    return _dataclass_default_constant(value, descriptor)
+
+
+def _constant_annotation_descriptor(node: ast.expr) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _BUILTIN_TYPES.get(node.value)
+    if isinstance(node, ast.Name):
+        return _BUILTIN_TYPES.get(node.id)
+    return None
+
 
 _BUILTIN_TYPES = {
     "int": "I",

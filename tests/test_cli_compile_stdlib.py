@@ -1011,3 +1011,329 @@ class JsonValuesLoweringTests(unittest.TestCase):
             subprocess.run([javac_bin, "-cp", str(root), str(driver), "-d", str(root)], check=True)  # noqa: S603
             run = subprocess.run([java_bin, "-Xverify:all", "-cp", str(root), "Driver"], check=True, capture_output=True, text=True)  # noqa: S603
             self.assertEqual(run.stdout.strip(), "JVM_JSON_OK")
+
+
+class ModuleConstantsTests(unittest.TestCase):
+    def test_constants_only_and_cross_module_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "src"
+            src.mkdir()
+            _ = (src / "consts.py").write_text(
+                "\n".join(
+                    (
+                        "AF_INET: int = 2",
+                        "ERR: int = -1",
+                        "READY: bool = True",
+                        "TIMEOUT: float = 1.5",
+                        "OFFSET: float = -0.5",
+                        'LABEL: str = "tcp"',
+                        'CRLF: bytes = b"\\r\\n"',
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _ = (src / "reader.py").write_text(
+                "\n".join(
+                    (
+                        "import consts",
+                        "from consts import AF_INET, CRLF, LABEL, OFFSET, READY, TIMEOUT",
+                        "from consts import ERR as ERROR_CODE",
+                        "",
+                        "def read_attr() -> int:",
+                        "    return consts.AF_INET + consts.ERR",
+                        "",
+                        "def read_float() -> float:",
+                        "    return TIMEOUT + OFFSET",
+                        "",
+                        "def read_imported() -> str:",
+                        "    if READY and AF_INET > ERROR_CODE:",
+                        '        return f"{LABEL}:{AF_INET}:{ERROR_CODE}:{len(CRLF)}"',
+                        '    return ""',
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _alias_catalog(root / "jars.db")
+            self.assertEqual(compile_project(root), 0)
+            out = root / ".py2apk" / "j"
+            consts_j = (out / "consts.j").read_text(encoding="utf-8")
+            reader_j = (out / "reader.j").read_text(encoding="utf-8")
+            for field_line in (
+                '.field public static final "AF_INET" I',
+                '.field public static final "ERR" I',
+                '.field public static final "READY" Z',
+                '.field public static final "TIMEOUT" F',
+                '.field public static final "OFFSET" F',
+                '.field public static final "LABEL" Ljava/lang/String;',
+                '.field public static final "CRLF" [B',
+                ".method static <clinit>()V",
+                "    .limit stack 4",
+                "    putstatic consts/AF_INET I",
+                "    putstatic consts/ERR I",
+                "    putstatic consts/CRLF [B",
+            ):
+                self.assertIn(field_line, consts_j)
+            for load_line in (
+                "    getstatic consts/AF_INET I",
+                "    getstatic consts/ERR I",
+                "    getstatic consts/READY Z",
+                "    getstatic consts/TIMEOUT F",
+                "    getstatic consts/OFFSET F",
+                "    getstatic consts/LABEL Ljava/lang/String;",
+                "    getstatic consts/CRLF [B",
+            ):
+                self.assertIn(load_line, reader_j)
+
+    def test_same_module_reads_and_constants_with_class(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "src"
+            src.mkdir()
+            _ = (src / "sock.py").write_text(
+                "\n".join(
+                    (
+                        "AF_INET: int = 2",
+                        "SOCK_STREAM: int = 1",
+                        "",
+                        "class Socket:",
+                        "    def family(self) -> int:",
+                        "        return AF_INET",
+                        "",
+                        "    def kind(self) -> int:",
+                        "        return SOCK_STREAM",
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _ = (src / "app.py").write_text(
+                "\n".join(
+                    (
+                        "from sock import AF_INET, Socket",
+                        "",
+                        "def check() -> int:",
+                        "    s = Socket()",
+                        "    return s.family() + s.kind() + AF_INET",
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _alias_catalog(root / "jars.db")
+            self.assertEqual(compile_project(root), 0)
+            out = root / ".py2apk" / "j"
+            sock_j = (out / "sock.j").read_text(encoding="utf-8")
+            cls_j = (out / "Socket.j").read_text(encoding="utf-8")
+            app_j = (out / "app.j").read_text(encoding="utf-8")
+            self.assertIn('.field public static final "AF_INET" I', sock_j)
+            self.assertIn(".class public sock/Socket", cls_j)
+            self.assertIn("    .limit stack 1", sock_j)
+            self.assertIn("    getstatic sock/AF_INET I", cls_j)
+            self.assertIn("    getstatic sock/SOCK_STREAM I", cls_j)
+            self.assertIn("    getstatic sock/AF_INET I", app_j)
+
+    def test_module_constant_rejections(self) -> None:
+        cases: tuple[tuple[str, dict[str, str], str], ...] = (
+            (
+                "unannotated",
+                {"bad.py": "AF_INET = 2\n"},
+                "unsupported module statement",
+            ),
+            (
+                "non_literal_call",
+                {
+                    "bad.py": (
+                        "def make() -> int:\n"
+                        "    return 2\n\n"
+                        "AF_INET: int = make()\n"
+                    )
+                },
+                "unsupported module statement",
+            ),
+            (
+                "non_literal_binop",
+                {"bad.py": "AF_INET: int = 1 + 1\n"},
+                "unsupported module statement",
+            ),
+            (
+                "bool_as_int",
+                {"bad.py": "AF_INET: int = True\n"},
+                "unsupported module statement",
+            ),
+            (
+                "int_as_bool",
+                {"bad.py": "FLAG: bool = 1\n"},
+                "unsupported module statement",
+            ),
+            (
+                "duplicate_constant",
+                {"bad.py": "AF_INET: int = 2\nAF_INET: int = 3\n"},
+                "duplicate module constant",
+            ),
+            (
+                "reassign_attr",
+                {
+                    "consts.py": "AF_INET: int = 2\n",
+                    "caller.py": (
+                        "import consts\n\n"
+                        "def f() -> None:\n"
+                        "    consts.AF_INET = 3\n"
+                    ),
+                },
+                "unsupported assignment target",
+            ),
+            (
+                "reassign_imported",
+                {
+                    "consts.py": "AF_INET: int = 2\n",
+                    "caller.py": (
+                        "from consts import AF_INET\n\n"
+                        "def f() -> None:\n"
+                        "    AF_INET = 3\n"
+                    ),
+                },
+                "cannot reassign constant",
+            ),
+            (
+                "reassign_same_module",
+                {
+                    "consts.py": (
+                        "AF_INET: int = 2\n\n"
+                        "def f() -> None:\n"
+                        "    AF_INET = 3\n"
+                    )
+                },
+                "cannot reassign constant",
+            ),
+        )
+        import contextlib
+        import io
+
+        for label, files, expected in cases:
+            with (
+                self.subTest(case=label),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                src = root / "src"
+                src.mkdir()
+                _ = (root / "AndroidManifest.xml").write_text(
+                    "<manifest />", encoding="utf-8"
+                )
+                _alias_catalog(root / "jars.db")
+                for name, content in files.items():
+                    _ = (src / name).write_text(content, encoding="utf-8")
+                buffer = io.StringIO()
+                try:
+                    with (
+                        contextlib.redirect_stdout(buffer),
+                        contextlib.redirect_stderr(buffer),
+                    ):
+                        exit_code = compile_project(root)
+                except JasminCompilerError as exc:
+                    self.assertIn(expected, str(exc))
+                    continue
+                self.assertNotEqual(exit_code, 0)
+                self.assertIn(expected, buffer.getvalue())
+
+    def test_jvm_round_trip_module_constants(self) -> None:
+        import shutil
+        import subprocess
+
+        cache_root = Path.home() / ".cache/py2apk"
+        jasmin_jar = (
+            next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
+        )
+        javac_bin = shutil.which("javac")
+        java_bin = shutil.which("java")
+        if jasmin_jar is None or javac_bin is None or java_bin is None:
+            self.skipTest("jasmin or JDK not available")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "src"
+            out = root / "j"
+            classes = root / "classes"
+            src.mkdir()
+            classes.mkdir()
+            _ = (src / "consts.py").write_text(
+                "\n".join(
+                    (
+                        "AF_INET: int = 2",
+                        "ERR: int = -1",
+                        "READY: bool = True",
+                        "TIMEOUT: float = 1.5",
+                        "OFFSET: float = -0.5",
+                        'LABEL: str = "tcp"',
+                        'CRLF: bytes = b"\\r\\n"',
+                        "",
+                        "def own_sum() -> int:",
+                        "    return AF_INET + ERR",
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _ = (src / "reader.py").write_text(
+                "\n".join(
+                    (
+                        "import consts",
+                        "from consts import AF_INET, CRLF, LABEL, OFFSET, READY, TIMEOUT",
+                        "from consts import ERR as ERROR_CODE",
+                        "",
+                        "def total_timeout() -> float:",
+                        "    return TIMEOUT + OFFSET",
+                        "",
+                        "def summary() -> str:",
+                        "    if READY and AF_INET > ERROR_CODE:",
+                        '        return f"{LABEL}:{consts.AF_INET}:{AF_INET}:{ERROR_CODE}:{consts.own_sum()}:{len(CRLF)}"',
+                        '    return "bad"',
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _alias_catalog(root / "jars.db")
+            self.assertEqual(compile_project(root), 0)
+            out = root / ".py2apk" / "j"
+            for j_path in sorted(out.rglob("*.j")):
+                assembled = subprocess.run(  # noqa: S603
+                    [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(assembled.stderr, "", assembled.stderr)
+            driver = root / "Driver.java"
+            _ = driver.write_text(
+                "\n".join(
+                    (
+                        "public class Driver {",
+                        "    public static void main(String[] args) {",
+                        "        String s = reader.summary();",
+                        '        if (!s.equals("tcp:2:2:-1:1:2")) throw new AssertionError(s);',
+                        '        if (reader.total_timeout() != 1.0f) throw new AssertionError("float");',
+                        '        if (consts.CRLF.length != 2 || consts.CRLF[0] != 13 || consts.CRLF[1] != 10) throw new AssertionError("crlf");',
+                        '        System.out.println("JVM_CONST_OK");',
+                        "    }",
+                        "}",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(driver), "-d", str(classes)],
+                check=True,
+            )
+            run = subprocess.run(  # noqa: S603
+                [java_bin, "-Xverify:all", "-cp", str(classes), "Driver"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.stdout.strip(), "JVM_CONST_OK")

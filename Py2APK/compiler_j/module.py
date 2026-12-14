@@ -27,10 +27,12 @@ from Py2APK.compiler_j.types import (
     _JSON_DUMPS,
     _JSON_MODULE,
     _JSON_OBJECT,
+    _MODULE_CONSTANT_TYPES,
     _PY2APK_CALLABLE,
     _STRING,
     JasminCompilerError,
     LocalType,
+    _constant_annotation_descriptor,
     _dataclass_default_constant,
     _descriptor,
     _function_type,
@@ -40,6 +42,7 @@ from Py2APK.compiler_j.types import (
     _jvm_descriptor,
     _list_element,
     _MethodSignature,
+    _module_constant_literal,
     _return_opcode,
     math_method,
 )
@@ -95,6 +98,11 @@ class _ModuleMixin(_CompilerBase):
     def _load_name(self, node: ast.Name) -> str:
         local = self.locals.get(node.id)
         if local is None:
+            constant = self.imported_constants.get(node.id)
+            if constant is not None:
+                owner, field_name, descriptor = constant
+                self._instruction(f"getstatic {owner}/{field_name} {descriptor}")
+                return descriptor
             return self._emit_function_ref(node)
         self._instruction(f"{self._load_opcode(local[1])} {local[0]}")
         element = self.list_elements.get(node.id)
@@ -105,82 +113,131 @@ class _ModuleMixin(_CompilerBase):
     def _type_of_name(self, node: ast.Name) -> str:
         local = self.locals.get(node.id)
         if local is None:
+            constant = self.imported_constants.get(node.id)
+            if constant is not None:
+                return constant[2]
             return _descriptor_of_function_ref(self, node)
         element = self.list_elements.get(node.id)
         if element is not None:
             return f"arraylist:{element}"
         return local[1]
 
-    def emit(self) -> str:
+    @staticmethod
+    def _module_constant(
+        statement: ast.AnnAssign,
+    ) -> tuple[str, str, ast.Constant] | None:
+        if statement.value is None or not isinstance(statement.target, ast.Name):
+            return None
+        descriptor = _constant_annotation_descriptor(statement.annotation)
+        if descriptor is None or descriptor not in _MODULE_CONSTANT_TYPES:
+            return None
+        literal = _module_constant_literal(statement.value, descriptor)
+        if literal is None:
+            return None
+        return statement.target.id, descriptor, literal
+
+    @staticmethod
+    def _is_ignored_module_stmt(statement: ast.stmt) -> bool:
+        if isinstance(statement, ast.Pass):
+            return True
+        if isinstance(statement, ast.Expr) and isinstance(
+            statement.value, ast.Constant
+        ):
+            return True
+        if (
+            isinstance(statement, ast.AnnAssign)
+            and statement.value is None
+            and isinstance(statement.target, ast.Name)
+            and statement.target.id in _BUILTIN_TYPES
+        ):
+            return True
+        return (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name)
+            and statement.targets[0].id in _BUILTIN_TYPES
+            and isinstance(statement.value, ast.Name)
+        )
+
+    def _collect_type_checking(self, body: list[ast.stmt]) -> None:
+        for nested in body:
+            if isinstance(nested, ast.Import | ast.ImportFrom):
+                self._record_import(nested)
+                continue
+            if (
+                isinstance(nested, ast.AnnAssign)
+                and nested.value is None
+                and isinstance(nested.target, ast.Name)
+                and nested.target.id in _BUILTIN_TYPES
+            ):
+                continue
+            raise self.error(
+                nested,
+                "TYPE_CHECKING blocks may contain only imports and builtin annotations",
+            )
+
+    def _collect_module_members(
+        self,
+    ) -> tuple[
+        list[ast.ClassDef],
+        list[ast.FunctionDef],
+        list[tuple[str, str, ast.Constant]],
+    ]:
         classes: list[ast.ClassDef] = []
         functions: list[ast.FunctionDef] = []
+        constants: list[tuple[str, str, ast.Constant]] = []
+        seen_constants: set[str] = set()
         for statement in self.tree.body:
             if isinstance(statement, ast.Import | ast.ImportFrom):
                 self._record_import(statement)
             elif isinstance(statement, ast.If) and self._is_type_checking(
                 statement.test
             ):
-                for nested in statement.body:
-                    if isinstance(nested, ast.Import | ast.ImportFrom):
-                        self._record_import(nested)
-                        continue
-                    if (
-                        isinstance(nested, ast.AnnAssign)
-                        and nested.value is None
-                        and isinstance(nested.target, ast.Name)
-                        and nested.target.id in _BUILTIN_TYPES
-                    ):
-                        continue
-                    raise self.error(
-                        nested,
-                        "TYPE_CHECKING blocks may contain only imports and builtin annotations",
-                    )
+                self._collect_type_checking(statement.body)
             elif isinstance(statement, ast.ClassDef):
                 classes.append(statement)
             elif isinstance(statement, ast.FunctionDef):
                 functions.append(statement)
-            elif (
-                isinstance(statement, ast.Pass)
-                or (
-                    isinstance(statement, ast.Expr)
-                    and isinstance(statement.value, ast.Constant)
-                )
-                or (
-                    isinstance(statement, ast.AnnAssign)
-                    and statement.value is None
-                    and isinstance(statement.target, ast.Name)
-                    and statement.target.id in _BUILTIN_TYPES
-                )
-                or (
-                    isinstance(statement, ast.Assign)
-                    and len(statement.targets) == 1
-                    and isinstance(statement.targets[0], ast.Name)
-                    and statement.targets[0].id in _BUILTIN_TYPES
-                    and isinstance(statement.value, ast.Name)
-                )
-            ):
-                continue
-            else:
+            elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+                parsed = self._module_constant(statement)
+                if parsed is None:
+                    raise self.error(
+                        statement,
+                        f"unsupported module statement {type(statement).__name__}",
+                    )
+                if parsed[0] in seen_constants:
+                    raise self.error(
+                        statement, f"duplicate module constant {parsed[0]!r}"
+                    )
+                seen_constants.add(parsed[0])
+                constants.append(parsed)
+            elif not self._is_ignored_module_stmt(statement):
                 raise self.error(
                     statement,
                     f"unsupported module statement {type(statement).__name__}",
                 )
+        return classes, functions, constants
 
-        if len(classes) == 1 and not functions:
+    def emit(self) -> str:
+        classes, functions, constants = self._collect_module_members()
+        has_module = bool(functions or constants)
+        if len(classes) == 1 and not has_module:
             self._compile_class(classes[0])
             return self._take_text()
-        if not classes and not functions:
+        if not classes and not has_module:
             raise JasminCompilerError(f"{self.source}: expected a class or a function")
 
         saved_package = self.package
         class_package = saved_package
-        if functions:
+        if has_module:
             module_stem = (
                 self.source.parent.name
                 if self.source.name == "__init__.py"
                 else self.source.stem
             )
             class_package = "/".join(filter(None, (saved_package, module_stem)))
+            for name, descriptor, _literal in constants:
+                self.imported_constants[name] = (class_package, name, descriptor)
         elif len(classes) != 1 and _in_stdlib(self.source):
             class_package = _indexed_module_name(self.source)
         for node in classes:
@@ -188,10 +245,10 @@ class _ModuleMixin(_CompilerBase):
                 node.name, "/".join(filter(None, (class_package, node.name)))
             )
         primary = ""
-        if functions:
-            self._compile_module(functions)
+        if has_module:
+            self._compile_module(functions, constants)
             primary = self._take_text()
-        if functions:
+        if has_module:
             self.package = self.class_internal
         elif len(classes) != 1 and _in_stdlib(self.source):
             self.package = _indexed_module_name(self.source)
@@ -212,7 +269,32 @@ class _ModuleMixin(_CompilerBase):
             text += "\n"
         return text
 
-    def _compile_module(self, functions: list[ast.FunctionDef]) -> None:
+    def _emit_clinit(
+        self, constants: list[tuple[str, str, ast.Constant]]
+    ) -> None:
+        self.instructions = []
+        has_bytes = any(descriptor == "[B" for _, descriptor, _ in constants)
+        for name, descriptor, literal in constants:
+            _ = self._constant(literal)
+            self._instruction(f"putstatic {self.class_internal}/{name} {descriptor}")
+        self._instruction("return")
+        stack_limit = 4 if has_bytes else 1
+        self.lines.extend(
+            (
+                ".method static <clinit>()V",
+                f"    .limit stack {stack_limit}",
+                "    .limit locals 0",
+                *self.instructions,
+                ".end method",
+                "",
+            )
+        )
+
+    def _compile_module(
+        self,
+        functions: list[ast.FunctionDef],
+        constants: list[tuple[str, str, ast.Constant]],
+    ) -> None:
         self._begin_type()
         self.class_name = (
             self.source.parent.name
@@ -223,6 +305,13 @@ class _ModuleMixin(_CompilerBase):
         for function in functions:
             self.methods[function.name] = self._function_signature(function)
         self._emit_type_header()
+        for name, descriptor, _literal in constants:
+            self.lines.append(
+                f".field public static final {json.dumps(name)} {descriptor}"
+            )
+        if constants:
+            self.lines.append("")
+            self._emit_clinit(constants)
         self._emit_default_constructor()
         self._bind_generators(functions)
         self._bind_context_managers(functions)
@@ -378,6 +467,14 @@ class _ModuleMixin(_CompilerBase):
             method = found.methods.get(alias.name)
             if method is not None and method.opcode == "invokestatic":
                 self.imported_functions[local_name] = (internal, alias.name)
+                continue
+            field_descriptor = found.static_fields.get(alias.name)
+            if field_descriptor is not None:
+                self.imported_constants[local_name] = (
+                    internal,
+                    alias.name,
+                    field_descriptor,
+                )
                 continue
             class_internal = (
                 alias.name if alias.name in self.project else f"{internal}/{alias.name}"
@@ -992,6 +1089,8 @@ class _ModuleMixin(_CompilerBase):
         element = _list_element(descriptor)
         stored = _jvm_descriptor(descriptor)
         if isinstance(target, ast.Name):
+            if target.id not in self.locals and target.id in self.imported_constants:
+                raise self.error(target, f"cannot reassign constant {target.id!r}")
             if element is None:
                 self.list_elements.pop(target.id, None)
             else:

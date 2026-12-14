@@ -42,6 +42,11 @@ same-length unpack, an ordered comparison such as `<`, and a valued
 a `lambda` are rejected. A `yield` whose value is not the method's
 element type is rejected.
 
+Module-level constant assignments accept only annotated `int`, `bool`,
+`float`, `str`, and `bytes` literals. Unannotated module assignments,
+non-literal initializers, duplicate constant names, constant
+reassignment, and cross-module constant re-exports stay rejected.
+
 ## Expressions the subset rejects
 
 ```python
