@@ -195,8 +195,14 @@ The `minSdkVersion` check does not cover:
 ## Pure Python modules
 
 `bisect`, `itertools`, `fnmatch`, `html.escape`, `urllib.parse`,
-`textwrap`, `shlex`, `colorsys`, `calendar`, `fractions`, and
-`contextlib` compile from `Py2APK/stdlib`. A project file of the same
+`textwrap`, `shlex`, `colorsys`, `calendar`, `fractions`, `gzip`, and
+`contextlib` compile from `Py2APK/stdlib`. `gzip.open`, `gzip.GzipFile`,
+and optional `compresslevel` / `mtime` arguments on `gzip.compress` stay
+rejected. Lazy or function-scoped imports are not supported: an `import`
+or `from ... import` inside a function or method binds statically for
+the whole module at compile time (not when the line or branch runs), and
+if two functions bind the same local alias to different targets, the
+later binding wins. A project file of the same
 name wins. The host `.py` is used only when neither of those exists.
 `*args` and `re` do not compile, so those modules are the subset that
 does. `json.dumps` and dataclass `from_json` are lowered via

@@ -55,13 +55,13 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`
 
 ## Phase 3 — Docs and Sila closeout
 
-- [ ] Document `gzip.decompress` and `gzip.compress` in
+- [x] Document `gzip.decompress` and `gzip.compress` in
       `docs/covered.md`. Leave `gzip.open`, `gzip.GzipFile`, and
       optional `compresslevel`/`mtime` arguments in
       `docs/not-covered.md`.
-- [ ] Run `ripwire . --doc-drift --legend=compact` and fix any drift in
+- [x] Run `ripwire . --doc-drift --legend=compact` and fix any drift in
       touched docs.
-- [ ] Record Sila memory (`sila case` or `sila memo` grounded to
+- [x] Record Sila memory (`sila case` or `sila memo` grounded to
       `Py2APK/stdlib/gzip.py` and `Py2APK/stdlib_cache.py`), run
       `sila facts verify`, write `goals/gzip-decompress/evidence.md`
       with `## Memory Writes` and a standalone `Verdict: PASS` line,

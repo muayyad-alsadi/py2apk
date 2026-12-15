@@ -49,12 +49,12 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`.
 
 ## Phase 3 — Docs, checks, and Sila closeout
 
-- [ ] Update `docs/covered.md` to document `bytes` slicing (prefix,
+- [x] Update `docs/covered.md` to document `bytes` slicing (prefix,
       range, full copy, negative bounds, and step, matching array
       slices) and `docs/not-covered.md` to remove `slicing (b[:1])`
       from the rejected `bytes` list while keeping slice assignment and
       `for` over `bytes` slices listed as rejected.
-- [ ] Run `ripwire . --doc-drift --legend=compact` and fix any drift
+- [x] Run `ripwire . --doc-drift --legend=compact` and fix any drift
       introduced by this goal.
 - [x] Run targeted tests (`python3 -m unittest tests.test_cli_compile_stdlib tests.test_cli_compile_collections -v`),
       then `just check`, `just lint`, and the full test suite
@@ -62,7 +62,7 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`.
 - [x] Record a `sila case` (or `sila memo`) grounded to
       `Py2APK/compiler_j/collections.py` and `Py2APK/compiler_j/base.py`,
       run `sila facts verify` and `sila gate`.
-- [ ] Mark all tasks `- [x]` in `goals/byte-slice/plan.md`, write
+- [x] Mark all tasks `- [x]` in `goals/byte-slice/plan.md`, write
       `goals/byte-slice/evidence.md` with a standalone `Verdict: PASS`
       line and `## Memory Writes` (`sila/memory-writes/v1`), commit with
       `[goal: byte-slice]`, certify with

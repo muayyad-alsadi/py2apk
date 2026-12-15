@@ -22,9 +22,9 @@ Design is fixed in [`facts.md`](facts.md).
 
 ## Phase 3 — Docs, verification, and closeout
 
-- [ ] Update `docs/covered.md` to document `import` and `from ... import` inside functions and methods (including nested blocks).
-- [ ] Update `docs/not-covered.md` to note that function-body imports are static and module-wide (not lazy on branch execution and not function-scoped).
-- [ ] Run `ripwire . --doc-drift --legend=compact` and confirm `drift="0"` on touched docs.
-- [ ] Run targeted tests (`python3 -m unittest tests.test_cli_compile_stdlib -v`), `just check`, `just lint`, and the full test suite (`python3 -m unittest discover -s tests -v`).
-- [ ] Record at least one grounded Sila memory entry (`case` or `lesson`), run `sila facts verify`, and write `goals/function-import/evidence.md` with `## Memory Writes` (`sila/memory-writes/v1`) and a standalone `Verdict: PASS` line.
-- [ ] Commit with `[goal: function-import]`, certify via `sila goals certify function-import --evidence=goals/function-import/evidence.md`, run `sila goals`, verify `sila goals --json` (`status: "implemented"`, `verification_status: "verified"`, `unverified_count: 0`), and run `sila handoff`.
+- [x] Update `docs/covered.md` to document `import` and `from ... import` inside functions and methods (including nested blocks).
+- [x] Update `docs/not-covered.md` to note that function-body imports are static and module-wide (not lazy on branch execution and not function-scoped).
+- [x] Run `ripwire . --doc-drift --legend=compact` and confirm `drift="0"` on touched docs.
+- [x] Run targeted tests (`python3 -m unittest tests.test_cli_compile_stdlib -v`), `just check`, `just lint`, and the full test suite (`python3 -m unittest discover -s tests -v`).
+- [x] Record at least one grounded Sila memory entry (`case` or `lesson`), run `sila facts verify`, and write `goals/function-import/evidence.md` with `## Memory Writes` (`sila/memory-writes/v1`) and a standalone `Verdict: PASS` line.
+- [x] Commit with `[goal: function-import]`, certify via `sila goals certify function-import --evidence=goals/function-import/evidence.md`, run `sila goals`, verify `sila goals --json` (`status: "implemented"`, `verification_status: "verified"`, `unverified_count: 0`), and run `sila handoff`.

@@ -136,11 +136,35 @@ it. A same-type tuple is an array, the same as a list literal.
 `size`. A set is not an array. `bytes` and `b"..."` literals compile to
 a Java `byte[]` (`[B`); an index read masks `baload` with `sipush 255`
 and `iand` to an `int` in `0..255`, and `len` and `if` use
-`arraylength`. `data.decode("utf-8")` (default `errors="strict"`) and
-`data.decode("utf-8", errors="replace")` decode UTF-8 to `str` using
+`arraylength`. `bytes` slicing (`data[:n]`, `data[i:j]`, `data[:]`,
+`data[-n:]`, `data[::k]`, `data[::-1]`) returns a new `byte[]` (`[B`)
+using `py2apk/slice_start` and `py2apk/slice_stop`, emitting
+`java.util.Arrays.copyOfRange([BII)[B` for step `1` and a byte gather
+loop for other steps. `data.decode("utf-8")` (default `errors="strict"`)
+and `data.decode("utf-8", errors="replace")` decode UTF-8 to `str` using
 `java.nio.charset.CharsetDecoder` with `CodingErrorAction.REPORT` or
-`CodingErrorAction.REPLACE`. A mixed tuple and a complex number do not
-compile.
+`CodingErrorAction.REPLACE`; case-insensitive UTF-8 literal aliases
+(`"utf-8"`, `"UTF-8"`, `"utf8"`, `"utf_8"`) are normalized to `"UTF-8"`.
+Slices compose directly with `.decode(...)`.
+
+`print()`, single-argument `print(x)` (`int`, `long`, `float`, `double`,
+`bool`, `str`, `None`, and Java objects), and multi-argument
+`print(a, b, ...)` lower to `java.lang.System.out` (`PrintStream.print`
+and `PrintStream.println`) with `" "` separators; `bool` prints
+`true`/`false` and `None` prints `null`.
+
+`import` and `from ... import` statements inside module functions and
+class methods (including constructors, generators, `@contextmanager`
+functions, and nested `if`, `for`, `while`, `try`, and `with` blocks)
+resolve with the same rules as top-level imports, including `as` aliases
+and multi-name imports.
+
+`gzip.decompress(data: bytes) -> bytes` and
+`gzip.compress(data: bytes) -> bytes` compile from `Py2APK/stdlib/gzip.py`
+(`java.util.zip.GZIPInputStream` and `java.util.zip.GZIPOutputStream`)
+for both `import gzip` and `from gzip import decompress, compress`.
+
+A mixed tuple and a complex number do not compile.
 
 ## for
 

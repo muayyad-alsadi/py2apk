@@ -41,7 +41,7 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`.
 - [x] Run `python3 -m unittest discover -s tests -p test_print_call_and_bytes_text.py -v`,
       `python3 -m unittest discover -s tests -v`, `just check`, and
       `just lint`.
-- [ ] Update `goals/bytes-text/evidence.md`, re-certify with
+- [x] Update `goals/bytes-text/evidence.md`, re-certify with
       `sila goals certify bytes-text --evidence=goals/bytes-text/evidence.md`
       (or `sila goals audit bytes-text`), run `sila goals`, and confirm
       `sila goals --json` reports `verification_status: "verified"` and

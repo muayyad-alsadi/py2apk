@@ -41,16 +41,16 @@ Design is fixed in [`facts.md`](facts.md).
 
 ## Phase 3 — Docs, checks, and Sila closeout
 
-- [ ] Update `docs/covered.md` with the supported `print(...)` forms
+- [x] Update `docs/covered.md` with the supported `print(...)` forms
       (noting Java `true`/`false`/`null` formatting). Update
       `docs/not-covered.md` to remove `print(message)` while keeping
       `sep`, `end`, `file`, `flush`, and array printing as unsupported.
-- [ ] Run `ripwire . --doc-drift --legend=compact` and confirm zero
+- [x] Run `ripwire . --doc-drift --legend=compact` and confirm zero
       drift on touched docs.
-- [ ] Run `python3 -m unittest tests.test_cli_compile_stdlib -v`,
+- [x] Run `python3 -m unittest tests.test_cli_compile_stdlib -v`,
       `just check`, `just lint`, and
       `python3 -m unittest discover -s tests -v`.
-- [ ] Write `goals/print-call/evidence.md` with a standalone
+- [x] Write `goals/print-call/evidence.md` with a standalone
       `Verdict: PASS` line and a `sila/memory-writes/v1` block, run
       `sila facts verify` and `sila gate`, commit with
       `[goal: print-call]`, certify with
