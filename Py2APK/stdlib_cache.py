@@ -71,8 +71,26 @@ def _stale(source_root: Path, cache: Path) -> bool:
 def _runtime_catalog(database: Path) -> None:
     string = "Ljava/lang/String;"
     builder = "Ljava/lang/StringBuilder;"
+    input_stream = "Ljava/io/InputStream;"
+    output_stream = "Ljava/io/OutputStream;"
     connection = sqlite3.connect(database)
     connection.executescript(MEMBER_SCHEMA)
+    classes = (
+        ("java/io/InputStream", "java/lang/Object", 0),
+        ("java/io/OutputStream", "java/lang/Object", 0),
+        ("java/io/ByteArrayInputStream", "java/io/InputStream", 0),
+        ("java/io/ByteArrayOutputStream", "java/io/OutputStream", 0),
+        ("java/io/FilterInputStream", "java/io/InputStream", 0),
+        ("java/util/zip/InflaterInputStream", "java/io/FilterInputStream", 0),
+        ("java/util/zip/GZIPInputStream", "java/util/zip/InflaterInputStream", 0),
+        ("java/io/FilterOutputStream", "java/io/OutputStream", 0),
+        ("java/util/zip/DeflaterOutputStream", "java/io/FilterOutputStream", 0),
+        ("java/util/zip/GZIPOutputStream", "java/util/zip/DeflaterOutputStream", 0),
+    )
+    _ = connection.executemany(
+        "INSERT INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+        classes,
+    )
     methods = (
         ("java/lang/String", "valueOf", "I", string, 1, "invokestatic"),
         ("java/lang/String", "format", string + "[Ljava/lang/Object;", string, 1, "invokestatic"),
@@ -91,6 +109,20 @@ def _runtime_catalog(database: Path) -> None:
         ("java/util/ArrayList", "add", "Ljava/lang/Object;", "Z", 0, "invokevirtual"),
         ("java/util/ArrayList", "size", "", "I", 0, "invokevirtual"),
         ("java/lang/AutoCloseable", "close", "", "V", 0, "invokeinterface"),
+        ("java/io/InputStream", "read", "", "I", 0, "invokevirtual"),
+        ("java/io/InputStream", "close", "", "V", 0, "invokevirtual"),
+        ("java/io/ByteArrayInputStream", "<init>", "[B", "V", 0, "invokespecial"),
+        ("java/io/OutputStream", "write", "I", "V", 0, "invokevirtual"),
+        ("java/io/OutputStream", "write", "[BII", "V", 0, "invokevirtual"),
+        ("java/io/OutputStream", "close", "", "V", 0, "invokevirtual"),
+        ("java/io/ByteArrayOutputStream", "<init>", "", "V", 0, "invokespecial"),
+        ("java/io/ByteArrayOutputStream", "write", "I", "V", 0, "invokevirtual"),
+        ("java/io/ByteArrayOutputStream", "toByteArray", "", "[B", 0, "invokevirtual"),
+        ("java/util/zip/GZIPInputStream", "<init>", input_stream, "V", 0, "invokespecial"),
+        ("java/util/zip/GZIPInputStream", "close", "", "V", 0, "invokevirtual"),
+        ("java/util/zip/GZIPOutputStream", "<init>", output_stream, "V", 0, "invokespecial"),
+        ("java/util/zip/GZIPOutputStream", "write", "[BII", "V", 0, "invokevirtual"),
+        ("java/util/zip/GZIPOutputStream", "close", "", "V", 0, "invokevirtual"),
     )
     _ = connection.executemany(
         "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
