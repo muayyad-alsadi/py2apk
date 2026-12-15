@@ -132,8 +132,6 @@ class _CollectionsMixin(_CompilerBase):
 
     def _type_of_subscript_slice(self, node: ast.Subscript) -> str:
         sequence = self._type_of(node.value)
-        if sequence == "[B":
-            raise self.error(node, "bytes slicing is not supported yet")
         if sequence == _STRING or sequence.startswith("arraylist:"):
             return sequence
         if sequence.startswith("["):

@@ -313,11 +313,6 @@ class BytesLoweringTests(unittest.TestCase):
                 "bytes does not support item assignment",
             ),
             (
-                "slice",
-                _class_source("part: bytes = data[:1]", params="data: bytes"),
-                "bytes slicing is not supported yet",
-            ),
-            (
                 "concat",
                 _class_source('joined = b"a" + b"b"'),
                 "arithmetic needs int or float",
