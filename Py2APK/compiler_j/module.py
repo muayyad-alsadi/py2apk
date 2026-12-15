@@ -63,9 +63,14 @@ class _ModuleMixin(_CompilerBase):
         ast.Assign: "_assign_statement",
         ast.AnnAssign: "_ann_assign",
         ast.Return: "_emit_return",
+        ast.Import: "_import_statement",
+        ast.ImportFrom: "_import_statement",
     }
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {ast.Name: "_load_name"}
     TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {ast.Name: "_type_of_name"}
+
+    def _import_statement(self, _node: ast.Import | ast.ImportFrom) -> None:
+        """An import statement emits no instructions; names bind at module level."""
 
     def _assign_statement(self, node: ast.Assign) -> None:
         if len(node.targets) != 1:
@@ -176,6 +181,18 @@ class _ModuleMixin(_CompilerBase):
                 "TYPE_CHECKING blocks may contain only imports and builtin annotations",
             )
 
+    def _collect_function_imports(self, node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Import | ast.ImportFrom):
+                self._record_import(child)
+            else:
+                self._collect_function_imports(child)
+
+    def _collect_class_imports(self, node: ast.ClassDef) -> None:
+        for item in node.body:
+            if isinstance(item, ast.FunctionDef):
+                self._collect_function_imports(item)
+
     def _collect_module_members(
         self,
     ) -> tuple[
@@ -196,8 +213,10 @@ class _ModuleMixin(_CompilerBase):
                 self._collect_type_checking(statement.body)
             elif isinstance(statement, ast.ClassDef):
                 classes.append(statement)
+                self._collect_class_imports(statement)
             elif isinstance(statement, ast.FunctionDef):
                 functions.append(statement)
+                self._collect_function_imports(statement)
             elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
                 parsed = self._module_constant(statement)
                 if parsed is None:
