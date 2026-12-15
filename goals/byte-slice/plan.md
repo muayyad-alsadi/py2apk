@@ -4,28 +4,28 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`.
 
 ## Phase 1 — Enable `[B` in the array-slice pipeline
 
-- [ ] Run `sila prime` and `sila recall "bytes slice"` (record outputs
+- [x] Run `sila prime` and `sila recall "bytes slice"` (record outputs
       for `evidence.md`). Claim the goal lock before editing code.
-- [ ] In `Py2APK/compiler_j/collections.py`, remove the `[B` rejection
+- [x] In `Py2APK/compiler_j/collections.py`, remove the `[B` rejection
       guard from `_type_of_subscript_slice` so `bytes` slices use the
       existing primitive array slice path (`_emit_array_copy` for step
       `1` and `_emit_array_gather` for other steps).
-- [ ] In `Py2APK/compiler_j/base.py`, add `"B"` to `_load_opcode` and
+- [x] In `Py2APK/compiler_j/base.py`, add `"B"` to `_load_opcode` and
       `_store_opcode` (`{"I", "Z", "B"}`) so `_emit_array_unit` uses
       `istore`/`iload` instead of `astore`/`aload` for byte temps.
-- [ ] In `tests/_compile_helpers.py`, add
+- [x] In `tests/_compile_helpers.py`, add
       `("java/util/Arrays", "copyOfRange", "[BII", "[B", 1, "invokestatic")`
       to `_alias_catalog`.
 
 ## Phase 2 — Tests and JVM verification
 
-- [ ] In `tests/test_cli_compile_stdlib.py`, update
+- [x] In `tests/test_cli_compile_stdlib.py`, update
       `test_rejects_unsupported_bytes_operations` to remove the old
       `data[:1]` rejection case and add table-driven rejection cases
       for `bytes` slice misuse: slice assignment (`data[:1] = b"a"`),
       literal zero step (`data[::0]`), non-`int` bound (`data["a":]`),
       and `for b in data[:1]: pass`.
-- [ ] Add table-driven compilation tests in `BytesLoweringTests`
+- [x] Add table-driven compilation tests in `BytesLoweringTests`
       covering:
       - prefix (`data[:3]`), range (`data[1:3]`), full copy (`data[:]`),
         and negative bounds (`data[-2:]`) -> `py2apk/slice_start`,
@@ -36,7 +36,7 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`.
         on byte temp), and `bastore`;
       - chained `data[:300].decode("utf-8", errors="replace")` (the
         `urlopen` pattern).
-- [ ] Add a JVM round-trip test (skipped when Jasmin or JDK is absent)
+- [x] Add a JVM round-trip test (skipped when Jasmin or JDK is absent)
       that assembles the compiled `.j` and `py2apk.j` and runs with
       `java -Xverify:all` to verify runtime values for:
       - `data[:300]` on a short 4-byte array (clamping without OOB),
@@ -56,10 +56,10 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`.
       `for` over `bytes` slices listed as rejected.
 - [ ] Run `ripwire . --doc-drift --legend=compact` and fix any drift
       introduced by this goal.
-- [ ] Run targeted tests (`python3 -m unittest tests.test_cli_compile_stdlib tests.test_cli_compile_collections -v`),
+- [x] Run targeted tests (`python3 -m unittest tests.test_cli_compile_stdlib tests.test_cli_compile_collections -v`),
       then `just check`, `just lint`, and the full test suite
       (`python3 -m unittest discover -s tests -v`).
-- [ ] Record a `sila case` (or `sila memo`) grounded to
+- [x] Record a `sila case` (or `sila memo`) grounded to
       `Py2APK/compiler_j/collections.py` and `Py2APK/compiler_j/base.py`,
       run `sila facts verify` and `sila gate`.
 - [ ] Mark all tasks `- [x]` in `goals/byte-slice/plan.md`, write

@@ -259,6 +259,7 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/Math", "min", "II", "I", 1, "invokestatic"),
         ("java/lang/Math", "max", "II", "I", 1, "invokestatic"),
         *_math_double_rows(),
+        ("java/util/Arrays", "copyOfRange", "[BII", "[B", 1, "invokestatic"),
         ("java/util/Arrays", "copyOfRange", "[ZII", "[Z", 1, "invokestatic"),
         ("java/util/Arrays", "copyOfRange", "[III", "[I", 1, "invokestatic"),
         ("java/util/Arrays", "copyOfRange", "[FII", "[F", 1, "invokestatic"),
