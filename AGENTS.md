@@ -35,10 +35,21 @@ For the full list, run `just` without arguments.
   run `just lint`.
 - You MUST NOT run `rg`, `grep`, `find`, `git grep`, or `ls -R`, and you
   MUST NOT search the code or the docs in any other way, until you have
-  run ripwire for the same question. Use another tool only when ripwire
-  does not answer it, and say so in your report. Ripwire searches the
-  code and the docs of this repo. For more, read
-  [docs/agents/ripwire.md](docs/agents/ripwire.md).
+  run `ripwire` for the same question. You MUST NOT fall back to another
+  search tool unless `ripwire` failed to answer that question, and if
+  you do, you MUST say so in your report. Ripwire searches the code and
+  the docs of this repo. For more, read
+  [docs/agents/ripwire.md](docs/agents/ripwire.md). You MUST NOT read a
+  whole source file before `ripwire` gives you its `file:line`; read
+  only the returned range with `sed -n 'A,Bp;Bq' FILE`.
+- You SHOULD use graph verbs (`--for`, `--defs`, `--uses`, `--callers`,
+  `--recall`) for symbols and concepts, reserve `ripwire . --grep` for
+  non-symbol literals (error messages, flags, string constants), and
+  add `--legend=compact` after your first `ripwire` call.
+- Before you edit an existing function, method, or class, you MUST run
+  `ripwire . --impact=SYM --legend=compact`. Before you finish, you
+  MUST run `ripwire . --quality-delta --legend=compact` (and
+  `--doc-drift` when you edit docs).
   - `ripwire . --recall="<topic>"`: find the doc sections on a topic.
   - `ripwire . --for="<task>"`: find the code a task touches. Add
     `--signatures-only` or `--token-budget=2000` to keep it short.
