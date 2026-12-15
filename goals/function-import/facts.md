@@ -19,3 +19,7 @@ The `urlopen` sample imports `gzip` inside an `if` block in a function.
 - Local variables and parameters shadow module-level imported constants and function refs because `_load_name` checks `self.locals` first.
 - All existing rejection rules in `_record_import` and `_record_from_import` (`Py2APK/compiler_j/module.py:338`) stay intact: wildcard imports (`from mod import *`), unsupported relative imports (anything other than same-package `from .ClassName import ClassName`), unknown modules, and unknown imported members still fail at compile time.
 - `Py2APK/stdlib/` is not modified by this goal.
+
+## Git Pin Points
+- goal first verification passed: `cdb3dcd`
+- goal last verification passed: `cdb3dcd`

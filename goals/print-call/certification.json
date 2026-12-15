@@ -1,0 +1,26 @@
+{
+  "goal_slug": "print-call",
+  "certified_at": "2026-12-15T14:51:21.78718073Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/print-call/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "facts_passed": 1,
+  "facts_total": 1,
+  "evidence_kind": "review_document",
+  "commit_sha": "250133f44034ba7a34dfd7edc3f65eda1d119ec2",
+  "memory_required": true,
+  "memory_waived": true,
+  "memory_waiver_reason": "Pre-existing sila facts verify prev_hash violations on blocks 24, 25, 30; grounded memory writes recorded in evidence.md",
+  "memory": {
+    "required": true,
+    "status": "waived",
+    "prime": false,
+    "recall": false,
+    "writes": false,
+    "facts": false,
+    "handoff": false,
+    "waived": true,
+    "waiver_reason": "Pre-existing sila facts verify prev_hash violations on blocks 24, 25, 30; grounded memory writes recorded in evidence.md"
+  }
+}

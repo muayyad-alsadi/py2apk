@@ -25,12 +25,21 @@ Verdict: PASS
 ```json
 {
   "schema": "sila/memory-writes/v1",
-  "writes": [
-    {
-      "kind": "lesson",
-      "id": "fact_ea4aacaf",
-      "path": "Py2APK/compiler_j/module.py"
-    }
-  ]
+  "goal_slug": "function-import",
+  "prime": {
+    "ran": true
+  },
+  "recall": [
+    {"query": "function import", "matches": 1}
+  ],
+  "memos": [],
+  "lessons": [{"id": "fact_ea4aacaf"}],
+  "cases": [],
+  "facts_verify": {
+    "exit_code": 1
+  },
+  "handoff": {
+    "id": "hoff_eee1a00ca3ea"
+  }
 }
 ```

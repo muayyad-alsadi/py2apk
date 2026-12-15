@@ -28,11 +28,10 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 11
-- 🟡 **Ready to Execute (Pending)**: 5 (2 independent ⚡, 3 unblocked 🔗)
-- ⛔ **Blocked on Prerequisites**: 1
-- 🟢 **Implemented**: 5 (1 verified 📜, 4 stale ⚠️, 0 unverified)
+- 🟡 **Ready to Execute (Pending)**: 2 (0 independent ⚡, 2 unblocked 🔗)
+- 🟢 **Implemented**: 9 (5 verified 📜, 4 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 53/94 completed (56%)
+- 📋 **Execution Tasks Progress**: 101/118 completed (85%)
 
 ---
 
@@ -40,12 +39,8 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`print-call`](print-call/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#8)` | - | Lower print of one string — print of one str calls System.out.println | `/goal goals/print-call/goal.md` |
-| [`function-import`](function-import/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#10)` | - | Allow an import inside a function — A function-body import resolves like a module import | `/goal goals/function-import/goal.md` |
 | [`socket`](socket/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#3)` | Deps met: byte-arrays, module-constants | Hook import _socket onto java.net — `Py2APK/stdlib/_socket.py` is the `import _socket` hook. It calls `java.net.Inet... | `/goal goals/socket/goal.md` |
-| [`byte-slice`](byte-slice/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#6)` | Deps met: byte-arrays | Slice a byte array — Copy a bytes prefix or range into a new byte array | `/goal goals/byte-slice/goal.md` |
-| [`gzip-decompress`](gzip-decompress/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#9)` | Deps met: byte-arrays | Decompress gzip bytes — gzip.decompress via java.util.zip.GZIPInputStream | `/goal goals/gzip-decompress/goal.md` |
-| [`urlopen`](urlopen/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#11)` | Prereqs: byte-slice, print-call, gzip-decompress, function-import | Basic urllib.request.urlopen — urlopen via HttpURLConnection with read, headers.get, and with | `/goal goals/urlopen/goal.md` |
+| [`urlopen`](urlopen/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#11)` | Deps met: byte-arrays, byte-slice, bytes-text, print-call, gzip-decompress, function-import | Basic urllib.request.urlopen — urlopen via HttpURLConnection with read, headers.get, and with | `/goal goals/urlopen/goal.md` |
 
 ---
 
@@ -54,7 +49,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
 | [`byte-arrays`](byte-arrays/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `2d759cd` |
-| [`module-constants`](module-constants/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `c286215` |
+| [`module-constants`](module-constants/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c286215` |
 | [`dataclass-basic`](dataclass-basic/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4797226` |
+| [`print-call`](print-call/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `250133f` |
+| [`function-import`](function-import/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `bc34c80` |
 | [`json-values`](json-values/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `6728b57` |
-| [`bytes-text`](bytes-text/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b8b5487` |
+| [`byte-slice`](byte-slice/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `afbd13c` |
+| [`bytes-text`](bytes-text/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `8b0994f` |
+| [`gzip-decompress`](gzip-decompress/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `e218e9b` |

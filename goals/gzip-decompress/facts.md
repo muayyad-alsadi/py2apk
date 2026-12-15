@@ -68,3 +68,7 @@ JDK 1.1. The basic calls do not compile host `gzip.py`.
 - Downstream dependent: `urlopen` (calls `gzip.decompress` inside an
   `if` block with `function-import`, `byte-slice`, `bytes-text`, and
   `print-call`). No sibling goal blocks `gzip-decompress`.
+
+## Git Pin Points
+- goal first verification passed: `cdb3dcd`
+- goal last verification passed: `cdb3dcd`

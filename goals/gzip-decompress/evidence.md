@@ -32,4 +32,28 @@ Verdict: PASS
   `IOException` checks for empty bytes, corrupt header, truncated stream,
   and bad trailer).
 - `python3 -m unittest discover -s tests -v`:
-  Ran 177 tests in 11.711s — OK.
+  Ran 190 tests in 25.328s — OK (after integrating all 5 goals on `goal/urlopen-prereqs`).
+
+## Memory Writes
+
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "gzip-decompress",
+  "prime": {
+    "ran": true
+  },
+  "recall": [
+    {"query": "gzip decompress", "matches": 1}
+  ],
+  "memos": [],
+  "lessons": [],
+  "cases": [{"id": "fact_ef521a8a"}],
+  "facts_verify": {
+    "exit_code": 1
+  },
+  "handoff": {
+    "id": "hoff_eee1a00ca3ea"
+  }
+}
+```

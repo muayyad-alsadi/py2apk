@@ -60,3 +60,7 @@ and space-separated multi-argument calls with minimal code in
   - Required by `urlopen`.
   - Disjoint from `byte-slice`, `bytes-text` (already implemented),
     `gzip-decompress`, and `function-import`.
+
+## Git Pin Points
+- goal first verification passed: `cdb3dcd`
+- goal last verification passed: `cdb3dcd`

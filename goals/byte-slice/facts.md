@@ -76,3 +76,7 @@ in `bytes-text`.
   receipt is currently stale, which does not block this goal).
 - Downstream consumer: `urlopen` depends on `byte-slice` and
   `bytes-text`.
+
+## Git Pin Points
+- goal first verification passed: `cdb3dcd`
+- goal last verification passed: `cdb3dcd`
