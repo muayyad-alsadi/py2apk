@@ -468,7 +468,15 @@ def _type_bytes_call(compiler: _CallsMixin, node: ast.Call) -> str | None:
     return _STRING
 
 
-def _bytes_decode_mode(compiler: _CallsMixin, node: ast.Call) -> str:
+_UTF8_ENCODINGS = frozenset({"utf-8", "utf8", "utf_8"})
+_PRINT_STREAM = "java/io/PrintStream"
+_PRINT_PRIMITIVES = frozenset({"I", "J", "F", "D", "Z"})
+_SYSTEM_OUT = f"getstatic java/lang/System/out L{_PRINT_STREAM};"
+
+
+def _bytes_decode_args(
+    compiler: _CallsMixin, node: ast.Call
+) -> tuple[ast.expr | None, ast.expr | None]:
     problem = _keyword_problem(node)
     if problem is not None:
         raise compiler.error(node, problem)
@@ -492,9 +500,14 @@ def _bytes_decode_mode(compiler: _CallsMixin, node: ast.Call) -> str:
             errors_node = keyword.value
             continue
         raise compiler.error(node, f"unknown keyword argument {keyword.arg!r}")
+    return encoding_node, errors_node
+
+
+def _bytes_decode_mode(compiler: _CallsMixin, node: ast.Call) -> str:
+    encoding_node, errors_node = _bytes_decode_args(compiler, node)
     if encoding_node is not None:
         encoding = compiler._literal_str(encoding_node)
-        if encoding != "utf-8":
+        if encoding is None or encoding.lower() not in _UTF8_ENCODINGS:
             raise compiler.error(
                 encoding_node, "bytes.decode only supports 'utf-8'"
             )
@@ -508,6 +521,155 @@ def _bytes_decode_mode(compiler: _CallsMixin, node: ast.Call) -> str:
     raise compiler.error(
         errors_node, "bytes.decode errors must be 'strict' or 'replace'"
     )
+
+
+def _print_arg_descriptor(
+    compiler: _CallsMixin, node: ast.Call, descriptor: str
+) -> str:
+    if descriptor in _PRINT_PRIMITIVES or descriptor == _STRING:
+        return descriptor
+    if descriptor == "null":
+        return "Ljava/lang/Object;"
+    if descriptor.startswith("L") and descriptor.endswith(";"):
+        return "Ljava/lang/Object;"
+    raise compiler.error(node, "unsupported builtin print")
+
+
+def _print_arg_descriptors(
+    compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
+) -> tuple[str, ...]:
+    _reject_unsupported_keywords(compiler, node)
+    return tuple(_print_arg_descriptor(compiler, node, kind) for kind in types)
+
+
+def _emit_print_call(
+    compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
+) -> str:
+    descriptors = _print_arg_descriptors(compiler, node, types)
+    if not descriptors:
+        compiler._instruction(_SYSTEM_OUT)
+        compiler._instruction(f"invokevirtual {_PRINT_STREAM}/println()V")
+        return "V"
+    last = len(descriptors) - 1
+    for index, (argument, desc) in enumerate(
+        zip(node.args, descriptors, strict=True)
+    ):
+        compiler._instruction(_SYSTEM_OUT)
+        _ = compiler._expression(argument)
+        method = "println" if index == last else "print"
+        compiler._instruction(f"invokevirtual {_PRINT_STREAM}/{method}({desc})V")
+        if index < last:
+            compiler._instruction(_SYSTEM_OUT)
+            compiler._instruction('ldc " "')
+            compiler._instruction(f"invokevirtual {_PRINT_STREAM}/print({_STRING})V")
+    return "V"
+
+
+def _emit_builtin_op(
+    compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
+) -> str:
+    imported = compiler.imported_functions.get(name)
+    if imported is not None and imported[0] == "java/lang/Math":
+        raise compiler.error(
+            node, f"unknown method signature java/lang/Math.{imported[1]}"
+        )
+    if name == "print":
+        return _emit_print_call(compiler, node, types)
+    if name == "chr" and len(types) == 1 and types[0] == "I":
+        _ = compiler._expression(node.args[0])
+        compiler._instruction("invokestatic py2apk/chr(I)Ljava/lang/String;")
+        return _STRING
+    if (
+        name == "range"
+        and 1 <= len(types) <= 3
+        and all(kind == "I" for kind in types)
+    ):
+        return compiler._emit_range(node)
+    if name == "len" and len(types) == 1:
+        descriptor = compiler._expression(node.args[0])
+        compiler._emit_len(node, descriptor)
+        return "I"
+    return _emit_math_builtin(compiler, node, name, types)
+
+
+def _emit_math_builtin(
+    compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
+) -> str:
+    if name == "abs" and len(types) == 1 and types[0] in {"I", "F", "D"}:
+        return compiler._static_invoke(node, "java/lang/Math", "abs", types)
+    if (
+        name in {"min", "max"}
+        and len(types) == 2
+        and types[0] == types[1]
+        and types[0] in {"I", "F", "D"}
+    ):
+        return compiler._static_invoke(node, "java/lang/Math", name, types)
+    raise compiler.error(node, f"unsupported builtin {name}")
+
+
+def _type_parse_builtin(
+    compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
+) -> str:
+    owner, method, result = _PARSE_METHODS[name]
+    if types[0] == _STRING:
+        if compiler._find_method(owner, method, types, static=True) is None:
+            raise compiler.error(node, f"unknown method signature {owner}.{method}")
+        return result
+    if (types[0], result) not in _NUMERIC_CASTS:
+        raise compiler.error(node, f"{name}() does not accept {types[0]}")
+    return result
+
+
+def _type_math_builtin(
+    compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
+) -> str:
+    if name == "abs" and len(types) == 1 and types[0] in {"I", "F", "D"}:
+        if compiler._find_method("java/lang/Math", "abs", types, static=True) is None:
+            raise compiler.error(node, "unknown method signature java/lang/Math.abs")
+        return types[0]
+    if (
+        name in {"min", "max"}
+        and len(types) == 2
+        and types[0] == types[1]
+        and types[0] in {"I", "F", "D"}
+    ):
+        if compiler._find_method("java/lang/Math", name, types, static=True) is None:
+            raise compiler.error(
+                node, f"unknown method signature java/lang/Math.{name}"
+            )
+        return types[0]
+    raise compiler.error(node, f"unsupported builtin {name}")
+
+
+def _type_builtin_op(
+    compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
+) -> str:
+    if name == "print":
+        _ = _print_arg_descriptors(compiler, node, types)
+        return "V"
+    if name == "chr" and len(types) == 1 and types[0] == "I":
+        return _STRING
+    if (
+        name == "range"
+        and 1 <= len(types) <= 3
+        and all(kind == "I" for kind in types)
+    ):
+        compiler.generator_elements["py2apk$gen$1"] = "I"
+        return "Lpy2apk$gen$1;"
+    if name == "str" and len(types) == 1:
+        if (
+            compiler._find_method("java/lang/String", "valueOf", types, static=True)
+            is None
+        ):
+            raise compiler.error(
+                node, "unknown method signature java/lang/String.valueOf"
+            )
+        return _STRING
+    if name in _PARSE_METHODS and len(types) == 1:
+        return _type_parse_builtin(compiler, node, name, types)
+    if name == "len" and len(types) == 1 and compiler._len_accepted(types[0]):
+        return "I"
+    return _type_math_builtin(compiler, node, name, types)
 
 
 def _emit_bytes_decode(compiler: _CallsMixin, action: str) -> None:
@@ -621,14 +783,8 @@ class _CallsMixin(_CompilerBase):
         types = self._argument_types(node)
         if name == "str" and len(types) == 1:
             return self._static_invoke(node, "java/lang/String", "valueOf", types)
-        if name in _PARSE_METHODS and len(types) == 1:
-            owner, method, result = _PARSE_METHODS[name]
-            if types[0] == _STRING:
-                _ = self._static_invoke(node, owner, method, types)
-                return result
-            return self._numeric_cast(node, types[0], result)
         if name in _PARSE_METHODS:
-            raise self.error(node, f"{name}() accepts one argument")
+            return self._emit_parse_builtin(node, name, types)
         bound = self._static_binding(name, types, node)
         if node.keywords and bound is None:
             raise self.error(node, "keyword arguments are unsupported")
@@ -639,35 +795,18 @@ class _CallsMixin(_CompilerBase):
             )
             self._instruction(f"invokestatic {owner}/{method}{signature.descriptor}")
             return signature.result
-        imported = self.imported_functions.get(name)
-        if imported is not None and imported[0] == "java/lang/Math":
-            raise self.error(
-                node, f"unknown method signature java/lang/Math.{imported[1]}"
-            )
-        if name == "chr" and len(types) == 1 and types[0] == "I":
-            _ = self._expression(node.args[0])
-            self._instruction("invokestatic py2apk/chr(I)Ljava/lang/String;")
-            return _STRING
-        if (
-            name == "range"
-            and 1 <= len(types) <= 3
-            and all(kind == "I" for kind in types)
-        ):
-            return self._emit_range(node)
-        if name == "len" and len(types) == 1:
-            descriptor = self._expression(node.args[0])
-            self._emit_len(node, descriptor)
-            return "I"
-        if name == "abs" and len(types) == 1 and types[0] in {"I", "F", "D"}:
-            return self._static_invoke(node, "java/lang/Math", "abs", types)
-        if (
-            name in {"min", "max"}
-            and len(types) == 2
-            and types[0] == types[1]
-            and types[0] in {"I", "F", "D"}
-        ):
-            return self._static_invoke(node, "java/lang/Math", name, types)
-        raise self.error(node, f"unsupported builtin {name}")
+        return _emit_builtin_op(self, node, name, types)
+
+    def _emit_parse_builtin(
+        self, node: ast.Call, name: str, types: tuple[str, ...]
+    ) -> str:
+        if len(types) != 1:
+            raise self.error(node, f"{name}() accepts one argument")
+        owner, method, result = _PARSE_METHODS[name]
+        if types[0] == _STRING:
+            _ = self._static_invoke(node, owner, method, types)
+            return result
+        return self._numeric_cast(node, types[0], result)
 
     def _static_binding(
         self,
@@ -782,51 +921,7 @@ class _CallsMixin(_CompilerBase):
         bound = self._static_binding(name, types, node)
         if bound is not None:
             return bound[2].result
-        if name == "chr" and len(types) == 1 and types[0] == "I":
-            return _STRING
-        if (
-            name == "range"
-            and 1 <= len(types) <= 3
-            and all(kind == "I" for kind in types)
-        ):
-            self.generator_elements["py2apk$gen$1"] = "I"
-            return "Lpy2apk$gen$1;"
-        if name == "str" and len(types) == 1:
-            if (
-                self._find_method("java/lang/String", "valueOf", types, static=True)
-                is None
-            ):
-                raise self.error(
-                    node, "unknown method signature java/lang/String.valueOf"
-                )
-            return _STRING
-        if name in _PARSE_METHODS and len(types) == 1:
-            owner, method, result = _PARSE_METHODS[name]
-            if types[0] == _STRING:
-                if self._find_method(owner, method, types, static=True) is None:
-                    raise self.error(node, f"unknown method signature {owner}.{method}")
-                return result
-            if (types[0], result) not in _NUMERIC_CASTS:
-                raise self.error(node, f"{name}() does not accept {types[0]}")
-            return result
-        if name == "len" and len(types) == 1 and self._len_accepted(types[0]):
-            return "I"
-        if name == "abs" and len(types) == 1 and types[0] in {"I", "F", "D"}:
-            if self._find_method("java/lang/Math", "abs", types, static=True) is None:
-                raise self.error(node, "unknown method signature java/lang/Math.abs")
-            return types[0]
-        if (
-            name in {"min", "max"}
-            and len(types) == 2
-            and types[0] == types[1]
-            and types[0] in {"I", "F", "D"}
-        ):
-            if self._find_method("java/lang/Math", name, types, static=True) is None:
-                raise self.error(
-                    node, f"unknown method signature java/lang/Math.{name}"
-                )
-            return types[0]
-        raise self.error(node, f"unsupported builtin {name}")
+        return _type_builtin_op(self, node, name, types)
 
     def _numeric_cast(self, node: ast.Call, actual: str, target: str) -> str:
         opcode = _NUMERIC_CASTS.get((actual, target))
