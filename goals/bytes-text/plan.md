@@ -33,13 +33,13 @@ Design is fixed in [`facts.md`](facts.md). Depends on `byte-arrays`.
 
 ## Phase 3 — UTF-8 alias hardening and stale re-verification
 
-- [ ] Accept case-insensitive UTF-8 literal aliases (`"UTF-8"`, `"utf8"`,
+- [x] Accept case-insensitive UTF-8 literal aliases (`"UTF-8"`, `"utf8"`,
       `"utf_8"`) in `_bytes_decode_mode` (`Py2APK/compiler_j/calls.py`)
       and add table-driven pass cases in
-      `tests/test_cli_compile_stdlib.py`. Keep non-UTF-8 and dynamic
+      `tests/test_print_call_and_bytes_text.py`. Keep non-UTF-8 and dynamic
       encodings rejected.
-- [ ] Run `python3 -m unittest discover -s tests -p test_cli_compile_stdlib.py -v`,
-      `python3 -m unittest discover -s tests -q`, `just check`, and
+- [x] Run `python3 -m unittest discover -s tests -p test_print_call_and_bytes_text.py -v`,
+      `python3 -m unittest discover -s tests -v`, `just check`, and
       `just lint`.
 - [ ] Update `goals/bytes-text/evidence.md`, re-certify with
       `sila goals certify bytes-text --evidence=goals/bytes-text/evidence.md`
