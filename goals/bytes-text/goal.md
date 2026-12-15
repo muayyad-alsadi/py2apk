@@ -8,7 +8,7 @@
 
 
 ## Goal Description
-bytes.decode utf-8 with errors replace
+Lower `bytes.decode` for UTF-8 with `errors="strict"` (default) and `errors="replace"` into inline `java.nio.charset.CharsetDecoder` bytecode. Reject all other encodings, error modes, dynamic arguments, and `bytes` methods at compile time.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -20,7 +20,6 @@ bytes.decode utf-8 with errors replace
 
 ## Files to Touch
 - Py2APK/compiler_j/calls.py
-- Py2APK/stdlib/py2apk.py
 - tests/test_cli_compile_stdlib.py
 - docs/covered.md
 - docs/not-covered.md
