@@ -76,32 +76,40 @@ For the full list, run `just` without arguments.
   section is complete.
 - Agents SHOULD log any failure departure in `docs/agents/failure-acks.md`.
 - **How `aaah` differs from `ansible-playbook`:**
-  - Accepts JSONL (`{...}` per line), named raw blocks (`<<< @name` …
-    `>>> @name` bound to any key via `"@key": "name"`), or bare YAML
-    (`- ...`) on stdin. Agents SHOULD prefer JSONL (one short task per file;
-    use `<<< @name` for multi-line or quote-heavy text).
-  - Runs `text_replace`, `copy`, `file`, `py_refactor`, and
-    `py_restructure` directly as tasks in-process (`include_role` also works).
-    Agents SHOULD prefer `text_replace` over `blockinfile` when comment
-    markers are unwanted.
-  - Task vars: `py_refactor` (`op`, `path`, `symbol`?, `to`?, `lines`?,
-    `expr`?, `root`?), `py_restructure` (`pattern`, `goal`, `paths`?,
-    `root`?), `text_replace` (`edits`, `autofix`?, `replace_all`?).
-  - Verifies idempotency automatically with `--check` (`--no-verify` to opt
-    out). `copy` creates parent dirs and keeps literal `{{ }}`/`${{ }}`
-    when no Ansible vars apply; both `copy` and `text_replace` validate
-    `.py`/`.go`/`.json`/`.yml`/`.xml`/`.svg`/`.ini` before write
-    (`validate: false` to opt out).
-  - `py_refactor` (`op: move`) auto-creates missing destination files/folders.
+  - Pipe JSONL (`{...}` per line) with named raw blocks (`<<< @name` …
+    `>>> @name` bound via `"@key": "name"`) on stdin.
+  - Runs `aider_edit`, `text_replace`, `copy`, `file`, `ast_refactor`, and `ast_restructure` directly in-process.
+  - Agents SHOULD prefer Python AST tasks over rewriting files: `ast_refactor`
+    (`op`: `rename`|`move`|`move_file`|`inline`|`signature`|`extract`|`imports`|`use_function`|`local_to_field`|`introduce_factory`;
+    `path`, `symbol`?, `to`?, `lines`?, `params`?), `ast_restructure`
+    (`pattern`, `goal`, `paths`?).
+  - For literal edits: `aider_edit` (`@blocks`, `autofix`?) for multi-line
+    Aider `SEARCH/REPLACE` blocks (file path above each block);
+    `text_replace` (`edits: [{path, old_text, new_text, replace_all?}]`,
+    `autofix`?) for exact substring edits.
+  - Auto-verifies idempotency (`--check`), creates parent dirs on `copy`,
+    keeps `{{ }}`/`${{ }}` literal when no vars apply, and validates
+    `.py`/`.go`/`.js`/`.ts`/`.tsx`/`.jsx`/`.json`/`.yml`/`.xml`/`.svg`/`.ini`
+    before write.
+  - `ast_refactor` (`op: move`) auto-creates missing destination files/folders.
   - Stores retry and undo state outside the repo (`aaah --retry
     [--from-failed]`, `aaah undo`) so `git status` stays clean.
 - Most used tasks, one batch:
 
   ```bash
   aaah <<'JSONL'
+  <<< @b
+  pkg/cli.py
+  <<<<<<< SEARCH
+      return err
+  =======
+      return f"build: {err}"
+  >>>>>>> REPLACE
+  >>> @b
   {"copy": {"dest": "docs/note.md", "content": "# Note\n"}}
-  {"text_replace": {"edits": [{"path": "pkg/cli.py", "old_text": "    return err\n", "new_text": "    return f\"build: {err}\"\n"}]}}
-  {"py_refactor": {"op": "rename", "path": "pkg/cli.py", "symbol": "run_build:out", "to": "out_path", "docs": true}}
+  {"aider_edit": {"@blocks": "b"}}
+  {"text_replace": {"edits": [{"path": "README.md", "old_text": "v1", "new_text": "v2"}]}}
+  {"ast_refactor": {"op": "rename", "path": "pkg/cli.py", "symbol": "run_build:out", "to": "out_path", "docs": true}}
   JSONL
   ```
 <!-- /aaah -->
