@@ -310,9 +310,11 @@ and continues. `suppress(Error, Exception)` catches both.
 3. the host CPython `.py` of the same name
 
 A Java import such as `from android.view import View` stays a class
-reference. A dotted import binds the last name, so `import urllib.parse`
-calls `parse.quote`. Module-level functions are `static` methods on a
-class named after the module.
+reference. A dotted import binds both the full dotted name and the last
+segment, so `import urllib.parse` supports both `urllib.parse.quote` and
+`parse.quote`. `cast(Sub, value)` emits `checkcast` for valid reference
+downcasts and still rejects unrelated types. Module-level functions are
+`static` methods on a class named after the module.
 
 `Py2APK/stdlib/*.py` holds those fallbacks and the helpers
 the Jasmin compiler calls. `py2apk.slice_start`, `py2apk.slice_stop`, and
@@ -325,9 +327,22 @@ touch that directory.
 
 The fallback covers `itertools` (`count`, `repeat`, `islice`),
 `bisect`, `fnmatch`, `html.escape`, `urllib.parse` (`quote`,
-`urlencode`, `urlsplit`), `textwrap.shorten`, `shlex.split`,
-`colorsys.rgb_to_y`, `calendar` (`isleap`, `weekday`), and `fractions`
-(`gcd`, `Fraction`). `islice(source, stop)` yields `stop` values
+`urlencode`, `urlsplit`), `urllib.request` (`urlopen`),
+`textwrap.shorten`, `shlex.split`, `colorsys.rgb_to_y`, `calendar`
+(`isleap`, `weekday`), and `fractions` (`gcd`, `Fraction`).
+
+`urllib.request.urlopen(url)` opens one blocking HTTP or HTTPS GET on
+`java.net.HttpURLConnection`, sends `Accept-Encoding: identity`, and
+returns an `HTTPResponse` with `headers.get(name)` (returning `None`
+when absent), `read() -> bytes` (buffered and closed in `finally`),
+`status`, `getcode()`, `url`, `geturl()`, `close()`, and `with`
+(`__enter__` / `__exit__` calling `disconnect()`). Non-HTTP URLs and
+HTTP status codes of 400 or higher raise `java.io.IOException`. On
+Android, apps need `android.permission.INTERNET`, must call `urlopen`
+off the main thread (`NetworkOnMainThreadException`), face cleartext
+`http://` blocks on API 28+, and have no default socket timeout yet.
+
+`islice(source, stop)` yields `stop` values
 from a generator. `bisect_left` takes the array and the exclusive
 bounds. `*args`, `try`, and `re` are not part of this subset.
 

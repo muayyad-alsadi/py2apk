@@ -206,6 +206,12 @@ spelling compile to the same Jasmin. Skip an alias only when a name
 collision makes that impossible: the Python name is already a method on
 that receiver, or it shadows a type the file imported.
 
+`urllib.request.urlopen` is the shipped `HttpURLConnection` slice: one
+blocking GET with `read`, `headers.get`, `status`/`getcode`,
+`url`/`geturl`, `close`, and `with`. Follow-up slices are
+`function-defaults` (for `timeout=`) and `urllib-errors` (`URLError` /
+`HTTPError`).
+
 The weather sample may keep OkHttp. That is an authored dependency, not
 the compiler's translation of `urllib` or `socket`.
 
