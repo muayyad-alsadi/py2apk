@@ -121,3 +121,5 @@ def show(url: str) -> None:
 
 ## Git Pin Points
 - goal claimed: `da1546b`
+- goal first verification passed: `0466af9`
+- goal last verification passed: `0466af9`

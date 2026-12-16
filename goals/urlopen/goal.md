@@ -1,5 +1,12 @@
 # Goal: Basic urllib.request.urlopen
 
+## Chain of Custody (Isnad)
+- **Registered By**: Pending Registration
+- **Spec Audited By**: Pending Spec Audit
+- **Implemented By**: Pending Implementation
+- **Mystery Audited By**: @mystery-auditor | Report: `receipt_urlopen_1797445274`
+
+
 ## Goal Description
 One blocking HTTP/HTTPS GET: `urllib.request.urlopen(url)` via
 `java.net.HttpURLConnection` with `read`, `headers.get`, `status`,
