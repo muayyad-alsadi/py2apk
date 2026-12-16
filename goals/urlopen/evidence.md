@@ -33,7 +33,7 @@ Verdict: PASS
 - `just check`: `ty check --error-on-warning Py2APK tests` — All checks passed!
 - `ruff check` on all 10 touched Python/stub files: All checks passed!
   (`just lint` reports only the 6 pre-existing errors on untouched files.)
-- `ripwire . --quality-delta --legend=compact`: `gating="0"`, exit 0.
+- `ripwire . --quality-delta=da1546..HEAD --legend=compact`: `gating="0"`, exit 0.
 - `ripwire . --doc-drift --legend=compact`: zero drift on all touched docs
   (`docs/covered.md`, `docs/not-covered.md`, `ROADMAP.md`,
   `goals/urlopen/*.md`).

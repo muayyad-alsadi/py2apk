@@ -181,6 +181,28 @@ class UrlopenCompileTests(unittest.TestCase):
 
             self.assertIn(".class public urllib/parse", parse_j)
 
+    def test_dotted_and_short_module_class_annotations(self) -> None:
+        cases = {
+            "dotted_annotation": (
+                "import urllib.request\n\n"
+                "def fetch(url: str) -> urllib.request.HTTPResponse:\n"
+                "    return urllib.request.urlopen(url)\n"
+            ),
+            "short_annotation": (
+                "import urllib.request\n\n"
+                "def fetch(url: str) -> request.HTTPResponse:\n"
+                "    return request.urlopen(url)\n"
+            ),
+        }
+        for label, source in cases.items():
+            with self.subTest(case=label):
+                jasmin = _compiled_with_stdlib(source)
+                self.assertIn(
+                    ".method public static fetch(Ljava/lang/String;)"
+                    "Lurllib/request/HTTPResponse;",
+                    jasmin,
+                )
+
     def test_rejections(self) -> None:
         for label, snippet in _REJECTED_SNIPPETS.items():
             with self.subTest(case=label), self.assertRaises(JasminCompilerError):

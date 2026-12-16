@@ -111,11 +111,7 @@ class _CompilerBase:
         self.catalog: JarCatalog = catalog
         self.project: dict[str, LocalType] = project
         self.package: str = _package_for(source, output)
-        self.imports: dict[str, str] = {}
-        self.dotted_modules: dict[str, str] = {}
-        self.imported_functions: dict[str, tuple[str, str]] = {}
-        self.imported_constants: dict[str, tuple[str, str, str]] = {}
-        self.math_force_double: set[str] = set()
+        self._init_imports()
         self.project_root: Path = source.parent
         self.method_result: str = "V"
         self.class_name: str = ""
@@ -156,6 +152,13 @@ class _CompilerBase:
         self.handlers: list[str] = []
         self._keyword_call: ast.Call | None = None
         self._keyword_failures: list[str] = []
+
+    def _init_imports(self) -> None:
+        self.imports: dict[str, str] = {}
+        self.dotted_modules: dict[str, str] = {}
+        self.imported_functions: dict[str, tuple[str, str]] = {}
+        self.imported_constants: dict[str, tuple[str, str, str]] = {}
+        self.math_force_double: set[str] = set()
 
     def error(self, node: ast.AST, message: str) -> JasminCompilerError:
         line = getattr(node, "lineno", "?")
@@ -399,7 +402,11 @@ class _CompilerBase:
             module = self.dotted_modules.get(ast.unparse(node))
             if module is not None:
                 return module
-            return f"{self._resolve_type_name(node.value)}${node.attr}"
+            parent = self._resolve_type_name(node.value)
+            candidate = f"{parent}/{node.attr}"
+            if candidate in self.project:
+                return candidate
+            return f"{parent}${node.attr}"
         raise self.error(node, f"expected a type name, got {type(node).__name__}")
 
     def _label(self, prefix: str) -> str:

@@ -79,7 +79,10 @@ def show(url: str) -> None:
   and stops Android's `HttpURLConnection` from silently stripping
   `Content-Encoding: gzip` before the caller's `gzip` check runs.
 - `HTTPResponse` provides:
-  - `headers` (`HTTPHeaders`) with `headers.get(name: str) -> str | None`
+  - `headers` (`HTTPHeaders`) with `headers.get(name: str) -> str`
+    (typed as `str` because `compiler_j` does not yet support
+    `str | None` return annotations; returns Java `null` / `None` at
+    runtime when absent)
   - `read() -> bytes` (copies `BufferedInputStream(getInputStream())`
     into `ByteArrayOutputStream`, closes the stream in `finally`, and
     returns `out.toByteArray()` after `try ... finally`; call once)
