@@ -398,7 +398,7 @@ class _CompilerBase:
 
     @staticmethod
     def _load_opcode(descriptor: str) -> str:
-        if descriptor in {"I", "Z"}:
+        if descriptor in {"I", "Z", "B"}:
             return "iload"
         if descriptor == "F":
             return "fload"
@@ -410,7 +410,7 @@ class _CompilerBase:
 
     @staticmethod
     def _store_opcode(descriptor: str) -> str:
-        if descriptor in {"I", "Z"}:
+        if descriptor in {"I", "Z", "B"}:
             return "istore"
         if descriptor == "F":
             return "fstore"

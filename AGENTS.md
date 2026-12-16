@@ -35,10 +35,21 @@ For the full list, run `just` without arguments.
   run `just lint`.
 - You MUST NOT run `rg`, `grep`, `find`, `git grep`, or `ls -R`, and you
   MUST NOT search the code or the docs in any other way, until you have
-  run ripwire for the same question. Use another tool only when ripwire
-  does not answer it, and say so in your report. Ripwire searches the
-  code and the docs of this repo. For more, read
-  [docs/agents/ripwire.md](docs/agents/ripwire.md).
+  run `ripwire` for the same question. You MUST NOT fall back to another
+  search tool unless `ripwire` failed to answer that question, and if
+  you do, you MUST say so in your report. Ripwire searches the code and
+  the docs of this repo. For more, read
+  [docs/agents/ripwire.md](docs/agents/ripwire.md). You MUST NOT read a
+  whole source file before `ripwire` gives you its `file:line`; read
+  only the returned range with `sed -n 'A,Bp;Bq' FILE`.
+- You SHOULD use graph verbs (`--for`, `--defs`, `--uses`, `--callers`,
+  `--recall`) for symbols and concepts, reserve `ripwire . --grep` for
+  non-symbol literals (error messages, flags, string constants), and
+  add `--legend=compact` after your first `ripwire` call.
+- Before you edit an existing function, method, or class, you MUST run
+  `ripwire . --impact=SYM --legend=compact`. Before you finish, you
+  MUST run `ripwire . --quality-delta --legend=compact` (and
+  `--doc-drift` when you edit docs).
   - `ripwire . --recall="<topic>"`: find the doc sections on a topic.
   - `ripwire . --for="<task>"`: find the code a task touches. Add
     `--signatures-only` or `--token-budget=2000` to keep it short.
@@ -79,10 +90,13 @@ For the full list, run `just` without arguments.
   - Pipe JSONL (`{...}` per line) with named raw blocks (`<<< @name` …
     `>>> @name` bound via `"@key": "name"`) on stdin.
   - Runs `aider_edit`, `text_replace`, `copy`, `file`, `ast_refactor`, and `ast_restructure` directly in-process.
-  - Agents SHOULD prefer Python AST tasks over rewriting files: `ast_refactor`
-    (`op`: `rename`|`move`|`move_file`|`inline`|`signature`|`extract`|`imports`|`use_function`|`local_to_field`|`introduce_factory`;
-    `path`, `symbol`?, `to`?, `lines`?, `params`?), `ast_restructure`
-    (`pattern`, `goal`, `paths`?).
+  - Agents SHOULD NOT do deterministic AST edits using `aider_edit` or
+    `text_replace`, and SHOULD use AST tasks so every reference in scope
+    updates cleanly:
+    - Python AST: `ast_refactor` (`op`:
+      `rename`|`move`|`move_file`|`signature`|`inline`|`imports`; `path`,
+      `symbol`?, `to`?, `params`?), `ast_restructure` (`pattern`, `goal`,
+      `paths`?).
   - For literal edits: `aider_edit` (`@blocks`, `autofix`?) for multi-line
     Aider `SEARCH/REPLACE` blocks (file path above each block);
     `text_replace` (`edits: [{path, old_text, new_text, replace_all?}]`,
@@ -94,24 +108,31 @@ For the full list, run `just` without arguments.
   - `ast_refactor` (`op: move`) auto-creates missing destination files/folders.
   - Stores retry and undo state outside the repo (`aaah --retry
     [--from-failed]`, `aaah undo`) so `git status` stays clean.
-- Most used tasks, one batch:
 
-  ```bash
-  aaah <<'JSONL'
-  <<< @b
-  pkg/cli.py
-  <<<<<<< SEARCH
-      return err
-  =======
-      return f"build: {err}"
-  >>>>>>> REPLACE
-  >>> @b
-  {"copy": {"dest": "docs/note.md", "content": "# Note\n"}}
-  {"aider_edit": {"@blocks": "b"}}
-  {"text_replace": {"edits": [{"path": "README.md", "old_text": "v1", "new_text": "v2"}]}}
-  {"ast_refactor": {"op": "rename", "path": "pkg/cli.py", "symbol": "run_build:out", "to": "out_path", "docs": true}}
-  JSONL
-  ```
+One-batch example:
+
+```bash
+aaah <<'JSONL'
+<<< @b
+pkg/cli.py
+<<<<<<< SEARCH
+    return err
+=======
+    return f"build: {err}"
+>>>>>>> REPLACE
+>>> @b
+<<< @content
+# Note
+>>> @content
+{"copy": {"dest": "docs/note.md", "@content": "content"}}
+{"aider_edit": {"@blocks": "b"}, "register": "ed"}
+{"command": "just lint", "when": "ed.changed", "changed_when": false}
+{"text_replace": {"edits": [{"path": "README.md", "old_text": "v1", "new_text": "v2"}]}}
+{"ast_refactor": {"op": "rename", "path": "pkg/cli.py", "symbol": "run_build:out", "to": "out_path", "docs": true}}
+{"ast_refactor": {"op": "signature", "path": "pkg/cli.py", "symbol": "run_build", "params": {"add": [{"name": "dry_run", "default": "False"}]}}}
+{"ast_restructure": {"pattern": "old_call(${a}, ${b})", "goal": "new_call(${b}, ${a})", "paths": ["pkg/"]}}
+JSONL
+```
 <!-- /aaah -->
 
 
