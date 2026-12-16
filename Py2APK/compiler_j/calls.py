@@ -1334,6 +1334,8 @@ class _CallsMixin(_CompilerBase):
         return _STRING
 
     def _is_type_reference(self, node: ast.expr) -> bool:
+        if isinstance(node, ast.Attribute) and ast.unparse(node) in self.dotted_modules:
+            return True
         root = node
         while isinstance(root, ast.Attribute):
             root = root.value

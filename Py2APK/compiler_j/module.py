@@ -342,17 +342,22 @@ class _ModuleMixin(_CompilerBase):
         return isinstance(node, ast.Name) and node.id == "TYPE_CHECKING"
 
     def _record_import(self, node: ast.Import | ast.ImportFrom) -> None:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "typing":
-                    continue
-                local_name = alias.asname or alias.name.split(".", 1)[0]
-                if "." in alias.name and alias.asname is None:
-                    local_name = alias.name.rsplit(".", 1)[-1]
-                if not self._bind_module(alias.name, local_name, node):
-                    raise self.error(node, self._missing_import(alias.name))
+        if isinstance(node, ast.ImportFrom):
+            self._record_from_import(node)
             return
-        self._record_from_import(node)
+        for alias in node.names:
+            if alias.name == "typing":
+                continue
+            dotted = "." in alias.name and alias.asname is None
+            local_name = (
+                alias.name.rsplit(".", 1)[-1]
+                if dotted
+                else alias.asname or alias.name.split(".", 1)[0]
+            )
+            if not self._bind_module(alias.name, local_name, node):
+                raise self.error(node, self._missing_import(alias.name))
+            if dotted:
+                self.dotted_modules[alias.name] = self.imports[local_name]
 
     def _record_from_import(self, node: ast.ImportFrom) -> None:
         if node.module == "__future__":

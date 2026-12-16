@@ -68,65 +68,87 @@ def _stale(source_root: Path, cache: Path) -> bool:
     )
 
 
+_STRING = "Ljava/lang/String;"
+_BUILDER = "Ljava/lang/StringBuilder;"
+_INPUT_STREAM = "Ljava/io/InputStream;"
+_OUTPUT_STREAM = "Ljava/io/OutputStream;"
+
+_RUNTIME_CLASSES = (
+    ("java/lang/Throwable", "java/lang/Object", 0),
+    ("java/lang/Exception", "java/lang/Throwable", 0),
+    ("java/io/IOException", "java/lang/Exception", 0),
+    ("java/io/InputStream", "java/lang/Object", 0),
+    ("java/io/BufferedInputStream", "java/io/FilterInputStream", 0),
+    ("java/net/URL", "java/lang/Object", 0),
+    ("java/net/URLConnection", "java/lang/Object", 0),
+    ("java/net/HttpURLConnection", "java/net/URLConnection", 0),
+    ("java/io/OutputStream", "java/lang/Object", 0),
+    ("java/io/ByteArrayInputStream", "java/io/InputStream", 0),
+    ("java/io/ByteArrayOutputStream", "java/io/OutputStream", 0),
+    ("java/io/FilterInputStream", "java/io/InputStream", 0),
+    ("java/util/zip/InflaterInputStream", "java/io/FilterInputStream", 0),
+    ("java/util/zip/GZIPInputStream", "java/util/zip/InflaterInputStream", 0),
+    ("java/io/FilterOutputStream", "java/io/OutputStream", 0),
+    ("java/util/zip/DeflaterOutputStream", "java/io/FilterOutputStream", 0),
+    ("java/util/zip/GZIPOutputStream", "java/util/zip/DeflaterOutputStream", 0),
+)
+
+_RUNTIME_METHODS = (
+    ("java/lang/String", "valueOf", "I", _STRING, 1, "invokestatic"),
+    ("java/lang/String", "format", _STRING + "[Ljava/lang/Object;", _STRING, 1, "invokestatic"),
+    ("java/lang/String", "length", "", "I", 0, "invokevirtual"),
+    ("java/lang/String", "indexOf", _STRING, "I", 0, "invokevirtual"),
+    ("java/lang/String", "replace", _STRING + _STRING, _STRING, 0, "invokevirtual"),
+    ("java/lang/StringBuilder", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/StringBuilder", "append", _STRING, _BUILDER, 0, "invokevirtual"),
+    ("java/lang/StringBuilder", "append", "I", _BUILDER, 0, "invokevirtual"),
+    ("java/lang/StringBuilder", "toString", "", _STRING, 0, "invokevirtual"),
+    ("java/lang/Integer", "valueOf", "I", "Ljava/lang/Integer;", 1, "invokestatic"),
+    ("java/lang/Math", "abs", "I", "I", 1, "invokestatic"),
+    ("java/lang/System", "currentTimeMillis", "", "J", 1, "invokestatic"),
+    ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
+    ("java/util/ArrayList", "<init>", "", "V", 0, "invokespecial"),
+    ("java/util/ArrayList", "add", "Ljava/lang/Object;", "Z", 0, "invokevirtual"),
+    ("java/util/ArrayList", "size", "", "I", 0, "invokevirtual"),
+    ("java/lang/AutoCloseable", "close", "", "V", 0, "invokeinterface"),
+    ("java/io/InputStream", "read", "", "I", 0, "invokevirtual"),
+    ("java/io/InputStream", "close", "", "V", 0, "invokevirtual"),
+    ("java/io/ByteArrayInputStream", "<init>", "[B", "V", 0, "invokespecial"),
+    ("java/io/OutputStream", "write", "I", "V", 0, "invokevirtual"),
+    ("java/io/OutputStream", "write", "[BII", "V", 0, "invokevirtual"),
+    ("java/io/OutputStream", "close", "", "V", 0, "invokevirtual"),
+    ("java/io/ByteArrayOutputStream", "<init>", "", "V", 0, "invokespecial"),
+    ("java/io/ByteArrayOutputStream", "write", "I", "V", 0, "invokevirtual"),
+    ("java/io/ByteArrayOutputStream", "toByteArray", "", "[B", 0, "invokevirtual"),
+    ("java/util/zip/GZIPInputStream", "<init>", _INPUT_STREAM, "V", 0, "invokespecial"),
+    ("java/util/zip/GZIPInputStream", "close", "", "V", 0, "invokevirtual"),
+    ("java/util/zip/GZIPOutputStream", "<init>", _OUTPUT_STREAM, "V", 0, "invokespecial"),
+    ("java/util/zip/GZIPOutputStream", "write", "[BII", "V", 0, "invokevirtual"),
+    ("java/util/zip/GZIPOutputStream", "close", "", "V", 0, "invokevirtual"),
+    ("java/io/IOException", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/io/BufferedInputStream", "<init>", _INPUT_STREAM, "V", 0, "invokespecial"),
+    ("java/net/URL", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/net/URL", "openConnection", "", "Ljava/net/URLConnection;", 0, "invokevirtual"),
+    ("java/net/URL", "toString", "", _STRING, 0, "invokevirtual"),
+    ("java/net/URLConnection", "getHeaderField", _STRING, _STRING, 0, "invokevirtual"),
+    ("java/net/URLConnection", "getInputStream", "", _INPUT_STREAM, 0, "invokevirtual"),
+    ("java/net/URLConnection", "setRequestProperty", _STRING + _STRING, "V", 0, "invokevirtual"),
+    ("java/net/URLConnection", "getURL", "", "Ljava/net/URL;", 0, "invokevirtual"),
+    ("java/net/HttpURLConnection", "getResponseCode", "", "I", 0, "invokevirtual"),
+    ("java/net/HttpURLConnection", "disconnect", "", "V", 0, "invokevirtual"),
+)
+
+
 def _runtime_catalog(database: Path) -> None:
-    string = "Ljava/lang/String;"
-    builder = "Ljava/lang/StringBuilder;"
-    input_stream = "Ljava/io/InputStream;"
-    output_stream = "Ljava/io/OutputStream;"
     connection = sqlite3.connect(database)
     connection.executescript(MEMBER_SCHEMA)
-    classes = (
-        ("java/io/InputStream", "java/lang/Object", 0),
-        ("java/io/OutputStream", "java/lang/Object", 0),
-        ("java/io/ByteArrayInputStream", "java/io/InputStream", 0),
-        ("java/io/ByteArrayOutputStream", "java/io/OutputStream", 0),
-        ("java/io/FilterInputStream", "java/io/InputStream", 0),
-        ("java/util/zip/InflaterInputStream", "java/io/FilterInputStream", 0),
-        ("java/util/zip/GZIPInputStream", "java/util/zip/InflaterInputStream", 0),
-        ("java/io/FilterOutputStream", "java/io/OutputStream", 0),
-        ("java/util/zip/DeflaterOutputStream", "java/io/FilterOutputStream", 0),
-        ("java/util/zip/GZIPOutputStream", "java/util/zip/DeflaterOutputStream", 0),
-    )
     _ = connection.executemany(
         "INSERT INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
-        classes,
-    )
-    methods = (
-        ("java/lang/String", "valueOf", "I", string, 1, "invokestatic"),
-        ("java/lang/String", "format", string + "[Ljava/lang/Object;", string, 1, "invokestatic"),
-        ("java/lang/String", "length", "", "I", 0, "invokevirtual"),
-        ("java/lang/String", "indexOf", string, "I", 0, "invokevirtual"),
-        ("java/lang/String", "replace", string + string, string, 0, "invokevirtual"),
-        ("java/lang/StringBuilder", "<init>", "", "V", 0, "invokespecial"),
-        ("java/lang/StringBuilder", "append", string, builder, 0, "invokevirtual"),
-        ("java/lang/StringBuilder", "append", "I", builder, 0, "invokevirtual"),
-        ("java/lang/StringBuilder", "toString", "", string, 0, "invokevirtual"),
-        ("java/lang/Integer", "valueOf", "I", "Ljava/lang/Integer;", 1, "invokestatic"),
-        ("java/lang/Math", "abs", "I", "I", 1, "invokestatic"),
-        ("java/lang/System", "currentTimeMillis", "", "J", 1, "invokestatic"),
-        ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
-        ("java/util/ArrayList", "<init>", "", "V", 0, "invokespecial"),
-        ("java/util/ArrayList", "add", "Ljava/lang/Object;", "Z", 0, "invokevirtual"),
-        ("java/util/ArrayList", "size", "", "I", 0, "invokevirtual"),
-        ("java/lang/AutoCloseable", "close", "", "V", 0, "invokeinterface"),
-        ("java/io/InputStream", "read", "", "I", 0, "invokevirtual"),
-        ("java/io/InputStream", "close", "", "V", 0, "invokevirtual"),
-        ("java/io/ByteArrayInputStream", "<init>", "[B", "V", 0, "invokespecial"),
-        ("java/io/OutputStream", "write", "I", "V", 0, "invokevirtual"),
-        ("java/io/OutputStream", "write", "[BII", "V", 0, "invokevirtual"),
-        ("java/io/OutputStream", "close", "", "V", 0, "invokevirtual"),
-        ("java/io/ByteArrayOutputStream", "<init>", "", "V", 0, "invokespecial"),
-        ("java/io/ByteArrayOutputStream", "write", "I", "V", 0, "invokevirtual"),
-        ("java/io/ByteArrayOutputStream", "toByteArray", "", "[B", 0, "invokevirtual"),
-        ("java/util/zip/GZIPInputStream", "<init>", input_stream, "V", 0, "invokespecial"),
-        ("java/util/zip/GZIPInputStream", "close", "", "V", 0, "invokevirtual"),
-        ("java/util/zip/GZIPOutputStream", "<init>", output_stream, "V", 0, "invokespecial"),
-        ("java/util/zip/GZIPOutputStream", "write", "[BII", "V", 0, "invokevirtual"),
-        ("java/util/zip/GZIPOutputStream", "close", "", "V", 0, "invokevirtual"),
+        _RUNTIME_CLASSES,
     )
     _ = connection.executemany(
         "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
-        methods,
+        _RUNTIME_METHODS,
     )
     connection.commit()
     connection.close()

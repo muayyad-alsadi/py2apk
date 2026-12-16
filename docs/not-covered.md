@@ -78,7 +78,7 @@ Jasmin bytecode without Java 16/17 `Record` or `PermittedSubclasses`
 attributes, `java.lang.Record` requires Android API 34+, and wrapping
 elements in union records would break direct Java collection interop.
 An empty `[]` or `{}` has no type to
-choose. A tuple value is rejected. `bytes` (`b"..."`) compiles to `byte[]` (`[B`) and supports `.decode("utf-8")` with `errors="strict"` or `errors="replace"`, but other encodings, other `errors` modes, other `bytes` methods, item assignment (`b[0] = 1`), slicing (`b[:1]`), `for` iteration, `==`/`!=`, `+`, and `bytearray` stay rejected. A set literal
+choose. A tuple value is rejected. `bytes` (`b"..."`) compiles to `byte[]` (`[B`) and supports `.decode("utf-8")` with `errors="strict"` or `errors="replace"`, but other encodings, other `errors` modes, other `bytes` methods, item assignment (`b[0] = 1`), `for` iteration, `==`/`!=`, `+`, and `bytearray` stay rejected. A set literal
 compiles to `HashSet`. Still rejected: `in`, `for x in s`, `add`,
 `remove`, `set()`, `frozenset`, an empty set, and `set[T]`. A set
 does not promise iteration order, and a non-hashable element is not
@@ -102,7 +102,6 @@ phase. Call `String.format` for a pattern this subset does not lower.
 ## Calls and types that are not aliases
 
 ```python
-print(message)
 print(message, sep=" ")
 rest = map(str, items)
 paired = map(square, items, other)
@@ -119,7 +118,7 @@ positional argument, a keyword that names no parameter, and a keyword
 call whose overload has no names. `append`, `super()`, and `suppress`
 still take positional arguments only.
 
-* `print`, `repr`, `reversed`, `enumerate`, `zip`
+* `repr`, `reversed`, `enumerate`, `zip`
 * `any`, `all`, `sum`, `open`, `round`
 * `list`, `dict`, `set`, `tuple`
 * `json.loads`, `pickle`, `pathlib`, `os`, `hashlib`
@@ -139,12 +138,15 @@ comparison, so a sort calls it `O(n log n)` times rather than once per
 element. `Float.compare` and `Double.compare` use Java's total order:
 `NaN` is greater than every number, and `-0.0` is less than `0.0`.
 
-`socket` and `urllib` are not copied from CPython. When they are
-lowered, the target is `java.net` (`Socket`, `URL`,
-`HttpURLConnection`, `InetAddress`). OkHttp in the weather sample is a
-dependency the project imported, not that lowering. kotlin-stdlib is
-only for an API `java.net` cannot express cleanly. `aiohttp` is the
-example, and it is not a builtin.
+`socket` and `urllib` are not copied from CPython. Their target is
+`java.net` (`java.net.URL`, `java.net.HttpURLConnection`, socket, and DNS classes).
+`urllib.request.urlopen` is the shipped GET slice; `Request`, POST
+(`data=`), auth, cookies, handlers, `timeout=`, `URLError`,
+`HTTPError`, `read(n)`, two-argument `headers.get`, `http.client`, and
+`ssl` stay out of scope. OkHttp in the weather sample is a dependency
+the project imported, not that lowering. kotlin-stdlib is only for an
+API `java.net` cannot express cleanly. `aiohttp` is the example, and
+it is not a builtin.
 
 Python `re` is not `java.util.regex`. `re.match` is `lookingAt`,
 `re.fullmatch` is `matches`, and `re.search` is `find`. Replacement

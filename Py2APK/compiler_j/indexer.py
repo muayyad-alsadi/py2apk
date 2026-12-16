@@ -76,6 +76,15 @@ def _index_source(source: Path, found: dict[str, LocalType]) -> None:
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
     constants = _index_module_constants(tree, source)
     has_module = bool(functions or constants)
+    class_package = (
+        _indexed_module_name(source)
+        if has_module or (_in_stdlib(source) and len(classes) != 1)
+        else package
+    )
+    for node in classes:
+        imports.setdefault(
+            node.name, "/".join(filter(None, (class_package, node.name)))
+        )
     if has_module:
         _index_functions(
             functions,
@@ -84,11 +93,6 @@ def _index_source(source: Path, found: dict[str, LocalType]) -> None:
             found,
             static_fields=constants,
         )
-    class_package = (
-        _indexed_module_name(source)
-        if has_module or (_in_stdlib(source) and len(classes) != 1)
-        else package
-    )
     if len(classes) == 1 and not has_module:
         _index_class(classes[0], package, imports, found)
         return
@@ -353,10 +357,24 @@ def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
         if isinstance(statement, ast.ImportFrom):
             _collect_from_import(statement, package, imports)
         elif isinstance(statement, ast.Import):
-            for alias in statement.names:
-                local_name = alias.asname or alias.name.split(".", 1)[0]
-                imports[local_name] = alias.name.replace(".", "/")
+            _collect_import(statement, imports)
     return imports
+
+
+def _collect_import(statement: ast.Import, imports: dict[str, str]) -> None:
+    for alias in statement.names:
+        internal = alias.name.replace(".", "/")
+        dotted = "." in alias.name and alias.asname is None
+        local_name = (
+            alias.name.rsplit(".", 1)[-1]
+            if dotted
+            else alias.asname or alias.name.split(".", 1)[0]
+        )
+        imports[local_name] = internal
+        imports[f"__mod__:{local_name}"] = internal
+        if dotted:
+            imports[alias.name] = internal
+            imports[f"__mod__:{alias.name}"] = internal
 
 
 def _type_from_expr(
@@ -397,6 +415,13 @@ def _type_from_expr(
             raise JasminCompilerError(f"unknown type {node.id!r}")
         return _descriptor(imported)
     if isinstance(node, ast.Attribute):
+        dotted = imports.get(ast.unparse(node))
+        if dotted is not None:
+            return _descriptor(dotted)
+        owner = ast.unparse(node.value)
+        module_owner = imports.get(f"__mod__:{owner}")
+        if module_owner is not None:
+            return _descriptor(f"{module_owner}/{node.attr}")
         return _descriptor(
             f"{_internal_name(_type_from_expr(node.value, imports, class_internal, class_name))}${node.attr}"
         )
