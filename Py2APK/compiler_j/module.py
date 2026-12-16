@@ -351,6 +351,8 @@ class _ModuleMixin(_CompilerBase):
                     local_name = alias.name.rsplit(".", 1)[-1]
                 if not self._bind_module(alias.name, local_name, node):
                     raise self.error(node, self._missing_import(alias.name))
+                if "." in alias.name and alias.asname is None:
+                    self.dotted_modules[alias.name] = self.imports[local_name]
             return
         self._record_from_import(node)
 

@@ -112,6 +112,7 @@ class _CompilerBase:
         self.project: dict[str, LocalType] = project
         self.package: str = _package_for(source, output)
         self.imports: dict[str, str] = {}
+        self.dotted_modules: dict[str, str] = {}
         self.imported_functions: dict[str, tuple[str, str]] = {}
         self.imported_constants: dict[str, tuple[str, str, str]] = {}
         self.math_force_double: set[str] = set()
@@ -214,9 +215,18 @@ class _CompilerBase:
             raise self.error(node, "cast() accepts a type and a value")
         expected = self._annotation(node.args[0])
         actual = self._expression(node.args[1]) if emit else self._type_of(node.args[1])
-        if not self._compatible(actual, expected):
+        if self._compatible(actual, expected):
+            return expected
+        if not self._is_downcast(actual, expected):
             raise self.error(node.args[1], f"cast expects {expected}, got {actual}")
+        if emit:
+            self._instruction(f"checkcast {_internal_name(expected)}")
         return expected
+
+    def _is_downcast(self, actual: str, wanted: str) -> bool:
+        if not (actual.startswith("L") and wanted.startswith("L")):
+            return False
+        return self._related(_internal_name(wanted), _internal_name(actual), set())
 
     def _static_invoke(
         self, node: ast.Call, owner: str, name: str, types: tuple[str, ...]
@@ -386,6 +396,9 @@ class _CompilerBase:
                 return imported
             raise self.error(node, f"unknown type {node.id!r}")
         if isinstance(node, ast.Attribute):
+            module = self.dotted_modules.get(ast.unparse(node))
+            if module is not None:
+                return module
             return f"{self._resolve_type_name(node.value)}${node.attr}"
         raise self.error(node, f"expected a type name, got {type(node).__name__}")
 

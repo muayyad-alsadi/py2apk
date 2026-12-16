@@ -401,6 +401,12 @@ def _internal_name(descriptor: str) -> str:
 
 def _package_for(source: Path, output: Path) -> str:
     """Infer the JVM package from the conventional src/ or .py2apk/j layout."""
+    from Py2APK.module_resolve import module_internal
+
+    packaged = module_internal(source)
+    if packaged:
+        return packaged.rpartition("/")[0]
+
     source_parts = source.resolve().parts
     src_positions = [index for index, part in enumerate(source_parts) if part == "src"]
     if src_positions:

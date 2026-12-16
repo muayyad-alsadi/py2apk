@@ -76,6 +76,15 @@ def _index_source(source: Path, found: dict[str, LocalType]) -> None:
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
     constants = _index_module_constants(tree, source)
     has_module = bool(functions or constants)
+    class_package = (
+        _indexed_module_name(source)
+        if has_module or (_in_stdlib(source) and len(classes) != 1)
+        else package
+    )
+    for node in classes:
+        imports.setdefault(
+            node.name, "/".join(filter(None, (class_package, node.name)))
+        )
     if has_module:
         _index_functions(
             functions,
@@ -84,11 +93,6 @@ def _index_source(source: Path, found: dict[str, LocalType]) -> None:
             found,
             static_fields=constants,
         )
-    class_package = (
-        _indexed_module_name(source)
-        if has_module or (_in_stdlib(source) and len(classes) != 1)
-        else package
-    )
     if len(classes) == 1 and not has_module:
         _index_class(classes[0], package, imports, found)
         return
