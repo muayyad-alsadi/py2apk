@@ -131,4 +131,4 @@ still compile even when they are newer than `minSdkVersion`.
 ## Git Pin Points
 - goal claimed: `35e776e`
 - goal first verification passed: `0a61d69`
-- goal last verification passed: `0a61d69`
+- goal last verification passed: `ba834eb`

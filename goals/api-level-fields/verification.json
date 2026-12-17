@@ -7,7 +7,7 @@
   "spec_hash": "c82e1d321f0d17413e08a96e2b0ae39c656a0aa4f6b610acc02190f65a581417",
   "subject": {
     "algorithm": "sha256",
-    "hash": "9b7ae78681ff10bc0013e25ac439fa7fb17943501057a774fbdcc79a2176a271",
+    "hash": "54521d2e521546c14449f3422bd131b7ed9e25bd1ccfed69d370cb35f2b2164e",
     "paths": [
       {
         "path": "Py2APK/cli_fetch_platform.py",
@@ -17,12 +17,12 @@
       {
         "path": "Py2APK/compiler_j/base.py",
         "kind": "file",
-        "hash": "d3bc623acbd95d4cd3a7b2e0f6f6fa7b01647b2d68cbf4cf9d384e37b61fe418"
+        "hash": "eac02aace846bd501875b49b8dab0ffa20685c9d9ad0440da64d211ed22053b5"
       },
       {
         "path": "Py2APK/compiler_j/calls.py",
         "kind": "file",
-        "hash": "5cfb1baca4b604ff70173d88f59c623f4193b0e670daa85edb61b05cc008de77"
+        "hash": "9500c7c604fc65e3452c07a1f4fd420b1fe9649426441d28df6a7398f18b8379"
       },
       {
         "path": "Py2APK/compiler_j/module.py",
@@ -37,7 +37,7 @@
       {
         "path": "Py2APK/jar_index.py",
         "kind": "file",
-        "hash": "97b804bb9742fdbc3b07243a8585b254cc5e005da3ea613a6a8abc8e2888c8bf"
+        "hash": "afc82df5ca26cd20a5767d9ecff1f3e4bacc6d3e9be090e9d7b2aa1ef955effa"
       },
       {
         "path": "ROADMAP.md",
@@ -82,7 +82,7 @@
       {
         "path": "tests/test_cli_compile_calls.py",
         "kind": "file",
-        "hash": "f40abaaa7739fd099a2d66544c2410dcee3b03fe1f1cd0ecb91be7a186b6d4f5"
+        "hash": "1b9bd77e1320ddc9e6af8513db8844928a8a5f682b40d9e29ddd179fed48b564"
       },
       {
         "path": "tests/test_cli_compile_command.py",
@@ -92,7 +92,7 @@
       {
         "path": "tests/test_jars.py",
         "kind": "file",
-        "hash": "2188b591f889260fb409c7cfd45961c54e3814fe886187b2adbf69af0f9b7a12"
+        "hash": "d5959a2acbd28e90f38fadb45e9065fff0eb4acceba6dc6ac05c95eb1304c0bf"
       }
     ]
   },
@@ -103,5 +103,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "verified_at": "2026-12-17T20:46:54Z"
+  "previous": "62f0f73fad72e13c600489214a9668946fd5a08c9d1b0804a805845e967e29a9",
+  "verified_at": "2026-12-17T22:06:38Z"
 }
