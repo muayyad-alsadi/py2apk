@@ -1212,10 +1212,53 @@ _DOUBLE_VALUES = (
     2.0**53,
     0.0,
     -0.0,
-    -1234.25,
+    -1234.5,
     math.inf,
     -math.inf,
     math.nan,
+)
+_ROUND_SPECS = (
+    ".0f",
+    ".1f",
+    ".2f",
+    ".20f",
+    "#.0f",
+    "+.1f",
+    ".0e",
+    ".3e",
+    "#.0e",
+    ".3E",
+    ".2g",
+    ".4g",
+    "#.3g",
+    ".3G",
+    ".0%",
+    ".1%",
+    ".1",
+    ".3",
+    "#.3",
+)
+_ROUND_PERCENT = "%.0f|%.2f|%.3e|%.2g|%#.0f|%+.1f|%.3G"
+_ROUND_VALUES = (
+    0.5,
+    1.5,
+    2.5,
+    -2.5,
+    0.125,
+    0.375,
+    -0.125,
+    2.675,
+    9.995,
+    1234.5,
+    -1234.5,
+    123.0,
+    12.0,
+    100.0,
+    0.0,
+    1e-7,
+    1e16,
+    1e22,
+    -1.5e300,
 )
 _SINGLE_VALUES = (
     0.1,
@@ -1346,6 +1389,9 @@ def _run_format_program(
 
 def _float_text_source() -> str:
     fields = ", ".join(f'f"{{x:{spec}}}"' for spec in _FLOAT_SPECS)
+    rounds = ", ".join(f'f"{{x:{spec}}}"' for spec in _ROUND_SPECS)
+    count = _ROUND_PERCENT.count("%")
+    percent = f'"{_ROUND_PERCENT}" % ({", ".join(["x"] * count)})'
     return "\n".join(
         (
             "double = float",
@@ -1365,6 +1411,9 @@ def _float_text_source() -> str:
             "def fmt_sized(x: double, w: int, p: int) -> str:",
             '    return f"{x:{w}.{p}f}"',
             "",
+            "def fmt_round(x: double) -> list[str]:",
+            f"    return [{rounds}, {percent}]",
+            "",
         )
     )
 
@@ -1379,6 +1428,9 @@ def _float_text_driver() -> list[str]:
         lines.append(f'        dump("s{index}", app.fmt_single(Float.intBitsToFloat({bits})));')
     for index, text in enumerate(_REPR_TEXTS):
         lines.append(f'        dump("r{index}", app.fmt_repr({_java_string(text)}));')
+    for index, value in enumerate(_ROUND_VALUES):
+        bits = struct.unpack("<q", struct.pack("<d", value))[0]
+        lines.append(f'        dump("t{index}", app.fmt_round(Double.longBitsToDouble({bits}L)));')
     lines.append('        dump("conv", app.fmt_str_conv(2.5, 2.5f));')
     for key, width, precision in (
         ("limit_w", FORMAT_SIZE_LIMIT, 1),
@@ -1413,6 +1465,13 @@ class FormatFloatTextJvmTests(unittest.TestCase):
             for item_index, item in enumerate(expected):
                 key = f"r{index}[{item_index}]"
                 self.assertEqual(actual[key], item, key)
+        count = _ROUND_PERCENT.count("%")
+        for index, value in enumerate(_ROUND_VALUES):
+            expected_round = [format(value, spec) for spec in _ROUND_SPECS]
+            expected_round.append(_cpython_percent(_ROUND_PERCENT, (value,) * count))
+            for item_index, item in enumerate(expected_round):
+                key = f"t{index}[{item_index}]"
+                self.assertEqual(actual[key], item, f"{key} {value!r}")
         for item_index, item in enumerate(("2.5", "2.5", "2.5", "2.5")):
             self.assertEqual(actual[f"conv[{item_index}]"], item)
         limit_text = f"threw:format width or precision exceeds {FORMAT_SIZE_LIMIT}"

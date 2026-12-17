@@ -24,6 +24,7 @@ from java.lang import (
     StringBuilder,
     Throwable,
 )
+from java.math import BigDecimal, MathContext, RoundingMode
 from java.util import Locale, NoSuchElementException
 from java.util.concurrent import ExecutorService, Semaphore
 from java.util.concurrent.atomic import AtomicBoolean
@@ -525,59 +526,88 @@ def _format_double_default(mag: double) -> str:
     return _python_float_text(_double_digits(raw), _double_point(raw))
 
 
+def _format_double_repr(mag: double, alt: bool) -> str:
+    body = _format_double_default(mag)
+    j_body = cast(String, body)
+    if not alt or j_body.indexOf(".") >= 0:
+        return body
+    exp_pos = j_body.indexOf("e")
+    if exp_pos < 0:
+        return body + "."
+    return j_body.substring(0, exp_pos) + "." + j_body.substring(exp_pos, len(body))
+
+
+def _round_sig(mag: double, digits: int) -> BigDecimal:
+    """The exact binary value rounded half to even to ``digits`` significant digits."""
+    return BigDecimal(mag).round(MathContext(digits, RoundingMode.HALF_EVEN))
+
+
+def _decimal_exponent(value: BigDecimal) -> int:
+    if value.signum() == 0:
+        return 0
+    return value.precision() - value.scale() - 1
+
+
+def _fixed_text(value: BigDecimal, decimals: int, alt: bool) -> str:
+    """Exact decimal text, rounded half to even as CPython rounds."""
+    text = value.setScale(decimals, RoundingMode.HALF_EVEN).toPlainString()
+    if alt and decimals == 0:
+        return text + "."
+    return text
+
+
+def _exp_text(value: BigDecimal, decimals: int, alt: bool) -> str:
+    """Scientific text of a value already rounded to ``decimals + 1`` digits."""
+    raw = value.unscaledValue().toString()
+    digits = StringBuilder()
+    digits.append(raw)
+    _append_repeat(digits, "0", decimals + 1 - len(raw))
+    text = _scientific_text(digits.toString(), _decimal_exponent(value))
+    if not alt or decimals > 0:
+        return text
+    j_text = cast(String, text)
+    return j_text.substring(0, 1) + "." + j_text.substring(1, j_text.length())
+
+
+def _format_general(mag: double, precision: int, alt: bool, repr_style: bool) -> str:
+    """Python ``g``; ``repr_style`` is the omitted type with a precision."""
+    sig = 1 if precision == 0 else precision
+    rounded = _round_sig(mag, sig)
+    exp10 = _decimal_exponent(rounded)
+    limit = sig - 1 if repr_style else sig
+    text = ""
+    if exp10 < -4 or exp10 >= limit:
+        text = _exp_text(rounded, sig - 1, alt)
+    else:
+        text = _fixed_text(rounded, sig - 1 - exp10, alt)
+    if not alt:
+        text = _strip_g_zeros(text)
+    j_text = cast(String, text)
+    if repr_style and j_text.indexOf(".") < 0 and j_text.indexOf("e") < 0:
+        return text + ".0"
+    return text
+
+
 def _format_double_finite(
     mag: double, alt: bool, precision: int, kind: str
 ) -> str:
     if len(kind) == 0:
         if precision < 0:
-            body = _format_double_default(mag)
-            if alt and cast(String, body).indexOf(".") < 0:
-                exp_pos = cast(String, body).indexOf("e")
-                if exp_pos < 0:
-                    return body + "."
-                return (
-                    cast(String, body).substring(0, exp_pos)
-                    + "."
-                    + cast(String, body).substring(exp_pos, len(body))
-                )
-            return body
-        # Omitted type with precision behaves like 'g' with at least '.0' when fixed.
-        formatted = _format_double_finite(mag, alt, precision, "g")
-        j_fmt = cast(String, formatted)
-        if j_fmt.indexOf(".") < 0 and j_fmt.indexOf("e") < 0:
-            return formatted + ".0"
-        return formatted
+            return _format_double_repr(mag, alt)
+        return _format_general(mag, precision, alt, True)
     eff_prec = 6 if precision < 0 else precision
+    text = ""
     if kind == "g" or kind == "G":
-        if eff_prec == 0:
-            eff_prec = 1
-        pat = "%." + Integer.toString(eff_prec) + kind
-        out = String.format(Locale.ROOT, pat, [cast(Object, Double.valueOf(mag))])
-        if not alt:
-            return _strip_g_zeros(out)
-        j_out = cast(String, out)
-        if j_out.indexOf(".") < 0:
-            exp_pos = j_out.indexOf("e")
-            if exp_pos < 0:
-                exp_pos = j_out.indexOf("E")
-            if exp_pos < 0:
-                return out + "."
-            return (
-                j_out.substring(0, exp_pos)
-                + "."
-                + j_out.substring(exp_pos, j_out.length())
-            )
-        return out
-    conv = "f" if (kind == "F" or kind == "%") else kind
-    pat = (
-        "%#." + Integer.toString(eff_prec) + conv
-        if alt
-        else "%." + Integer.toString(eff_prec) + conv
-    )
-    out2 = String.format(Locale.ROOT, pat, [cast(Object, Double.valueOf(mag))])
+        text = _format_general(mag, eff_prec, alt, False)
+    elif kind == "e" or kind == "E":
+        text = _exp_text(_round_sig(mag, eff_prec + 1), eff_prec, alt)
+    else:
+        text = _fixed_text(BigDecimal(mag), eff_prec, alt)
     if kind == "%":
-        return out2 + "%"
-    return out2
+        return text + "%"
+    if kind == "E" or kind == "G":
+        return cast(String, text).toUpperCase(Locale.ROOT)
+    return text
 
 
 def _split_float_int_end(body: str) -> int:

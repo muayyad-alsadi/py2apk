@@ -17,7 +17,11 @@ from Py2APK.compiler_j import (
     index_project_types,
 )
 from Py2APK.jar_index import MEMBER_SCHEMA, JarCatalog
-from Py2APK.stdlib_cache import _RUNTIME_FORMAT_METHODS
+from Py2APK.stdlib_cache import (
+    _RUNTIME_DECIMAL_METHODS,
+    _RUNTIME_FIELDS,
+    _RUNTIME_FORMAT_METHODS,
+)
 
 T = TypeVar("T")
 
@@ -312,7 +316,7 @@ def _math_double_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
 
 def _format_runtime_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
     """The runtime format rows, shared so the test catalog cannot drift."""
-    return _RUNTIME_FORMAT_METHODS
+    return (*_RUNTIME_FORMAT_METHODS, *_RUNTIME_DECIMAL_METHODS)
 
 
 def _alias_catalog(database: Path) -> None:
@@ -416,6 +420,10 @@ def _alias_catalog(database: Path) -> None:
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
             ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
             ("java/util/Locale", "java/lang/Object", 0),
+            ("java/math/BigDecimal", "java/lang/Object", 0),
+            ("java/math/BigInteger", "java/lang/Object", 0),
+            ("java/math/MathContext", "java/lang/Object", 0),
+            ("java/math/RoundingMode", "java/lang/Object", 0),
         ),
     )
     _ = connection.executemany(
@@ -424,7 +432,7 @@ def _alias_catalog(database: Path) -> None:
     )
     _ = connection.executemany(
         "INSERT INTO fields (owner, name, descriptor, is_static) VALUES (?, ?, ?, ?)",
-        (("java/util/Locale", "ROOT", "Ljava/util/Locale;", 1),),
+        _RUNTIME_FIELDS,
     )
     connection.commit()
     connection.close()

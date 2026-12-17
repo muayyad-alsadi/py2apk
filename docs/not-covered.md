@@ -114,6 +114,12 @@ shortest on JDK 19 and newer. An older runtime, such as some Android
 versions, can print more digits for some values. For a subnormal value, Java
 prints at least two digits (`4.9e-324`, not `5e-324`).
 
+Float types `e`, `f`, `g`, `%`, and the omitted type with a precision round
+the exact binary value half to even through `BigDecimal`, as CPython does
+(`f"{2.5:.0f}"` is `2`, `f"{1e22:.1f}"` prints every digit). A `float` value
+widens through its shortest decimal text first, so `f"{x:.20f}"` on `0.1`
+prints the digits of the `double` `0.1`, not of the 32-bit value.
+
 `!r`, `!a`, `%r`, and `%a` escape the characters that Python's
 `str.isprintable` rejects. The check uses `Character.getType`. For a code
 point that one Unicode version assigns and the other does not, the escape

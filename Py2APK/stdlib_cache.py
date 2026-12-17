@@ -87,6 +87,10 @@ _RUNTIME_CLASSES = (
     ("java/lang/Float", "java/lang/Object", 0),
     ("java/lang/Math", "java/lang/Object", 0),
     ("java/util/Locale", "java/lang/Object", 0),
+    ("java/math/BigDecimal", "java/lang/Object", 0),
+    ("java/math/BigInteger", "java/lang/Object", 0),
+    ("java/math/MathContext", "java/lang/Object", 0),
+    ("java/math/RoundingMode", "java/lang/Object", 0),
     ("java/util/NoSuchElementException", "java/lang/RuntimeException", 0),
     ("java/io/IOException", "java/lang/Exception", 0),
     ("java/io/InputStream", "java/lang/Object", 0),
@@ -125,8 +129,25 @@ _RUNTIME_INTERFACES = (
 
 _LOCALE = "Ljava/util/Locale;"
 
+_BIG_DECIMAL = "Ljava/math/BigDecimal;"
+_ROUNDING_MODE = "Ljava/math/RoundingMode;"
+
 _RUNTIME_FIELDS = (
     ("java/util/Locale", "ROOT", _LOCALE, 1),
+    ("java/math/RoundingMode", "HALF_EVEN", _ROUNDING_MODE, 1),
+)
+
+_RUNTIME_DECIMAL_METHODS = (
+    ("java/math/BigDecimal", "<init>", "D", "V", 0, "invokespecial"),
+    ("java/math/BigDecimal", "setScale", "I" + _ROUNDING_MODE, _BIG_DECIMAL, 0, "invokevirtual"),
+    ("java/math/BigDecimal", "round", "Ljava/math/MathContext;", _BIG_DECIMAL, 0, "invokevirtual"),
+    ("java/math/BigDecimal", "toPlainString", "", _STRING, 0, "invokevirtual"),
+    ("java/math/BigDecimal", "unscaledValue", "", "Ljava/math/BigInteger;", 0, "invokevirtual"),
+    ("java/math/BigDecimal", "scale", "", "I", 0, "invokevirtual"),
+    ("java/math/BigDecimal", "precision", "", "I", 0, "invokevirtual"),
+    ("java/math/BigDecimal", "signum", "", "I", 0, "invokevirtual"),
+    ("java/math/BigInteger", "toString", "", _STRING, 0, "invokevirtual"),
+    ("java/math/MathContext", "<init>", "I" + _ROUNDING_MODE, "V", 0, "invokespecial"),
 )
 
 _RUNTIME_FORMAT_METHODS = (
@@ -165,6 +186,7 @@ _RUNTIME_EXTRA_METHODS = (
     ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
     *_RUNTIME_FORMAT_METHODS,
+    *_RUNTIME_DECIMAL_METHODS,
 )
 
 _RUNTIME_SOCKET_METHODS = (
