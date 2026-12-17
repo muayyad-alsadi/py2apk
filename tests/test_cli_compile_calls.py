@@ -6,6 +6,7 @@ import ast
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 from _compile_helpers import (
@@ -478,6 +479,7 @@ class MinApiTests(unittest.TestCase):
 
         self.assertIn("invokevirtual Host/paint(Ljava/lang/String;)V", text)
 
+
 _FIELD_CASES: tuple[
     tuple[str, str, list[tuple[str, str, int]], int | None, str | None], ...
 ] = (
@@ -621,35 +623,39 @@ _CLASS_CASES: tuple[
 )
 
 
+@dataclass(frozen=True)
+class _ApiCheck:
+    """One min_api case: the source, its catalog rows and the expected result."""
+
+    source: str
+    api_levels: list[tuple[str, str, int]]
+    min_api: int | None
+    expected_error: str | None
+    expected_jasmin: str
+    fields: list[tuple[str, str, str, int]] | None = None
+
+
 class MinApiFieldAndClassTests(unittest.TestCase):
-    def _check_case(
-        self,
-        source: str,
-        api_levels: list[tuple[str, str, int]],
-        min_api: int | None,
-        expected_error: str | None,
-        expected_jasmin: str,
-        fields: list[tuple[str, str, str, int]] | None = None,
-    ) -> None:
-        if expected_error is not None:
+    def _check_case(self, check: _ApiCheck) -> None:
+        if check.expected_error is not None:
             with self.assertRaises(JasminCompilerError) as raised:
                 _ = _compile_java(
-                    source,
+                    check.source,
                     _builder_methods(),
-                    api_levels=api_levels,
-                    min_api=min_api,
-                    fields=fields,
+                    api_levels=check.api_levels,
+                    min_api=check.min_api,
+                    fields=check.fields,
                 )
-            self.assertIn(expected_error, str(raised.exception))
+            self.assertIn(check.expected_error, str(raised.exception))
             return
         text = _compile_java(
-            source,
+            check.source,
             _builder_methods(),
-            api_levels=api_levels,
-            min_api=min_api,
-            fields=fields,
+            api_levels=check.api_levels,
+            min_api=check.min_api,
+            fields=check.fields,
         )
-        self.assertIn(expected_jasmin, text)
+        self.assertIn(check.expected_jasmin, text)
 
     def test_field_reads(self) -> None:
         fields = [
@@ -660,19 +666,27 @@ class MinApiFieldAndClassTests(unittest.TestCase):
         for label, statement, api_levels, min_api, expected_error in _FIELD_CASES:
             with self.subTest(label):
                 self._check_case(
-                    _min_api_source(statement),
-                    api_levels,
-                    min_api,
-                    expected_error,
-                    "getstatic demo/Builder/",
-                    fields=fields,
+                    _ApiCheck(
+                        _min_api_source(statement),
+                        api_levels,
+                        min_api,
+                        expected_error,
+                        "getstatic demo/Builder/",
+                        fields,
+                    )
                 )
 
     def test_class_references(self) -> None:
         for label, source, api_levels, min_api, expected_error in _CLASS_CASES:
             with self.subTest(label):
                 self._check_case(
-                    source, api_levels, min_api, expected_error, ".class public Host"
+                    _ApiCheck(
+                        source,
+                        api_levels,
+                        min_api,
+                        expected_error,
+                        ".class public Host",
+                    )
                 )
 
     def test_never_checks_project_local_fields_or_classes(self) -> None:
