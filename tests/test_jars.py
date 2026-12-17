@@ -40,8 +40,12 @@ from Py2APK.downloader import (
     require_http_url,
 )
 from Py2APK.jar_index import (
+    API_CLASS_MEMBER,
+    API_SCHEMA,
+    API_TABLE_VERSION,
     JarCatalog,
     api_database_path,
+    api_table_version,
     dex_jars,
     index_jar,
     library_jars,
@@ -799,16 +803,21 @@ class ApiLevelTests(unittest.TestCase):
     <field name="F" since="30"/>
   </class>
   <class name="android/app/B" since="3"/>
+  <class name="android/app/C">
+    <method name="unlisted()V"/>
+  </class>
 </api>
 """
 
         self.assertEqual(
             api_levels_from_xml(payload),
             [
+                ("android/app/A", API_CLASS_MEMBER, 1),
                 ("android/app/A", "<init>()V", 26),
                 ("android/app/A", "m(I)V", 1),
                 ("android/app/A", "old()V", 2),
                 ("android/app/A", "F", 30),
+                ("android/app/B", API_CLASS_MEMBER, 3),
             ],
         )
 
@@ -819,6 +828,7 @@ class ApiLevelTests(unittest.TestCase):
             sqlite3.connect(bare).close()
             catalog = JarCatalog(bare)
             self.assertIsNone(catalog.api_since("android/app/A", "m(I)V"))
+            self.assertIsNone(catalog.class_since("android/app/A"))
             catalog.close()
 
             cached = root / "cache" / "android.jar"
@@ -826,7 +836,11 @@ class ApiLevelTests(unittest.TestCase):
             with zipfile.ZipFile(cached, "w"):
                 pass
             write_api_table(
-                [("android/app/A", "m(I)V", 26)], api_database_path(cached)
+                [
+                    ("android/app/A", API_CLASS_MEMBER, 24),
+                    ("android/app/A", "m(I)V", 26),
+                ],
+                api_database_path(cached),
             )
             project = root / "proj"
             project.mkdir()
@@ -834,6 +848,8 @@ class ApiLevelTests(unittest.TestCase):
                 project / "jars.db", [(cached, "platform", "platform:android:34")]
             )
             catalog = JarCatalog(project / "jars.db")
+            self.assertEqual(catalog.class_since("android/app/A"), 24)
+            self.assertIsNone(catalog.class_since("android/app/Other"))
             self.assertEqual(catalog.api_since("android/app/A", "m(I)V"), 26)
             self.assertIsNone(catalog.api_since("android/app/A", "other()V"))
             catalog.close()
@@ -846,14 +862,22 @@ class ApiLevelTests(unittest.TestCase):
             with zipfile.ZipFile(platform, "w"):
                 pass
             write_api_table(
-                [("android/app/A", "m(I)V", 26)], api_database_path(platform)
+                [
+                    ("android/app/A", API_CLASS_MEMBER, 24),
+                    ("android/app/A", "m(I)V", 26),
+                ],
+                api_database_path(platform),
             )
             direct = root / "lib" / "direct.jar"
             direct.parent.mkdir()
             with zipfile.ZipFile(direct, "w"):
                 pass
             write_api_table(
-                [("lib/Direct", "d()V", 9)], api_database_path(direct)
+                [
+                    ("lib/Direct", API_CLASS_MEMBER, 9),
+                    ("lib/Direct", "d()V", 9),
+                ],
+                api_database_path(direct),
             )
             project = root / "proj"
             project.mkdir()
@@ -867,12 +891,21 @@ class ApiLevelTests(unittest.TestCase):
 
             connection = sqlite3.connect(project / "jars.db")
             rows = connection.execute(
-                "SELECT owner, member, since FROM api_levels ORDER BY owner"
+                "SELECT owner, member, since FROM api_levels ORDER BY owner, member"
             ).fetchall()
             connection.close()
-            self.assertEqual(rows, [("android/app/A", "m(I)V", 26)])
+            self.assertEqual(
+                rows,
+                [
+                    ("android/app/A", API_CLASS_MEMBER, 24),
+                    ("android/app/A", "m(I)V", 26),
+                ],
+            )
 
-    def test_fetch_platform_rebuilds_api_table_from_cached_zip(self) -> None:
+
+
+class ApiLevelCacheRebuildTests(unittest.TestCase):
+    def test_fetch_platform_rebuilds_stale_api_table_from_cached_zip(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             project = root / "proj"
@@ -883,8 +916,19 @@ class ApiLevelTests(unittest.TestCase):
             cache = root / "cache"
             destination = cache / "platforms" / "34"
             destination.mkdir(parents=True)
-            with zipfile.ZipFile(destination / "android.jar", "w"):
+            jar_path = destination / "android.jar"
+            with zipfile.ZipFile(jar_path, "w"):
                 pass
+            stale_api = api_database_path(jar_path)
+            stale_connection = sqlite3.connect(stale_api)
+            _ = stale_connection.executescript(API_SCHEMA)
+            _ = stale_connection.execute(
+                "INSERT INTO api_levels (owner, member, since) VALUES (?, ?, ?)",
+                ("android/app/A", "m(I)V", 26),
+            )
+            stale_connection.commit()
+            stale_connection.close()
+            self.assertEqual(api_table_version(stale_api), 0)
             with zipfile.ZipFile(destination / "platform-34_r02.zip", "w") as archive:
                 archive.writestr(
                     "android-34/data/api-versions.xml",
@@ -898,10 +942,19 @@ class ApiLevelTests(unittest.TestCase):
             ):
                 _ = fetch_platform(project, cache=cache)
 
-            connection = sqlite3.connect(api_database_path(destination / "android.jar"))
-            rows = connection.execute("SELECT owner, member, since FROM api_levels").fetchall()
+            self.assertEqual(api_table_version(stale_api), API_TABLE_VERSION)
+            connection = sqlite3.connect(stale_api)
+            rows = connection.execute(
+                "SELECT owner, member, since FROM api_levels ORDER BY owner, member"
+            ).fetchall()
             connection.close()
-            self.assertEqual(rows, [("android/app/A", "m(I)V", 26)])
+            self.assertEqual(
+                rows,
+                [
+                    ("android/app/A", API_CLASS_MEMBER, 1),
+                    ("android/app/A", "m(I)V", 26),
+                ],
+            )
 
 
 class SymlinkIndexTests(unittest.TestCase):

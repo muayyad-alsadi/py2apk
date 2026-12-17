@@ -584,21 +584,29 @@ for a `jars.db` method, and from the Python parameters for a project
 function, method, or constructor. `setTitle(title="Hello")` and
 `setTitle(titleId=1)` select different overloads.
 
-## minSdkVersion checks on invokes
+## minSdkVersion checks
 
 `py2apk compile` reads `sdkInfo.minSdkVersion` from `apktool.yml` and
-rejects a call to a platform method or constructor whose API level is
-newer than that threshold. The error names the dotted owner, the member,
-the required API level, and `minSdkVersion`, and points at the call's
-line. The level comes from `api-versions.xml` in the platform archive,
-stored as `api_levels` in `jars.db`. A member's own `since` wins over
-its class's `since`.
+rejects platform invokes, catalog static field reads (`getstatic`), and
+platform class references whose API level is newer than that threshold.
+The error names the dotted owner and member (or dotted class), the
+required API level, and `minSdkVersion`, and points at the reference
+line (including string annotations). Levels come from `api-versions.xml`
+in the platform archive, stored as `api_levels` in `jars.db`, with
+class introduction levels keyed under `API_CLASS_MEMBER` (`<class>`). A
+member's own `since` wins over its class's `since`.
 
 The check covers instance calls, static calls, imported static
-functions, constructors, and `super()` calls. Project-local classes and
-members absent from the table are never rejected. A project with no
-`apktool.yml` is not checked. Editing `minSdkVersion` recompiles sources
-even when their `.py` mtimes are unchanged.
+functions, constructors, `super()` calls, catalog static field reads,
+and class references in annotations, casts, class bases, exception
+handlers, and nested-class names (checking only the outermost resolved
+class). When both a class and an invoked member are newer than
+`minSdkVersion`, type resolution runs first so the class error wins.
+Project-local classes and entries absent from the table are never
+rejected. A project with no `apktool.yml` is not checked. Editing
+`minSdkVersion` recompiles sources even when their `.py` mtimes are
+unchanged. Existing projects with an older `jars.db` gain class rows on
+the next `py2apk fetch_jars`.
 
 ## Thread pool, callback, and Runnable
 

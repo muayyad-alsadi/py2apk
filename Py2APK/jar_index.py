@@ -90,6 +90,9 @@ CREATE TABLE api_levels (
 CREATE INDEX idx_api_levels_owner_member ON api_levels (owner, member);
 """
 
+API_CLASS_MEMBER = "<class>"
+API_TABLE_VERSION = 2
+
 API_SCHEMA = """
 CREATE TABLE api_levels (
     owner TEXT NOT NULL,
@@ -104,6 +107,20 @@ def api_database_path(jar_path: Path) -> Path:
     return jar_path.resolve().with_suffix(".api.sqlite")
 
 
+def api_table_version(database_path: Path) -> int:
+    """Return the SQLite ``user_version`` marker of ``database_path``."""
+    if not database_path.is_file():
+        return 0
+    connection = sqlite3.connect(database_path)
+    try:
+        row = connection.execute("PRAGMA user_version").fetchone()
+    except sqlite3.DatabaseError:
+        return 0
+    finally:
+        connection.close()
+    return int(row[0]) if row is not None and row[0] is not None else 0
+
+
 def write_api_table(rows: Sequence[tuple[str, str, int]], database_path: Path) -> None:
     """Write ``(owner, member, since)`` rows atomically to ``database_path``."""
     temporary = database_path.with_name(database_path.name + ".part")
@@ -115,6 +132,7 @@ def write_api_table(rows: Sequence[tuple[str, str, int]], database_path: Path) -
             "INSERT INTO api_levels (owner, member, since) VALUES (?, ?, ?)",
             rows,
         )
+        _ = connection.execute(f"PRAGMA user_version = {API_TABLE_VERSION}")
         connection.commit()
     finally:
         connection.close()
@@ -223,6 +241,10 @@ class JarCatalog:
         if row is None or row[0] is None:
             return None
         return int(row[0])
+
+    def class_since(self, owner: str) -> int | None:
+        """Return the API level that introduced ``owner``, or ``None`` if unlisted."""
+        return self.api_since(owner, API_CLASS_MEMBER)
 
     def super_of(self, internal: str) -> str | None:
         row = self.connection.execute(

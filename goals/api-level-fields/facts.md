@@ -127,3 +127,6 @@ still compile even when they are newer than `minSdkVersion`.
 - Update `docs/covered.md` minSdk section, `docs/not-covered.md` remaining
   API gaps, `docs/interals.md` API table description, and `ROADMAP.md`
   "Not done".
+
+## Git Pin Points
+- goal claimed: `35e776e`

@@ -33,6 +33,12 @@ from Py2APK.compiler_j.types import (
 from Py2APK.jar_index import JarCatalog
 
 
+def _copy_node_location(parsed: ast.AST, source: ast.AST) -> None:
+    """Copy ``source`` line metadata onto every node in ``parsed``."""
+    for item in ast.walk(parsed):
+        _ = ast.copy_location(item, source)
+
+
 def _colliding_short_names(project: dict[str, LocalType]) -> set[str]:
     seen: set[str] = set()
     colliding: set[str] = set()
@@ -467,6 +473,7 @@ class _CompilerCore:
                 raise self.error(
                     node, f"invalid string annotation {node.value!r}"
                 ) from exc
+            _copy_node_location(parsed, node)
             return self._annotation(parsed)
         if self._raw_async_annotation(node):
             raise self.error(
@@ -514,7 +521,22 @@ class _CompilerCore:
         target = local.reexports.get(name)
         return target if target in self.project else None
 
-    def _resolve_type_name(self, node: ast.expr) -> str:
+    def _reject_newer_class(self, node: ast.AST, internal: str) -> None:
+        """Fail when a platform class reference is newer than ``self.min_api``."""
+        if self.min_api is None or not internal:
+            return
+        if internal == self.class_internal or internal in self.project:
+            return
+        since = self.catalog.class_since(internal)
+        if since is None or since <= self.min_api:
+            return
+        dotted = internal.replace("/", ".")
+        raise self.error(
+            node,
+            f"{dotted} requires API {since}, minSdkVersion is {self.min_api}",
+        )
+
+    def _resolve_type_name_raw(self, node: ast.expr) -> str:
         if isinstance(node, ast.Name):
             if node.id == self.class_name:
                 return self.class_internal
@@ -526,7 +548,7 @@ class _CompilerCore:
             module = self.dotted_modules.get(ast.unparse(node))
             if module is not None:
                 return module
-            parent = self._resolve_type_name(node.value)
+            parent = self._resolve_type_name_raw(node.value)
             candidate = f"{parent}/{node.attr}"
             if candidate in self.project:
                 return candidate
@@ -535,6 +557,11 @@ class _CompilerCore:
                 return reexported
             return f"{parent}${node.attr}"
         raise self.error(node, f"expected a type name, got {type(node).__name__}")
+
+    def _resolve_type_name(self, node: ast.expr) -> str:
+        internal = self._resolve_type_name_raw(node)
+        self._reject_newer_class(node, internal)
+        return internal
 
     def _label(self, prefix: str) -> str:
         self.label_counter += 1
