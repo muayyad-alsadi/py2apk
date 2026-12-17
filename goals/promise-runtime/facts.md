@@ -216,3 +216,5 @@ iterator interfaces that `async-await-advanced` needs for erased
 
 ## Git Pin Points
 - goal claimed: `b5b358c`
+- goal first verification passed: `ec854c1`
+- goal last verification passed: `ec854c1`
