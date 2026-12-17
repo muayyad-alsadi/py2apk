@@ -46,6 +46,12 @@ Verdict: PASS
     bodies, `super(Cls, self)`, nested functions, the API level of an
     implicit call, and the constructors in `ty-stubs/java/net.pyi` and
     `ty-stubs/java/io.pyi`.
+- Second review fixes for PR #12:
+  - A read of `self` in `super().__init__(...)` arguments is now a compile
+    error. Before, `super().__init__(self.text)` compiled to `aload_0`
+    reads before the base constructor ran, which the JVM verifier rejects.
+  - A docstring can come before `super().__init__(...)`. Before, the call
+    after a docstring got the placement error.
 - Phase 3:
   - Updated `docs/covered.md` with constructor chaining, direct base
     resolution, keyword/default arguments, and implicit no-arg validation.

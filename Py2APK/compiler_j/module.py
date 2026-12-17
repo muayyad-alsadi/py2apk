@@ -69,10 +69,21 @@ def _super_init_receiver(node: ast.AST) -> ast.Call | None:
     return _super_receiver(node.func.value)
 
 
+def _is_docstring(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
 def _first_super_init(body: list[ast.stmt]) -> ast.Call | None:
-    if not body or not isinstance(body[0], ast.Expr):
+    """Return the call when it is the first statement after any docstring."""
+    start = 1 if body and _is_docstring(body[0]) else 0
+    first = body[start] if len(body) > start else None
+    if not isinstance(first, ast.Expr):
         return None
-    call = body[0].value
+    call = first.value
     if not isinstance(call, ast.Call) or _super_init_receiver(call) is None:
         return None
     return call
@@ -1371,8 +1382,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
         if constructor and super_init is None:
             self.instructions.extend(self._implicit_super_init(node))
-        for index, statement in enumerate(node.body):
-            if index == 0 and super_init is not None:
+        for statement in node.body:
+            if (
+                super_init is not None
+                and isinstance(statement, ast.Expr)
+                and statement.value is super_init
+            ):
                 previous = self._pending_super_init
                 self._pending_super_init = super_init
                 try:

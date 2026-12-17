@@ -34,7 +34,8 @@ A field is an annotated name with no initializer. Assign it in
 interface, the class implements it.
 
 A class `__init__` can call `super().__init__(...)` as its first
-statement to invoke the direct Java or project base constructor. When
+statement to invoke the direct Java or project base constructor. A
+docstring can come before it. Its arguments cannot use `self`. When
 that call is present, the compiler omits the implicit no-arg
 `super().__init__()`. Constructor lookup inspects only the direct base
 class; inherited constructors are not searched. Project base calls

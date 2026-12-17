@@ -1610,6 +1610,12 @@ def _lower_super_init(compiler: _CallsMixin, node: ast.Call) -> str:
     if compiler.lambda_body or node is not compiler._pending_super_init:
         raise compiler.error(node, _SUPER_INIT_PLACEMENT)
     compiler._pending_super_init = None
+    for part in ast.walk(node):
+        # The JVM rejects a read of `this` before the base constructor runs.
+        if isinstance(part, ast.Name) and part.id == "self":
+            raise compiler.error(
+                part, "super().__init__() arguments cannot use self"
+            )
     found = _direct_constructor(compiler, compiler.super_internal, node)
     if found is None:
         raise compiler.error(

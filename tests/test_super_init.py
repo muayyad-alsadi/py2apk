@@ -113,6 +113,26 @@ _PLACEMENT_CASES: dict[str, tuple[str, str, str]] = {
         "        super().__init__('x')",
         _PLACEMENT,
     ),
+    "self_field_in_argument": (
+        "class Host(IOException):\n"
+        "    text: str\n" + _INIT + "        super().__init__(self.text)\n",
+        "        super().__init__(self.text)",
+        "super().__init__() arguments cannot use self",
+    ),
+    "self_method_in_argument": (
+        "class Host(IOException):\n"
+        "    def text(self) -> str:\n"
+        "        return 'x'\n" + _INIT + "        super().__init__(self.text())\n",
+        "        super().__init__(self.text())",
+        "super().__init__() arguments cannot use self",
+    ),
+    "statement_between_docstring_and_call": (
+        "class Host(IOException):\n" + _INIT + '        """Doc."""\n'
+        "        print(msg)\n"
+        "        super().__init__(msg)\n",
+        "        super().__init__(msg)",
+        _PLACEMENT,
+    ),
     "super_with_arguments": (
         "class Host(IOException):\n" + _INIT + "        super(Host, self).__init__(msg)\n",
         "        super(Host, self).__init__(msg)",
@@ -307,6 +327,20 @@ class SuperInitCompileTests(unittest.TestCase):
                         "from com.example import MsgOnly\n"
                         "class Host(MsgOnly):\n"
                         "    def __init__(self, msg: str) -> None:\n"
+                        "        super().__init__(msg)\n"
+                    )
+                },
+                "Host.j",
+                ["invokespecial com/example/MsgOnly/<init>(Ljava/lang/String;)V"],
+                ["invokespecial com/example/MsgOnly/<init>()V"],
+            ),
+            "docstring_before_super_init": (
+                {
+                    "Host.py": (
+                        "from com.example import MsgOnly\n"
+                        "class Host(MsgOnly):\n"
+                        "    def __init__(self, msg: str) -> None:\n"
+                        '        """Doc."""\n'
                         "        super().__init__(msg)\n"
                     )
                 },
