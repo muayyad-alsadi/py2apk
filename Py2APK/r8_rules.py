@@ -144,8 +144,9 @@ def _parse_manifest_root(manifest_path: Path) -> stdlib_et.Element:
         raise ValueError(f"{manifest_path}{loc}: malformed XML: {exc}") from exc
     except DefusedXmlException as exc:
         raise ValueError(f"{manifest_path}: unsafe XML: {exc}") from exc
-    except LookupError as exc:
-        raise ValueError(f"{manifest_path}: unknown XML encoding: {exc}") from exc
+    except (LookupError, ValueError) as exc:
+        # expat raises ValueError for a known codec it cannot use (utf-32).
+        raise ValueError(f"{manifest_path}: unsupported XML encoding: {exc}") from exc
 
     if root.tag != "manifest":
         raise ValueError(

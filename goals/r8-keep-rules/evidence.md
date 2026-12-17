@@ -39,7 +39,7 @@ Verdict: PASS
 - Review fixes (commit "reject symlinks, bound reads"): symlinked
   `AndroidManifest.xml`, `proguard-rules.pro`, `.py2apk`, and `.py2apk/r8.pro`
   raise `ValueError`. Manifest and override reads stop at `MAX_INPUT_BYTES`
-  (1 MiB). An unknown XML encoding raises `ValueError`. An existing `r8.pro`
+  (1 MiB). An unsupported XML encoding raises `ValueError`. An existing `r8.pro`
   that differs, even a larger one, is replaced.
 
 ## Memory Writes

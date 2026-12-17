@@ -312,16 +312,20 @@ _DEMO_RULES = b"-keep class com.demo.MainActivity { *; }\n"
 
 
 class TestInputGuards(unittest.TestCase):
-    def test_unknown_encoding_raises_value_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            manifest_path = _write_manifest(
-                root,
-                '<?xml version="1.0" encoding="no-such-encoding"?><manifest />',
-            )
-            with self.assertRaises(ValueError) as ctx:
-                manifest_component_classes(root)
-            self.assertIn(str(manifest_path), str(ctx.exception))
+    def test_unsupported_encoding_raises_value_error(self) -> None:
+        for encoding in ("no-such-encoding", "utf-32", "shift_jis"):
+            with (
+                self.subTest(encoding=encoding),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp)
+                manifest_path = _write_manifest(
+                    root,
+                    f'<?xml version="1.0" encoding="{encoding}"?><manifest />',
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    manifest_component_classes(root)
+                self.assertIn(str(manifest_path), str(ctx.exception))
 
     def test_symlinked_manifest_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as out:
