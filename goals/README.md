@@ -28,10 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 11
-- 🟡 **Ready to Execute (Pending)**: 1 (0 independent ⚡, 1 unblocked 🔗)
-- 🟢 **Implemented**: 10 (1 verified 📜, 9 stale ⚠️, 0 unverified)
+- 🟡 **Ready to Execute (Pending)**: 7 (6 independent ⚡, 1 unblocked 🔗)
+- ⛔ **Blocked on Prerequisites**: 4
+- 🟢 **Implemented**: 0 (0 verified 📜, 0 unverified)
 - 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 120/129 completed (93%)
+- 📋 **Execution Tasks Progress**: 0/144 completed (0%)
 
 ---
 
@@ -40,20 +41,15 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | [`socket`](socket/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#3)` | Deps met: byte-arrays, module-constants | Hook import _socket onto java.net — `Py2APK/stdlib/_socket.py` is the `import _socket` hook. It calls `java.net.Inet... | `/goal goals/socket/goal.md` |
+| [`promise-runtime`](promise-runtime/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#12)` | - | Add Promise and shared executor runtime — Add the `py2apk` runtime pieces that `async def` and `await` need. A `Promise` v... | `/goal goals/promise-runtime/goal.md` |
+| [`r8-keep-rules`](r8-keep-rules/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#15)` | - | Generate R8 keep rules from the Android manifest — Add deterministic R8 keep-rule generation for Py2APK projects. Parse the project... | `/goal goals/r8-keep-rules/goal.md` |
+| [`super-init`](super-init/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#17)` | - | Support super().__init__ on Java base classes — Allow a project `__init__` to call `super().__init__(...)` as its first statemen... | `/goal goals/super-init/goal.md` |
+| [`function-defaults`](function-defaults/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#18)` | - | Support default parameter values on functions and methods — Support trailing literal default parameter values on project functions, methods,... | `/goal goals/function-defaults/goal.md` |
+| [`api-level-fields`](api-level-fields/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#19)` | - | Check minSdkVersion on field reads and class references — Extend the existing `minSdkVersion` check beyond method and constructor invokes.... | `/goal goals/api-level-fields/goal.md` |
+| [`format-specs`](format-specs/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#20)` | - | Lower the f-string format spec mini-language — Expand f-string format-spec lowering beyond `:s`, `:d`, decimal width on `d`, an... | `/goal goals/format-specs/goal.md` |
+| [`async-await-trivial`](async-await-trivial/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#13)` | Prereqs: promise-runtime | Await promises with async def — Compile `async def` module functions and class methods and `await` expressions i... | `/goal goals/async-await-trivial/goal.md` |
+| [`r8-jar`](r8-jar/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#16)` | Prereqs: r8-keep-rules | Shrink APKs with R8 release build — Use the R8 shrinker already fetched by `py2apk setup` in the APK build. Replace ... | `/goal goals/r8-jar/goal.md` |
+| [`re-alias`](re-alias/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#21)` | Prereqs: function-defaults | Map Python re onto java.util.regex — Ship a conservative Python `re` implementation over `java.util.regex` with the d... | `/goal goals/re-alias/goal.md` |
+| [`async-await-advanced`](async-await-advanced/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#14)` | Prereqs: promise-runtime, async-await-trivial | Lower async generators and async for — Extend `async-await-trivial` with async generators, `async for`, and `anext()`. ... | `/goal goals/async-await-advanced/goal.md` |
 
 ---
-
-## 🟢 Implemented
-
-| Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
-| :--- | :---: | :--- | :---: | :--- | :--- |
-| [`byte-arrays`](byte-arrays/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `2d759cd` |
-| [`module-constants`](module-constants/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c286215` |
-| [`dataclass-basic`](dataclass-basic/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4797226` |
-| [`print-call`](print-call/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `250133f` |
-| [`function-import`](function-import/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `bc34c80` |
-| [`json-values`](json-values/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `6728b57` |
-| [`byte-slice`](byte-slice/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `afbd13c` |
-| [`bytes-text`](bytes-text/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8b0994f` |
-| [`gzip-decompress`](gzip-decompress/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `e218e9b` |
-| [`urlopen`](urlopen/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `0466af9` |
