@@ -19,6 +19,7 @@ class _MethodSignature:
     opcode: str = "invokevirtual"
     owner: str = ""
     parameter_names: tuple[str, ...] = ()
+    parameter_defaults: dict[str, ast.Constant] = field(default_factory=dict)
 
     @property
     def descriptor(self) -> str:
@@ -93,6 +94,45 @@ def _match_numeric_literal(
         number = float(raw)
         return ast.Constant(-number if negate else number)
     return None
+
+
+def _default_literal(
+    value: ast.expr, descriptor: str
+) -> tuple[ast.Constant | None, str | None]:
+    if descriptor not in _DATACLASS_FIELD_TYPES:
+        return None, f"unsupported default parameter type {descriptor}"
+    if (
+        isinstance(value, ast.UnaryOp)
+        and isinstance(value.op, ast.USub)
+        and isinstance(value.operand, ast.Constant)
+    ):
+        if isinstance(value.operand.value, bool):
+            return None, f"bool literal does not match parameter type {descriptor}"
+        matched = _match_numeric_literal(value.operand.value, descriptor, negate=True)
+        if matched is None:
+            return None, f"default literal does not match parameter type {descriptor}"
+        return ast.copy_location(matched, value), None
+    if not isinstance(value, ast.Constant):
+        return None, "default parameter value must be a literal constant"
+    raw = value.value
+    if raw is None:
+        return None, "None default parameter values are unsupported"
+    if isinstance(raw, bytes):
+        return None, "bytes default parameter values are unsupported"
+    if descriptor == "Z":
+        if isinstance(raw, bool):
+            return ast.copy_location(ast.Constant(raw), value), None
+        return None, "default value for bool parameter must be a bool literal"
+    if descriptor == _STRING:
+        if isinstance(raw, str):
+            return ast.copy_location(ast.Constant(raw), value), None
+        return None, "default value for str parameter must be a str literal"
+    if isinstance(raw, bool):
+        return None, f"bool literal does not match parameter type {descriptor}"
+    matched = _match_numeric_literal(raw, descriptor, negate=False)
+    if matched is None:
+        return None, f"default literal does not match parameter type {descriptor}"
+    return ast.copy_location(matched, value), None
 
 
 def _dataclass_default_constant(

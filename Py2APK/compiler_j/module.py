@@ -40,6 +40,7 @@ from Py2APK.compiler_j.types import (
     LocalType,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
+    _default_literal,
     _descriptor,
     _function_type,
     _internal_name,
@@ -64,7 +65,52 @@ def _json_getter(descriptor: str) -> tuple[str, str, bool]:
     return "getBoolean", "Z", False
 
 
+def _rebind_signature_return(
+    signature: _MethodSignature,
+    result: str,
+    *,
+    owner: str | None = None,
+) -> _MethodSignature:
+    return _MethodSignature(
+        signature.parameters,
+        result,
+        opcode=signature.opcode,
+        owner=signature.owner if owner is None else owner,
+        parameter_names=signature.parameter_names,
+        parameter_defaults=dict(signature.parameter_defaults),
+    )
+
+
 class _ModuleBaseMixin(_CompilerBase):
+    def _parameter_defaults(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        descriptors: tuple[str, ...],
+        names: tuple[str, ...],
+        *,
+        has_self: bool,
+    ) -> dict[str, ast.Constant]:
+        raw_defaults = node.args.defaults
+        if not raw_defaults:
+            return {}
+        total_args = len(node.args.args)
+        if len(raw_defaults) > total_args:
+            raise self.error(node, "too many default parameter values")
+        start = total_args - len(raw_defaults)
+        if has_self and start == 0:
+            raise self.error(raw_defaults[0], "default value on 'self' is unsupported")
+        offset = start - (1 if has_self else 0)
+        defaults: dict[str, ast.Constant] = {}
+        for index, expr in enumerate(raw_defaults):
+            param_index = offset + index
+            name = names[param_index]
+            descriptor = descriptors[param_index]
+            constant, reason = _default_literal(expr, descriptor)
+            if constant is None:
+                raise self.error(expr, f"default for parameter {name!r}: {reason}")
+            defaults[name] = constant
+        return defaults
+
     def _method_signature(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> _MethodSignature:
@@ -89,10 +135,13 @@ class _ModuleBaseMixin(_CompilerBase):
         if node.returns is None:
             raise self.error(node, "methods require a return annotation")
         names = tuple(argument.arg for argument in node.args.args[1:])
+        param_tuple = tuple(parameters)
+        defaults = self._parameter_defaults(node, param_tuple, names, has_self=True)
         return _MethodSignature(
-            tuple(parameters),
+            param_tuple,
             self._annotation(node.returns),
             parameter_names=names,
+            parameter_defaults=defaults,
         )
 
     def _function_signature(
@@ -117,12 +166,15 @@ class _ModuleBaseMixin(_CompilerBase):
         if node.returns is None:
             raise self.error(node, "functions require a return annotation")
         names = tuple(argument.arg for argument in node.args.args)
+        param_tuple = tuple(parameters)
+        defaults = self._parameter_defaults(node, param_tuple, names, has_self=False)
         return _MethodSignature(
-            tuple(parameters),
+            param_tuple,
             self._annotation(node.returns),
             opcode="invokestatic",
             owner=self.class_internal,
             parameter_names=names,
+            parameter_defaults=defaults,
         )
 
     def _constructor_signature(
@@ -210,24 +262,20 @@ class _ModuleBaseMixin(_CompilerBase):
             self.async_generator_defs[synthetic] = element
             self.async_generator_elements[synthetic] = element
             current = self.methods[function.name]
-            self.methods[function.name] = _MethodSignature(
-                current.parameters,
+            self.methods[function.name] = _rebind_signature_return(
+                current,
                 _descriptor(synthetic),
-                opcode=current.opcode,
                 owner=current.owner or self.class_internal,
-                parameter_names=current.parameter_names,
             )
 
     def _promise_signature(
         self, base: _MethodSignature
     ) -> tuple[_MethodSignature, str]:
         return (
-            _MethodSignature(
-                base.parameters,
+            _rebind_signature_return(
+                base,
                 _descriptor(_PY2APK_PROMISE),
-                opcode=base.opcode,
                 owner=self.class_internal,
-                parameter_names=base.parameter_names,
             ),
             base.result,
         )
@@ -1011,6 +1059,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             signature.result,
             owner=self.class_internal,
             parameter_names=signature.parameter_names,
+            parameter_defaults=dict(signature.parameter_defaults),
         )
 
     def _emit_class_constructors(
@@ -1063,6 +1112,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return
         if _has_yield(constructors[0]):
             raise self.error(constructors[0], "yield is unsupported in a constructor")
+        ctor_signature = self._constructor_signature(constructors[0])
+        local = self.project.get(self.class_internal)
+        if local is not None:
+            local.constructor_defaults = dict(ctor_signature.parameter_defaults)
         self._compile_method(constructors[0], constructor=True)
 
     def _record_dataclass_field(
@@ -1215,13 +1268,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             synthetic = f"{self.class_internal}$gen${serial}"
             self.generator_names[function.name] = synthetic
             self.generator_elements[synthetic] = element
-            current = self.methods[function.name]
-            self.methods[function.name] = _MethodSignature(
-                current.parameters,
-                _descriptor(synthetic),
-                opcode=current.opcode,
-                owner=current.owner,
-                parameter_names=current.parameter_names,
+            self.methods[function.name] = _rebind_signature_return(
+                self.methods[function.name], _descriptor(synthetic)
             )
 
     def _bind_context_managers(
@@ -1242,13 +1290,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             synthetic = f"{self.class_internal}$cm${serial}"
             self.context_names[function.name] = synthetic
             self.context_elements[synthetic] = element
-            current = self.methods[function.name]
-            self.methods[function.name] = _MethodSignature(
-                current.parameters,
-                _descriptor(synthetic),
-                opcode=current.opcode,
-                owner=current.owner,
-                parameter_names=current.parameter_names,
+            self.methods[function.name] = _rebind_signature_return(
+                self.methods[function.name], _descriptor(synthetic)
             )
             self.project[synthetic] = _context_manager_type(synthetic, element)
 

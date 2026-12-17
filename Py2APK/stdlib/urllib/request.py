@@ -1,4 +1,8 @@
-"""One blocking GET: ``urlopen`` on ``java.net.HttpURLConnection``."""
+"""One blocking GET: ``urlopen`` on ``java.net.HttpURLConnection``.
+
+``timeout`` is in milliseconds (unlike CPython seconds); ``0`` means no
+timeout, and negative values keep Java ``URLConnection`` behavior.
+"""
 
 from __future__ import annotations
 
@@ -63,10 +67,13 @@ class HTTPResponse:
         self.connection.disconnect()
 
 
-def urlopen(url: str) -> HTTPResponse:
+# timeout is in milliseconds (not CPython seconds); 0 means no timeout.
+def urlopen(url: str, timeout: int = 0) -> HTTPResponse:
     if url.find("http://") != 0 and url.find("https://") != 0:
         raise IOException("unknown url type: " + url)
     connection = cast(HttpURLConnection, URL(url).openConnection())
+    connection.setConnectTimeout(timeout)
+    connection.setReadTimeout(timeout)
     connection.setRequestProperty("Accept-Encoding", "identity")
     status = connection.getResponseCode()
     if status >= 400:

@@ -55,7 +55,7 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
 
 
 _EXPECTED_SAMPLE_JASMIN = (
-    "invokestatic urllib/request/urlopen(Ljava/lang/String;)Lurllib/request/HTTPResponse;",
+    "invokestatic urllib/request/urlopen(Ljava/lang/String;I)Lurllib/request/HTTPResponse;",
     "invokestatic gzip/decompress([B)[B",
     "invokestatic java/util/Arrays/copyOfRange([BII)[B",
     "CodingErrorAction/REPLACE",
@@ -68,10 +68,14 @@ _EXPECTED_SAMPLE_JASMIN = (
 
 _REJECTED_SNIPPETS: dict[str, str] = {
     "no_args": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen()\n",
-    "extra_args": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, u)\n",
+    "extra_args": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, 1000, 2000)\n",
+    "bad_timeout_str": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, u)\n",
+    "bad_timeout_kwarg_str": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, timeout='5')\n",
+    "bad_timeout_kwarg_float": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, timeout=1.5)\n",
+    "bad_timeout_kwarg_bool": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, timeout=True)\n",
+    "unknown_kwarg": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, data=b'x')\n",
     "int_arg": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen(1)\n",
     "bytes_arg": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen(b'x')\n",
-    "timeout_kwarg": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen('http://x', timeout=5)\n",
     "request_attr": "import urllib.request\ndef f() -> None:\n    urllib.request.Request('http://x')\n",
     "request_from": "from urllib.request import Request\ndef f() -> None:\n    Request('http://x')\n",
     "headers_two_args": (
@@ -207,6 +211,38 @@ class UrlopenCompileTests(unittest.TestCase):
         for label, snippet in _REJECTED_SNIPPETS.items():
             with self.subTest(case=label), self.assertRaises(JasminCompilerError):
                 _ = _compiled_with_stdlib(snippet)
+
+
+_TIMEOUT_CALL_CASES: dict[str, tuple[str, str]] = {
+    "omitted": ("urllib.request.urlopen(url)", "iconst_0"),
+    "positional": ("urllib.request.urlopen(url, 2500)", "sipush 2500"),
+    "keyword": ("urllib.request.urlopen(url, timeout=1500)", "sipush 1500"),
+}
+
+
+class UrlopenTimeoutTests(unittest.TestCase):
+    def test_timeout_call_forms_and_setter_order(self) -> None:
+        descriptor = (
+            "invokestatic urllib/request/urlopen(Ljava/lang/String;I)"
+            "Lurllib/request/HTTPResponse;"
+        )
+        for label, (call_expr, expected_const) in _TIMEOUT_CALL_CASES.items():
+            source = (
+                "import urllib.request\n\n"
+                "def fetch(url: str) -> urllib.request.HTTPResponse:\n"
+                f"    return {call_expr}\n"
+            )
+            with self.subTest(case=label):
+                jasmin = _compiled_with_stdlib(source)
+                self.assertIn(expected_const, jasmin)
+                self.assertIn(descriptor, jasmin)
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "stdlib_j"
+            _ = ensure_stdlib_jasmin(cache=cache)
+            request_j = (cache / "urllib" / "request.j").read_text(encoding="utf-8")
+            response_idx = request_j.index("getResponseCode()I")
+            self.assertLess(request_j.index("setConnectTimeout(I)V"), response_idx)
+            self.assertLess(request_j.index("setReadTimeout(I)V"), response_idx)
 
 
 class UrlopenJvmRoundTripTests(unittest.TestCase):

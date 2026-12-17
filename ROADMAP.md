@@ -228,10 +228,10 @@ that receiver, or it shadows a type the file imported.
 UDP, `makefile`, and `_ssl` stay later slices.
 
 `urllib.request.urlopen` is the shipped `HttpURLConnection` slice: one
-blocking GET with `read`, `headers.get`, `status`/`getcode`,
-`url`/`geturl`, `close`, and `with`. Follow-up slices are
-`function-defaults` (for `timeout=`) and `urllib-errors` (`URLError` /
-`HTTPError`).
+blocking GET with `timeout` (in milliseconds, `0` for no timeout,
+backed by `function-defaults`), `read`, `headers.get`,
+`status`/`getcode`, `url`/`geturl`, `close`, and `with`. The remaining
+follow-up slice is `urllib-errors` (`URLError` / `HTTPError`).
 
 The weather sample may keep OkHttp. That is an authored dependency, not
 the compiler's translation of `urllib` or `socket`.
