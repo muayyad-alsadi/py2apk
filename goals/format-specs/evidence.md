@@ -49,6 +49,40 @@ Verdict: PASS
   `dated="0"`, `clean="57"`.
 - `sila facts verify`: exit 0, 59 / 59 blocks verified (100% integrity).
 
+## Review Follow-up (PR #15, commit 45669c7)
+
+- Omitted-type float text now uses the Python `repr` layout
+  (`_python_float_text`, `_double_digits`, `_double_point` in
+  `Py2APK/stdlib/py2apk.py`). A `float` (`F`) widens through
+  `Float.toString` (`py2apk.fmt_f2d`). The JVM test
+  `FormatFloatTextJvmTests` compares 17 double and 11 float values over 9
+  specs with CPython, including `1e7`, `1e15`, `1e16`, `1e-4`, `1e-5`,
+  `-0.0`, `inf`, and `nan`.
+- `!r`, `!a`, `%r`, and `%a` escape what `str.isprintable` rejects, through
+  `Character.getType` (`_is_printable`). The same JVM test covers NBSP,
+  U+200B, U+2028, U+2029, soft hyphen, U+3000, U+0085, non-BMP text, a
+  lone surrogate, U+E0001, and U+F0000.
+- `FORMAT_SIZE_LIMIT` (1000000) in `Py2APK/compiler_j/types.py` bounds
+  literal width and precision in format specs and `%` templates;
+  `py2apk.fmt_nonneg` applies the same bound at run time.
+- `Locale.ROOT`, `String.format`, and `String.valueOf` go through `jars.db`
+  (`_emit_locale_root`, `_emit_static_call`). `String.valueOf(F)` has a
+  runtime row; the test catalog reuses `_RUNTIME_FORMAT_METHODS`.
+- A nested width or precision now runs after the value is stored in a local
+  (`_hold_nested_spec`). Width and precision share `_emit_spec_size`.
+- Results after the follow-up: `just check` exit 0, `just lint` exit 0,
+  `python3 -m unittest discover -s tests -v` 235 tests OK,
+  `ripwire . --quality-delta --legend=compact` exit 0 `gating="0"`,
+  `ripwire . --doc-drift --legend=compact` `drift="0"`.
+- `sila prime` ran at 2026-12-18T01:11:51+03:00 (briefing printed, exit 0).
+- `sila facts verify` on 2026-12-18: exit 0, 71 / 71 ledger blocks
+  verified. Integrity violations: 0 before (59 / 59 in the first run
+  above) and 0 now, so the violation delta is 0. Grounding: 59 of 70
+  file-referenced facts grounded; the rest name files that exist only on
+  other branches.
+- `sila lesson` `fact_726d9ed4` is grounded to `Py2APK/stdlib/py2apk.py`
+  and `tests/test_cli_compile_fstring.py`.
+
 ## Memory Writes
 
 ```json
@@ -59,10 +93,11 @@ Verdict: PASS
     "ran": true
   },
   "recall": [
-    {"query": "format spec f-string Java Locale", "matches": 5}
+    {"query": "format spec f-string Java Locale", "matches": 5},
+    {"query": "python float repr shortest Double.toString", "matches": 5}
   ],
   "memos": [],
-  "lessons": [],
+  "lessons": [{"id": "fact_726d9ed4"}],
   "cases": [{"id": "fact_faffaf07"}],
   "facts_verify": {
     "exit_code": 0
