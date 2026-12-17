@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from Py2APK.compiler_j.generators import (
+    _async_iterator_slice,
     _context_manager_type,
     _has_yield,
     _indexed_generator,
@@ -17,11 +19,15 @@ from Py2APK.compiler_j.types import (
     _DATACLASS_DECORATOR,
     _JAVA_ITERATOR,
     _MODULE_CONSTANT_TYPES,
+    _PY2APK_ASYNC_ITERABLE,
+    _PY2APK_ASYNC_ITERATOR,
     _PY2APK_CALLABLE,
+    _PY2APK_PROMISE,
     _STRING,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
+    _async_interface_ref,
     _callable_parts,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
@@ -29,6 +35,7 @@ from Py2APK.compiler_j.types import (
     _function_type,
     _internal_name,
     _is_dataclass_def,
+    _is_promise_ref,
     _listed_element,
     _MethodSignature,
     _module_constant_literal,
@@ -73,7 +80,11 @@ def _index_source(source: Path, found: dict[str, LocalType]) -> None:
     package = _package_for(source, source)
     imports = _collect_imports(tree, package)
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
-    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+    functions = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
     constants = _index_module_constants(tree, source)
     has_module = bool(functions or constants)
     class_package = (
@@ -122,30 +133,68 @@ def _indexed_module_name(source: Path) -> str:
 
 
 def _index_functions(
-    functions: list[ast.FunctionDef],
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
     internal: str,
     imports: dict[str, str],
     found: dict[str, LocalType],
     *,
     static_fields: dict[str, str] | None = None,
 ) -> None:
+    found[internal] = _index_function_type(
+        functions, internal, imports, found, static_fields
+    )
+
+
+def _index_function_type(
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
+    internal: str,
+    imports: dict[str, str],
+    found: dict[str, LocalType],
+    static_fields: dict[str, str] | None,
+) -> LocalType:
     methods: dict[str, _MethodSignature] = {}
     generators: dict[str, str] = {}
+    promises: dict[str, str] = {}
+    async_generators: dict[str, str] = {}
+    async_iter_returns: dict[str, str] = {}
     serial = 0
+    async_serial = 0
     context_serial = 0
+    class_name = internal.rsplit("/", 1)[-1]
     for item in functions:
-        class_name = internal.rsplit("/", 1)[-1]
         parameters, parameter_names = _annotated_parameters(
             item.args.args, imports, internal, class_name
         )
-        result = (
-            _type_from_expr(item.returns, imports, internal, class_name)
-            if item.returns is not None
-            else "V"
-        )
-        yielded = _iterator_slice(item.returns, imports)
-        if yielded is not None and _has_yield(item):
-            result = _type_from_expr(yielded, imports, internal, class_name)
+        if isinstance(item, ast.AsyncFunctionDef):
+            if _has_yield(item):
+                methods[item.name], async_serial = _indexed_async_generator(
+                    item,
+                    parameters,
+                    parameter_names,
+                    imports,
+                    internal,
+                    class_name,
+                    async_generators,
+                    async_serial,
+                    opcode="invokestatic",
+                )
+            else:
+                methods[item.name], promises[item.name] = _async_member_signature(
+                    item,
+                    parameters,
+                    parameter_names,
+                    imports,
+                    internal,
+                    class_name,
+                    opcode="invokestatic",
+                )
+            continue
+        result = _callable_result(item, imports, internal, class_name)
+        sliced = _async_iterator_slice(item.returns, imports)
+        if sliced is not None:
+            async_iter_returns[item.name] = _type_from_expr(
+                sliced, imports, internal, class_name
+            )
         if _is_contextmanager_def(item, imports):
             context_serial += 1
             synthetic = f"{internal}$cm${context_serial}"
@@ -158,7 +207,9 @@ def _index_functions(
             )
             found[synthetic] = _context_manager_type(synthetic, result)
             continue
-        result, serial = _indexed_generator(item, result, generators, internal, serial)
+        result, serial = _indexed_generator(
+            item, result, generators, internal, serial
+        )
         methods[item.name] = _MethodSignature(
             parameters,
             result,
@@ -166,14 +217,40 @@ def _index_functions(
             owner=internal,
             parameter_names=parameter_names,
         )
-    found[internal] = LocalType(
+    return LocalType(
         internal,
         None,
         (),
         methods,
         generators,
         static_fields=dict(static_fields or {}),
+        promises=promises,
+        async_generators=async_generators,
+        async_iter_returns=async_iter_returns,
     )
+
+
+@dataclass
+class _ClassIndex:
+    internal: str
+    class_name: str
+    imports: dict[str, str]
+    is_dataclass: bool
+    found: dict[str, LocalType]
+    fields: dict[str, str] = field(default_factory=dict)
+    methods: dict[str, _MethodSignature] = field(default_factory=dict)
+    generators: dict[str, str] = field(default_factory=dict)
+    promises: dict[str, str] = field(default_factory=dict)
+    async_generators: dict[str, str] = field(default_factory=dict)
+    async_iter_returns: dict[str, str] = field(default_factory=dict)
+    constructor: tuple[str, ...] = ()
+    constructor_names: tuple[str, ...] = ()
+    constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
+    dc_params: list[str] = field(default_factory=list)
+    dc_names: list[str] = field(default_factory=list)
+    serial: int = 0
+    async_serial: int = 0
+    context_serial: int = 0
 
 
 def _index_class(
@@ -191,69 +268,16 @@ def _index_class(
         else None
     )
     base = base_type[1:-1] if base_type and base_type.startswith("L") else base_type
-    is_dataclass = _is_dataclass_def(node, imports)
-    constructor: tuple[str, ...] = ()
-    constructor_names: tuple[str, ...] = ()
-    constructor_defaults: dict[str, ast.Constant] = {}
-    dc_params: list[str] = []
-    dc_names: list[str] = []
-    methods: dict[str, _MethodSignature] = {}
-    generators: dict[str, str] = {}
-    fields: dict[str, str] = {}
-    serial = 0
-    context_serial = 0
+    state = _ClassIndex(
+        internal, node.name, imports, _is_dataclass_def(node, imports), found
+    )
     for item in node.body:
-        if isinstance(item, ast.AnnAssign):
-            _index_class_field(
-                item,
-                imports,
-                internal,
-                node.name,
-                is_dataclass,
-                fields,
-                dc_params,
-                dc_names,
-                constructor_defaults,
-            )
-            continue
-        if not isinstance(item, ast.FunctionDef):
-            continue
-        parameters, parameter_names = _annotated_parameters(
-            item.args.args[1:], imports, internal, node.name
-        )
-        result = (
-            _type_from_expr(item.returns, imports, internal, node.name)
-            if item.returns is not None
-            else "V"
-        )
-        yielded = _iterator_slice(item.returns, imports)
-        if yielded is not None and _has_yield(item):
-            result = _type_from_expr(yielded, imports, internal, node.name)
-        if item.name == "__init__":
-            constructor = parameters
-            constructor_names = parameter_names
-        elif _is_contextmanager_def(item, imports):
-            context_serial += 1
-            synthetic = f"{internal}$cm${context_serial}"
-            methods[item.name] = _MethodSignature(
-                parameters,
-                _descriptor(synthetic),
-                owner=internal,
-                parameter_names=parameter_names,
-            )
-            found[synthetic] = _context_manager_type(synthetic, result)
-        else:
-            result, serial = _indexed_generator(
-                item, result, generators, internal, serial
-            )
-            methods[item.name] = _MethodSignature(
-                parameters, result, owner=internal, parameter_names=parameter_names
-            )
-    if is_dataclass and not constructor:
-        constructor = tuple(dc_params)
-        constructor_names = tuple(dc_names)
-    if is_dataclass and "from_json" not in methods:
-        methods["from_json"] = _MethodSignature(
+        _index_class_member(state, item)
+    if state.is_dataclass and not state.constructor:
+        state.constructor = tuple(state.dc_params)
+        state.constructor_names = tuple(state.dc_names)
+    if state.is_dataclass and "from_json" not in state.methods:
+        state.methods["from_json"] = _MethodSignature(
             (_STRING,),
             f"L{internal};",
             opcode="invokestatic",
@@ -263,14 +287,185 @@ def _index_class(
     found[internal] = LocalType(
         internal,
         base,
-        constructor,
-        methods,
-        generators,
-        fields,
-        constructor_names=constructor_names,
-        constructor_defaults=constructor_defaults,
-        is_dataclass=is_dataclass,
+        state.constructor,
+        state.methods,
+        state.generators,
+        state.fields,
+        constructor_names=state.constructor_names,
+        constructor_defaults=state.constructor_defaults,
+        is_dataclass=state.is_dataclass,
+        promises=state.promises,
+        async_generators=state.async_generators,
+        async_iter_returns=state.async_iter_returns,
     )
+
+
+def _index_class_member(state: _ClassIndex, item: ast.AST) -> None:
+    if isinstance(item, ast.AnnAssign):
+        _index_class_field(
+            item,
+            state.imports,
+            state.internal,
+            state.class_name,
+            state.is_dataclass,
+            state.fields,
+            state.dc_params,
+            state.dc_names,
+            state.constructor_defaults,
+        )
+        return
+    if not isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+        return
+    parameters, parameter_names = _annotated_parameters(
+        item.args.args[1:], state.imports, state.internal, state.class_name
+    )
+    if isinstance(item, ast.AsyncFunctionDef):
+        if item.name != "__init__":
+            if _has_yield(item):
+                signature, state.async_serial = _indexed_async_generator(
+                    item,
+                    parameters,
+                    parameter_names,
+                    state.imports,
+                    state.internal,
+                    state.class_name,
+                    state.async_generators,
+                    state.async_serial,
+                )
+                state.methods[item.name] = signature
+            else:
+                signature, element = _async_member_signature(
+                    item,
+                    parameters,
+                    parameter_names,
+                    state.imports,
+                    state.internal,
+                    state.class_name,
+                )
+                state.methods[item.name] = signature
+                state.promises[item.name] = element
+        return
+    _index_class_function(state, item, parameters, parameter_names)
+
+
+def _index_class_function(
+    state: _ClassIndex,
+    item: ast.FunctionDef,
+    parameters: tuple[str, ...],
+    parameter_names: tuple[str, ...],
+) -> None:
+    result = _callable_result(item, state.imports, state.internal, state.class_name)
+    if item.name == "__init__":
+        state.constructor = parameters
+        state.constructor_names = parameter_names
+        return
+    sliced = _async_iterator_slice(item.returns, state.imports)
+    if sliced is not None:
+        state.async_iter_returns[item.name] = _type_from_expr(
+            sliced, state.imports, state.internal, state.class_name
+        )
+    if _is_contextmanager_def(item, state.imports):
+        state.context_serial += 1
+        synthetic = f"{state.internal}$cm${state.context_serial}"
+        state.methods[item.name] = _MethodSignature(
+            parameters,
+            _descriptor(synthetic),
+            owner=state.internal,
+            parameter_names=parameter_names,
+        )
+        state.found[synthetic] = _context_manager_type(synthetic, result)
+        return
+    result, state.serial = _indexed_generator(
+        item, result, state.generators, state.internal, state.serial
+    )
+    state.methods[item.name] = _MethodSignature(
+        parameters, result, owner=state.internal, parameter_names=parameter_names
+    )
+
+
+def _async_member_signature(
+    item: ast.AsyncFunctionDef,
+    parameters: tuple[str, ...],
+    parameter_names: tuple[str, ...],
+    imports: dict[str, str],
+    internal: str,
+    class_name: str,
+    *,
+    opcode: str = "invokevirtual",
+) -> tuple[_MethodSignature, str]:
+    element = (
+        _type_from_expr(item.returns, imports, internal, class_name)
+        if item.returns is not None
+        else "V"
+    )
+    return (
+        _MethodSignature(
+            parameters,
+            _descriptor(_PY2APK_PROMISE),
+            opcode=opcode,
+            owner=internal,
+            parameter_names=parameter_names,
+        ),
+        element,
+    )
+
+
+def _async_generator_element(
+    item: ast.AsyncFunctionDef,
+    imports: dict[str, str],
+    internal: str,
+    class_name: str,
+) -> str:
+    _ = _type_from_expr(item.returns, imports, internal, class_name)
+    sliced = _async_iterator_slice(item.returns, imports)
+    if sliced is not None:
+        return _type_from_expr(sliced, imports, internal, class_name)
+    return _type_from_expr(item.returns, imports, internal, class_name)
+
+
+def _indexed_async_generator(
+    item: ast.AsyncFunctionDef,
+    parameters: tuple[str, ...],
+    parameter_names: tuple[str, ...],
+    imports: dict[str, str],
+    internal: str,
+    class_name: str,
+    async_generators: dict[str, str],
+    serial: int,
+    *,
+    opcode: str = "invokevirtual",
+) -> tuple[_MethodSignature, int]:
+    element = _async_generator_element(item, imports, internal, class_name)
+    serial += 1
+    synthetic = f"{internal}$agen${serial}"
+    async_generators[synthetic] = element
+    return (
+        _MethodSignature(
+            parameters,
+            _descriptor(synthetic),
+            opcode=opcode,
+            owner=internal,
+            parameter_names=parameter_names,
+        ),
+        serial,
+    )
+
+
+def _callable_result(
+    item: ast.FunctionDef | ast.AsyncFunctionDef,
+    imports: dict[str, str],
+    internal: str,
+    class_name: str,
+) -> str:
+    result = (
+        _type_from_expr(item.returns, imports, internal, class_name)
+        if item.returns is not None
+        else "V"
+    )
+    yielded = _iterator_slice(item.returns, imports)
+    if yielded is not None and _has_yield(item):
+        result = _type_from_expr(yielded, imports, internal, class_name)
+    return result
 
 
 def _annotated_parameters(
@@ -399,6 +594,13 @@ def _type_from_expr(
         return _type_from_expr(parsed, imports, class_internal, class_name)
     if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
         return _BUILTIN_TYPES[node.id]
+    if isinstance(node, ast.Name) and imports.get(node.id) in {
+        _PY2APK_ASYNC_ITERATOR,
+        _PY2APK_ASYNC_ITERABLE,
+    }:
+        raise JasminCompilerError(
+            "AsyncIterator and AsyncIterable require a type argument"
+        )
     listed = _listed_element(node) if node is not None else None
     if listed is not None:
         return _array_descriptor(
@@ -442,6 +644,10 @@ def _collect_type_alias(statement: ast.ImportFrom, imports: dict[str, str]) -> N
 def _type_alias_target(module: str | None, name: str) -> str | None:
     if module == "collections.abc" and name == "Iterator":
         return _JAVA_ITERATOR
+    if module == "collections.abc" and name == "AsyncIterator":
+        return _PY2APK_ASYNC_ITERATOR
+    if module == "collections.abc" and name == "AsyncIterable":
+        return _PY2APK_ASYNC_ITERABLE
     if name == "Callable" and module in {"collections.abc", "typing"}:
         return _PY2APK_CALLABLE
     return None
@@ -453,7 +659,22 @@ def _named_subscript_type(
     class_internal: str,
     class_name: str,
 ) -> str | None:
-    if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
+    if not isinstance(node, ast.Subscript):
+        return None
+    if _is_promise_ref(node.value, imports):
+        if isinstance(node.slice, ast.Tuple):
+            raise JasminCompilerError("Promise accepts one type argument")
+        _ = _type_from_expr(node.slice, imports, class_internal, class_name)
+        return _descriptor(_PY2APK_PROMISE)
+    interface = _async_interface_ref(node.value, imports)
+    if interface is not None:
+        if isinstance(node.slice, ast.Tuple):
+            raise JasminCompilerError(
+                "async iterator annotations accept one type argument"
+            )
+        _ = _type_from_expr(node.slice, imports, class_internal, class_name)
+        return _descriptor(interface)
+    if not isinstance(node.value, ast.Name):
         return None
     if imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
         node.slice, ast.Tuple

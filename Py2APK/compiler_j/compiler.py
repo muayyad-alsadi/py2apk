@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from Py2APK.compiler_j.async_await import _AsyncMixin
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.calls import _CallsMixin
 from Py2APK.compiler_j.collections import _CollectionsMixin, _HigherOrderMixin
@@ -22,6 +23,7 @@ from Py2APK.jar_index import JarCatalog
 class _Compiler(
     _ExceptionsMixin,
     _GeneratorsMixin,
+    _AsyncMixin,
     _LambdasMixin,
     _LoopsMixin,
     _CallsMixin,

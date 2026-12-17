@@ -33,11 +33,21 @@ from Py2APK.compiler_j.types import (
 from Py2APK.jar_index import JarCatalog
 
 
-class _CompilerBase:
+class _CompilerCore:
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {}
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {ast.Constant: "_constant"}
     TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {}
     UNARY_HANDLERS: ClassVar[dict[type[Any], tuple[str, str]]] = {}
+    promises: dict[str, str]
+    promise_elements: dict[str, str]
+    async_elements: dict[str, str]
+    async_generator_names: dict[str, str]
+    async_generator_defs: dict[str, str]
+    async_generator_elements: dict[str, str]
+    async_iter_returns: dict[str, str]
+    in_async: bool
+    async_serial: int
+    discard_expression: bool
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -152,6 +162,11 @@ class _CompilerBase:
         self.handlers: list[str] = []
         self._keyword_call: ast.Call | None = None
         self._keyword_failures: list[str] = []
+        self.super_bridges: dict[tuple[str, tuple[str, ...], str, str], str] = {}
+        self._init_async_state(project)
+
+    def _init_async_state(self, project: dict[str, LocalType]) -> None:
+        raise NotImplementedError(project)
 
     def _init_imports(self) -> None:
         self.imports: dict[str, str] = {}
@@ -190,6 +205,24 @@ class _CompilerBase:
             and _internal_name(descriptor) in self.generator_elements
         )
 
+    def _async_iterator_element(self, owner: str) -> str | None:
+        raise NotImplementedError(owner)
+
+    def _async_protocol(self, owner: str) -> tuple[str, str] | None:
+        raise NotImplementedError(owner)
+
+    def _async_related(self, actual: str, wanted: str) -> bool:
+        _ = (actual, wanted)
+        return False
+
+    def _named_async_annotation(self, node: ast.Subscript) -> str | None:
+        _ = node
+        return None
+
+    def _raw_async_annotation(self, node: ast.expr) -> bool:
+        _ = node
+        return False
+
     def _sequence_element(self, descriptor: str) -> str | None:
         listed = _list_element(descriptor)
         if listed is not None:
@@ -217,7 +250,11 @@ class _CompilerBase:
         if len(node.args) != 2:
             raise self.error(node, "cast() accepts a type and a value")
         expected = self._annotation(node.args[0])
-        actual = self._expression(node.args[1]) if emit else self._type_of(node.args[1])
+        actual = (
+            self._expression_expected(node.args[1], expected)
+            if emit
+            else self._type_expected(node.args[1], expected)
+        )
         if self._compatible(actual, expected):
             return expected
         if not self._is_downcast(actual, expected):
@@ -322,11 +359,67 @@ class _CompilerBase:
             actual = _ARRAY_LIST
         if actual == wanted or actual == "null":
             return True
+        if wanted == "Ljava/lang/Object;" and actual.startswith(("L", "[")):
+            return True
         if wanted == "Ljava/util/Iterator;" and self._is_generator_type(actual):
             return True
         if not (actual.startswith("L") and wanted.startswith("L")):
             return False
         return self._related(_internal_name(actual), _internal_name(wanted), set())
+
+    def _argument_compatible(self, actual: str, wanted: str) -> bool:
+        if self._compatible(actual, wanted):
+            return True
+        if actual == "I" and wanted == "J":
+            return True
+        return wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
+
+    def _expression_expected(self, node: ast.expr, wanted: str) -> str:
+        _ = wanted
+        return self._expression(node)
+
+    def _type_expected(self, node: ast.expr, wanted: str) -> str:
+        _ = wanted
+        return self._type_of(node)
+
+    def _argument_type(self, node: ast.expr) -> str:
+        return self._type_of(node)
+
+    def _record_promise_store(
+        self,
+        target: ast.expr,
+        value: ast.expr,
+        descriptor: str,
+        annotation: ast.expr | None,
+    ) -> None:
+        _ = (target, value, descriptor, annotation)
+
+    def _record_async_store(
+        self,
+        target: ast.expr,
+        value: ast.expr,
+        descriptor: str,
+        annotation: ast.expr | None,
+    ) -> None:
+        _ = (target, value, descriptor, annotation)
+
+    def _note_parameter_annotations(self, arguments: list[ast.arg]) -> None:
+        _ = arguments
+
+    def _set_mapped_element(
+        self,
+        mapping: dict[str, str],
+        target: ast.Name,
+        element: str,
+        label: str,
+    ) -> None:
+        previous = mapping.get(target.id)
+        if previous not in {None, element}:
+            raise self.error(
+                target,
+                f"cannot change {label} {target.id!r} from {previous} to {element}",
+            )
+        mapping[target.id] = element
 
     def _lambda_target(self, wanted: str) -> bool:
         return self._is_interface_type(wanted) or _is_function_type(wanted)
@@ -334,6 +427,8 @@ class _CompilerBase:
     def _related(self, actual: str, wanted: str, seen: set[str]) -> bool:
         if actual == wanted or actual in seen:
             return actual == wanted
+        if self._async_related(actual, wanted):
+            return True
         seen.add(actual)
         local = self.project.get(actual)
         base = local.base if local is not None else None
@@ -360,6 +455,10 @@ class _CompilerBase:
                     node, f"invalid string annotation {node.value!r}"
                 ) from exc
             return self._annotation(parsed)
+        if self._raw_async_annotation(node):
+            raise self.error(
+                node, "AsyncIterator and AsyncIterable require a type argument"
+            )
         if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
             return _BUILTIN_TYPES[node.id]
         listed = _listed_element(node)
@@ -371,7 +470,12 @@ class _CompilerBase:
         return _descriptor(self._resolve_type_name(node))
 
     def _named_subscript_annotation(self, node: ast.expr) -> str | None:
-        if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
+        if not isinstance(node, ast.Subscript):
+            return None
+        special = self._named_async_annotation(node)
+        if special is not None:
+            return special
+        if not isinstance(node.value, ast.Name):
             return None
         if self.imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
             node.slice, ast.Tuple
@@ -572,7 +676,7 @@ class _CompilerBase:
     # Mixins override these cross-family entry points.
     def _bind_parameters(
         self,
-        node: ast.FunctionDef,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
         signature: _MethodSignature,
         *,
         static: bool,
@@ -582,10 +686,42 @@ class _CompilerBase:
     def _classify_lists(self, statements: list[ast.stmt]) -> None:
         raise NotImplementedError(statements)
 
-    def _compile_context_method(self, node: ast.FunctionDef) -> None:
+    def _compile_context_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         raise NotImplementedError(node)
 
-    def _compile_generator_method(self, node: ast.FunctionDef) -> None:
+    def _compile_generator_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        raise NotImplementedError(node)
+
+    def _compile_async_method(self, node: ast.AsyncFunctionDef) -> None:
+        raise NotImplementedError(node)
+
+    def _compile_async_generator_method(self, node: ast.AsyncFunctionDef) -> None:
+        raise NotImplementedError(node)
+
+    def _compile_generator_body(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        internal: str,
+        element: str,
+        captures: list[tuple[str, str]],
+        *,
+        in_async: bool,
+        promise_elements: dict[str, str] | None = None,
+        async_elements: dict[str, str] | None = None,
+    ) -> tuple[list[str], int, list[tuple[str, str]]]:
+        raise NotImplementedError("compile_generator_body")
+
+    def _emit_anext_call(self, node: ast.Call) -> str:
+        raise NotImplementedError(node)
+
+    def _type_anext_call(self, node: ast.Call) -> str:
+        raise NotImplementedError(node)
+
+    def _reject_bad_yields(self, node: ast.AST) -> None:
         raise NotImplementedError(node)
 
     def _condition_jump_false(self, node: ast.expr, label: str) -> None:
@@ -625,6 +761,9 @@ class _CompilerBase:
 
     def _emit_yield(self, node: ast.Yield) -> None:
         raise NotImplementedError(node)
+
+    def _emit_default(self, descriptor: str) -> None:
+        raise NotImplementedError(descriptor)
 
     def _element_type(self, node: ast.List | ast.Tuple | ast.Set) -> str:
         raise NotImplementedError(node)
@@ -690,6 +829,27 @@ class _CompilerBase:
     def _store(self, target: ast.expr, descriptor: str) -> None:
         raise NotImplementedError((target, descriptor))
 
+    def _for_target_names(self, target: ast.expr) -> list[ast.Name]:
+        raise NotImplementedError(target)
+
+    def _store_for_unpack(
+        self, names: list[ast.Name], element: str, node: ast.AST
+    ) -> None:
+        raise NotImplementedError((names, element, node))
+
+    def _emit_for_caught(
+        self,
+        node: ast.For | ast.AsyncFor,
+        names: list[ast.Name],
+        element: str,
+        iterator: str,
+        next_lines: tuple[str, ...],
+        catch_type: str,
+    ) -> None:
+        raise NotImplementedError(
+            (node, names, element, iterator, next_lines, catch_type)
+        )
+
     def _subscript_store(self, target: ast.Subscript, value: ast.expr) -> None:
         raise NotImplementedError((target, value))
 
@@ -730,3 +890,7 @@ class _CompilerBase:
         raise NotImplementedError(
             (node, element, key_local, key_descriptor, key_result, reverse_local)
         )
+
+
+class _CompilerBase(_CompilerCore):
+    """Shared compiler base exposed to the family mixins."""

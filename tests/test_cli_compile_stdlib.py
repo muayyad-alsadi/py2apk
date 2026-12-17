@@ -80,7 +80,7 @@ def _assert_stdlib_fallback(test: unittest.TestCase) -> None:
     test.assertIn("ireturn", bisect)
     test.assertIn("if_icmp", bisect)
     itertools = _compiled_named(Path("Py2APK/stdlib/itertools.py"))
-    test.assertIn(".catch java/lang/NoSuchElementException", itertools)
+    test.assertIn(".catch java/util/NoSuchElementException", itertools)
     test.assertIn("if_icmp", itertools)
     caller = _compiled_with_stdlib(
         "\n".join(

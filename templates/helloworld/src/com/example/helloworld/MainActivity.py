@@ -32,7 +32,7 @@ class MainActivity(Activity):
         layout.addView(show_button)
         self.setContentView(layout)
 
-        name_input.addTextChangedListener(lambda text: self.updateGreeting(text))
+        name_input.addTextChangedListener(lambda text: self.updateGreeting(text))  # noqa: PLW0108
         show_button.setOnClickListener(lambda _view: self.showGreetingDialog())
 
     def updateGreeting(self, name: CharSequence) -> None:

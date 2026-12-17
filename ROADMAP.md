@@ -21,10 +21,25 @@ possible optimizer for that Smali, not part of the current pipeline.
   is not dexed. Direct and transitive dependency jars are dexed.
 * Member indexes are SQLite files beside the cached jars. The project
   `jars/` directory holds dependency symlinks only.
+* The shared `Promise` runtime (`complete`, `fail`, `get`, `is_done`),
+  module helpers `resolved`/`rejected`, and a lazy cached daemon executor
+  (`submit`) exist in `py2apk.py`. Primitive arguments to `Object`
+  parameters box automatically. `async def` and `await` lower module
+  functions and class methods to `Promise`-returning wrappers and
+  synthetic `Runnable` tasks. `Promise[T]` metadata, `Future` await
+  narrowing, and `typing.cast` work. Async generators lower to synthetic
+  `$agen$N` async iterators with a guarded step state machine.
+  `async for`, `anext()`, `AsyncIterator[T]`, and `AsyncIterable[T]` work,
+  and synchronous generator exhaustion uses
+  `java.util.NoSuchElementException`.
 
 ## Not done
 
 * A Smali backend, and any ReDex pass over that Smali.
+* Python `async with`, `asynccontextmanager`, `aclosing`, and `asyncio`
+  are not implemented yet. There is no event loop or coroutine scheduler.
+  The runtime Promise, executor, and async iterator interfaces are
+  present.
 * API availability beyond invokes: field reads (`getstatic`/`getfield`),
   class-only references, extension SDK levels, and `deprecated` and
   `removed` diagnostics. Method, constructor, static, and `super()` invokes

@@ -153,6 +153,34 @@ Python `re` is not `java.util.regex`. `re.match` is `lookingAt`,
 text, named groups, Unicode `\d`, and `re.Match` versus `Matcher`
 differ as well.
 
+## Async syntax and runtime
+
+`async def`, `await`, async generators, `async for`, and `anext()`
+compile for the typed subset. User classes with `__aiter__`, an `async
+def __anext__`, or separate iterable and iterator classes work in
+`async for`, and `AsyncIterator[T]`/`AsyncIterable[T]` annotations carry
+the element type. `anext(it)` and `anext(it, default)` work in and
+outside async definitions; `anext` calls `__anext__` directly and does
+not call `__aiter__` on each step. `async with`, `asynccontextmanager`,
+and `aclosing` stay rejected. There is no event loop or `asyncio`
+scheduler. Awaiting a raw or unknown `Promise`, awaiting a plain
+`Callable` value, `async def __init__`, decorated async definitions,
+nested async definitions, `yield from` in an async generator, `-> None`
+with `yield`, and a return value from an async generator stay rejected.
+`anext()` rejects keyword arguments, non-async iterators, and
+`AsyncIterable[T]` annotations. `async for` rejects arrays, lists,
+strings, synchronous generators, objects without a usable async
+iterator, and raw or malformed async iterator annotations. Concurrent
+`__anext__` calls fail one promise with `IllegalStateException` instead
+of racing the state machine. `Future.get()` wraps failures in
+`ExecutionException`; `Promise.get()` rethrows the original throwable.
+`Promise.get()` ignores interrupts through
+`Semaphore.acquireUninterruptibly()`, keeps the interrupt status, and
+continues. The shared executor is an unbounded cached daemon thread
+pool with no configuration or cap; a very large fan-out of blocking
+async tasks can create many native threads. There is no timeout or
+cancellation argument on `await`.
+
 ## Class shape
 
 ```python
@@ -174,8 +202,9 @@ A decorator other than `@contextmanager` or basic `@dataclass` (no
 arguments, no `field()`, `frozen`, `order`, `__eq__`/`__repr__`
 synthesis, `__post_init__`, or inheritance), a nested class, and a
 second base are rejected. Several classes in one file compile.
-The compiler emits `.class` and `.implements`, not `.interface`, and it
-does not emit runtime-visible annotations or a generic `Signature`.
+The compiler emits `.class` and `.implements` from class syntax, not
+`.interface`, except small runtime interfaces emitted by an intrinsic.
+It does not emit runtime-visible annotations or a generic `Signature`.
 Retrofit's `ApiService` needs those, so declaring it does not compile.
 Implementing `Callback` in a named class does.
 

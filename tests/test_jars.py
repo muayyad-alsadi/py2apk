@@ -449,7 +449,7 @@ class MavenResolveTests(unittest.TestCase):
 
         resolved = resolve_artifacts(
             [("com.example", "app", "1")],
-            lambda relative: documents.get(relative),
+            lambda relative: documents.get(relative),  # noqa: PLW0108
         )
         self.assertEqual(
             [(item.coordinate, item.kind) for item in resolved],

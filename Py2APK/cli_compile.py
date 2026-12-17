@@ -107,6 +107,8 @@ def _needs_runtime(source: Path) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, ast.For):
             return True
+        if isinstance(node, ast.AsyncFunctionDef | ast.Await | ast.AsyncFor):
+            return True
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"chr", "range"}:
             return True
     return False

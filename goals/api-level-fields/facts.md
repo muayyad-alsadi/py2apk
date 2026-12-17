@@ -92,7 +92,7 @@ still compile even when they are newer than `minSdkVersion`.
 
 - Extend `tests/test_jars.py` for XML parsing of class/method/field rows,
   API database rebuild of old cache missing class rows, and catalog
-  `class_api_since`/`api_since`.
+  class-level lookup alongside `api_since`.
 - Extend `tests/test_cli_compile_command.py` with a project whose fake
   `jars.db` has a field row and class row: compile rejects field read and
   class-only reference above minSdkVersion, accepts at/above, accepts

@@ -292,11 +292,19 @@ class _LambdasMixin(_CompilerBase):
             self.next_local,
             self.lambda_body,
             self.list_elements,
+            self.in_async,
+            self.promise_elements,
         )
         self.instructions = []
         self.locals = body_locals
         self.next_local = slot
         self.lambda_body = True
+        self.in_async = False
+        self.promise_elements = {
+            name: self.promise_elements[name]
+            for name, _descriptor in captures
+            if name in self.promise_elements
+        }
         self.list_elements = {
             name: self.list_elements[name]
             for name, _descriptor in captures
@@ -315,6 +323,8 @@ class _LambdasMixin(_CompilerBase):
                 self.next_local,
                 self.lambda_body,
                 self.list_elements,
+                self.in_async,
+                self.promise_elements,
             ) = saved
         return body, limit
 
@@ -566,6 +576,8 @@ class _LambdasMixin(_CompilerBase):
         _ = self._function_captures(node, set(names))
         saved_locals = dict(self.locals)
         saved_lists = dict(self.list_elements)
+        saved_async = self.in_async
+        self.in_async = False
         try:
             for name, descriptor in zip(names, param_types, strict=True):
                 self.locals[name] = (0, _jvm_descriptor(descriptor))
@@ -577,6 +589,7 @@ class _LambdasMixin(_CompilerBase):
         finally:
             self.locals = saved_locals
             self.list_elements = saved_lists
+            self.in_async = saved_async
 
     def _emit_comparator(
         self,
@@ -874,7 +887,7 @@ def _local_limit(parameters: tuple[str, ...]) -> int:
     return slot
 
 
-def _non_final_names(node: ast.FunctionDef) -> set[str]:
+def _non_final_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """Return locals that a nested lambda must not capture."""
     parameters = _parameter_names(node)
     counts: dict[str, int] = {}
@@ -887,7 +900,7 @@ def _non_final_names(node: ast.FunctionDef) -> set[str]:
     return chosen
 
 
-def _parameter_names(node: ast.FunctionDef) -> set[str]:
+def _parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     names = {arg.arg for arg in node.args.args}
     names.update(arg.arg for arg in node.args.posonlyargs)
     names.update(arg.arg for arg in node.args.kwonlyargs)

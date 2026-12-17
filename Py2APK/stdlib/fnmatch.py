@@ -7,9 +7,7 @@ def fnmatch(name: str, pattern: str) -> bool:
 
 def _match(name: str, pattern: str, name_at: int, pattern_at: int) -> bool:
     if pattern_at == len(pattern):
-        if name_at == len(name):
-            return True
-        return False
+        return name_at == len(name)
     code = pattern[pattern_at]
     if code == 42:
         if _match(name, pattern, name_at, pattern_at + 1):

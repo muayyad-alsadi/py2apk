@@ -1,0 +1,3 @@
+from java.lang import RuntimeException
+
+class NoSuchElementException(RuntimeException): ...

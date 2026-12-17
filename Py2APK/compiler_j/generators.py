@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections.abc import Callable
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.types import (
@@ -12,6 +13,7 @@ from Py2APK.compiler_j.types import (
     _UNBOX_METHODS,
     JasminCompilerError,
     LocalType,
+    _async_interface_ref,
     _descriptor,
     _internal_name,
     _jvm_descriptor,
@@ -67,7 +69,9 @@ def _names_contextmanager(node: ast.expr, imports: dict[str, str]) -> bool:
     )
 
 
-def _is_contextmanager_def(node: ast.FunctionDef, imports: dict[str, str]) -> bool:
+def _is_contextmanager_def(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, imports: dict[str, str]
+) -> bool:
     return len(node.decorator_list) == 1 and _names_contextmanager(
         node.decorator_list[0], imports
     )
@@ -88,8 +92,9 @@ def _context_manager_type(internal: str, element: str) -> LocalType:
     )
 
 
-def _iterator_slice(node: ast.expr | None, imports: dict[str, str]) -> ast.expr | None:
-    """Return ``T`` from ``Iterator[T]`` when ``Iterator`` is ``java.util.Iterator``."""
+def _subscript_slice(
+    node: ast.expr | None, imports: dict[str, str], *, async_interface: bool
+) -> ast.expr | None:
     if node is None:
         return None
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -99,19 +104,34 @@ def _iterator_slice(node: ast.expr | None, imports: dict[str, str]) -> ast.expr 
             return None
         if not isinstance(parsed, ast.expr):
             return None
-        return _iterator_slice(parsed, imports)
-    if (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Name)
+        return _subscript_slice(parsed, imports, async_interface=async_interface)
+    if not isinstance(node, ast.Subscript) or isinstance(node.slice, ast.Tuple):
+        return None
+    if async_interface:
+        if _async_interface_ref(node.value, imports) is None:
+            return None
+    elif not (
+        isinstance(node.value, ast.Name)
         and imports.get(node.value.id) == _JAVA_ITERATOR
-        and not isinstance(node.slice, ast.Tuple)
     ):
-        return node.slice
-    return None
+        return None
+    return node.slice
+
+
+def _iterator_slice(node: ast.expr | None, imports: dict[str, str]) -> ast.expr | None:
+    """Return ``T`` from ``Iterator[T]`` when ``Iterator`` is ``java.util.Iterator``."""
+    return _subscript_slice(node, imports, async_interface=False)
+
+
+def _async_iterator_slice(
+    node: ast.expr | None, imports: dict[str, str]
+) -> ast.expr | None:
+    """Return ``T`` from ``AsyncIterator[T]`` or ``AsyncIterable[T]``."""
+    return _subscript_slice(node, imports, async_interface=True)
 
 
 def _indexed_generator(
-    item: ast.FunctionDef,
+    item: ast.FunctionDef | ast.AsyncFunctionDef,
     result: str,
     generators: dict[str, str],
     internal: str,
@@ -123,6 +143,16 @@ def _indexed_generator(
     synthetic = f"{internal}$gen${serial}"
     generators[synthetic] = result
     return _descriptor(synthetic), serial
+
+
+def _uses_super(node: ast.AST) -> bool:
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Call):
+            continue
+        func = child.func
+        if isinstance(func, ast.Name) and func.id == "super":
+            return True
+    return False
 
 
 def _loaded_names(node: ast.AST, bound: set[str]) -> list[str]:
@@ -144,61 +174,376 @@ def _loaded_names(node: ast.AST, bound: set[str]) -> list[str]:
     return found
 
 
-class _GeneratorsMixin(_CompilerBase):
-    def _compile_context_method(self, node: ast.FunctionDef) -> None:
-        internal = self.context_names[node.name]
-        element = self.context_elements[internal]
-        before, yielded, after = self._split_context_body(node)
-        signature = self.methods[node.name]
-        self.method_result = element
-        self._bind_parameters(
-            node, signature, static=signature.opcode == "invokestatic"
-        )
+def _emit_generator_wrapper(
+    self: _CompilerBase,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    internal: str,
+    element: str,
+    *,
+    all_args: bool,
+) -> tuple[_MethodSignature, list[tuple[str, str]], str, list[str], int]:
+    signature = self.methods[node.name]
+    self.method_result = element
+    self._bind_parameters(
+        node, signature, static=signature.opcode == "invokestatic"
+    )
+    if all_args:
         captures = [
             (argument.arg, self.locals[argument.arg][1]) for argument in node.args.args
         ]
+    else:
+        loaded = set(_loaded_names(node, set()))
+        if _uses_super(node):
+            loaded.add("self")
+        captures = [
+            (argument.arg, self.locals[argument.arg][1])
+            for argument in node.args.args
+            if argument.arg in loaded
+        ]
+    capture_descriptor = "".join(descriptor for _name, descriptor in captures)
+    self._instruction(f"new {internal}")
+    self._instruction("dup")
+    for name, descriptor in captures:
+        self._instruction(f"{self._load_opcode(descriptor)} {self.locals[name][0]}")
+    self._instruction(f"invokespecial {internal}/<init>({capture_descriptor})V")
+    self._instruction("areturn")
+    return (
+        signature,
+        captures,
+        capture_descriptor,
+        list(self.instructions),
+        self.next_local,
+    )
+
+
+def _emit_wrapped_public_method(
+    self: _CompilerBase,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    signature: _MethodSignature,
+    owner_body: list[str],
+    owner_limit: int,
+) -> None:
+    access = "public static" if signature.opcode == "invokestatic" else "public"
+    self.lines.append(f".method {access} {node.name}{signature.descriptor}")
+    self.lines.append("    .limit stack 32")
+    self.lines.append(f"    .limit locals {max(owner_limit, 1)}")
+    self.lines.extend(owner_body)
+    self.lines.append(".end method")
+    self.lines.append("")
+
+
+def _compile_wrapped_generator_method(
+    self: _CompilerBase,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    internal: str,
+    element: str,
+    suffix: str,
+    *,
+    all_args: bool,
+    build_class: Callable[[list[tuple[str, str]]], str],
+) -> None:
+    signature, captures, _, owner_body, owner_limit = _emit_generator_wrapper(
+        self, node, internal, element, all_args=all_args
+    )
+    _emit_wrapped_public_method(self, node, signature, owner_body, owner_limit)
+    class_text = build_class(captures)
+    simple = self.class_internal.rsplit("/", 1)[-1]
+    marker = f"${suffix}$"
+    serial = internal.rsplit(marker, 1)[-1]
+    filename = f"{simple}{marker}{serial}.j"
+    if filename == self.output.name or any(
+        name == filename for name, _text in self.extra_classes
+    ):
+        filename = self.class_internal.replace("/", "$") + f"{marker}{serial}.j"
+    self.extra_classes.append((filename, class_text))
+
+
+class _AsyncGeneratorSupportMixin(_CompilerBase):
+    def _compile_async_generator_method(self, node: ast.AsyncFunctionDef) -> None:
+        internal = self.async_generator_names[node.name]
+        element = self.async_generator_elements[internal]
+        self._reject_bad_yields(node)
+
+        def build_class(captures: list[tuple[str, str]]) -> str:
+            wrapper_promises = dict(self.promise_elements)
+            wrapper_async = dict(self.async_elements)
+            body, limit, fields = self._compile_generator_body(
+                node,
+                internal,
+                element,
+                captures,
+                in_async=True,
+                promise_elements={
+                    name: wrapper_promises[name]
+                    for name, _descriptor in captures
+                    if name in wrapper_promises
+                },
+                async_elements={
+                    name: wrapper_async[name]
+                    for name, _descriptor in captures
+                    if name in wrapper_async
+                },
+            )
+            return self._async_generator_class(
+                internal, captures, fields, body, limit
+            )
+
+        _compile_wrapped_generator_method(
+            self,
+            node,
+            internal,
+            element,
+            "agen",
+            all_args=False,
+            build_class=build_class,
+        )
+
+    def _async_generator_class(
+        self,
+        internal: str,
+        captures: list[tuple[str, str]],
+        fields: list[tuple[str, str]],
+        body: list[str],
+        limit: int,
+    ) -> str:
+        lines = [
+            f".source {self.source.name}",
+            f".class public {internal}",
+            ".super java/lang/Object",
+            ".implements py2apk/AsyncIterator",
+            ".implements py2apk/AsyncIterable",
+            ".implements java/lang/Runnable",
+            "",
+            '.field private "$state" I',
+            '.field private "$running" Ljava/util/concurrent/atomic/AtomicBoolean;',
+            '.field private "$promise" Lpy2apk/Promise;',
+        ]
+        for name, descriptor in fields:
+            lines.append(f".field private {json.dumps(name)} {descriptor}")
+        lines.append("")
+        init_locals = 1
+        init_slot = 1
+        for _name, descriptor in captures:
+            init_locals = init_slot + (2 if descriptor in {"D", "J"} else 1)
+            init_slot += 2 if descriptor in {"D", "J"} else 1
         capture_descriptor = "".join(descriptor for _name, descriptor in captures)
-        self._instruction(f"new {internal}")
-        self._instruction("dup")
+        lines.extend(
+            (
+                f".method public <init>({capture_descriptor})V",
+                "    .limit stack 32",
+                f"    .limit locals {max(init_locals, 1)}",
+                "    aload_0",
+                "    invokespecial java/lang/Object/<init>()V",
+                "    aload_0",
+                "    iconst_0",
+                f"    putfield {internal}/$state I",
+                "    aload_0",
+                "    new java/util/concurrent/atomic/AtomicBoolean",
+                "    dup",
+                "    iconst_0",
+                "    invokespecial java/util/concurrent/atomic/AtomicBoolean/<init>(Z)V",
+                f"    putfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
+            )
+        )
+        init_slot = 1
         for name, descriptor in captures:
-            self._instruction(f"{self._load_opcode(descriptor)} {self.locals[name][0]}")
-        self._instruction(f"invokespecial {internal}/<init>({capture_descriptor})V")
-        self._instruction("areturn")
-        wrapper = list(self.instructions)
-        wrapper_limit = self.next_local
+            lines.append("    aload_0")
+            lines.append(f"    {self._load_opcode(descriptor)} {init_slot}")
+            lines.append(f"    putfield {internal}/{name} {descriptor}")
+            init_slot += 2 if descriptor in {"D", "J"} else 1
+        lines.extend(("    return", ".end method", ""))
+        lines.extend(
+            (
+                ".method public __aiter__()Lpy2apk/AsyncIterator;",
+                "    .limit stack 1",
+                "    .limit locals 1",
+                "    aload_0",
+                "    areturn",
+                ".end method",
+                "",
+                ".method public __anext__()Lpy2apk/Promise;",
+                "    .limit stack 32",
+                "    .limit locals 2",
+                "    new py2apk/Promise",
+                "    dup",
+                "    invokespecial py2apk/Promise/<init>()V",
+                "    astore_1",
+                "    aload_0",
+                f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
+                "    iconst_0",
+                "    iconst_1",
+                "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/compareAndSet(ZZ)Z",
+            )
+        )
+        acquired = self._label("agenacquired")
+        lines.extend(
+            (
+                f"    ifne {acquired}",
+                "    aload_1",
+                "    new java/lang/IllegalStateException",
+                "    dup",
+                '    ldc "asynchronous generator is already running"',
+                "    invokespecial java/lang/IllegalStateException/<init>(Ljava/lang/String;)V",
+                "    invokevirtual py2apk/Promise/fail(Ljava/lang/Throwable;)V",
+                "    aload_1",
+                "    areturn",
+                f"{acquired}:",
+                "    aload_0",
+                "    aload_1",
+                f"    putfield {internal}/$promise Lpy2apk/Promise;",
+                "    aload_0",
+                "    invokestatic py2apk/submit(Ljava/lang/Runnable;)V",
+                "    aload_1",
+                "    areturn",
+                ".end method",
+                "",
+                ".method private $step()Ljava/lang/Object;",
+                "    .limit stack 32",
+                f"    .limit locals {max(limit, 1)}",
+            )
+        )
+        lines.extend(body)
+        lines.extend((".end method", ""))
+        start = self._label("agenstart")
+        end = self._label("agenend")
+        fail = self._label("agenfail")
+        lines.extend(
+            (
+                ".method public run()V",
+                "    .limit stack 32",
+                "    .limit locals 4",
+                f"    .catch java/lang/Throwable from {start} to {end} using {fail}",
+                f"{start}:",
+                "    aload_0",
+                f"    invokespecial {internal}/$step()Ljava/lang/Object;",
+                f"{end}:",
+                "    astore_2",
+                "    aload_0",
+                f"    getfield {internal}/$promise Lpy2apk/Promise;",
+                "    astore_1",
+                "    aload_0",
+                f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
+                "    iconst_0",
+                "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
+                "    aload_1",
+                "    aload_2",
+                "    invokevirtual py2apk/Promise/complete(Ljava/lang/Object;)V",
+                "    return",
+                f"{fail}:",
+                "    astore_3",
+                "    aload_0",
+                "    iconst_m1",
+                f"    putfield {internal}/$state I",
+                "    aload_0",
+                f"    getfield {internal}/$promise Lpy2apk/Promise;",
+                "    astore_1",
+                "    aload_0",
+                f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
+                "    iconst_0",
+                "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
+                "    aload_1",
+                "    aload_3",
+                "    invokevirtual py2apk/Promise/fail(Ljava/lang/Throwable;)V",
+                "    return",
+                ".end method",
+            )
+        )
+        return "\n".join(lines) + "\n"
+
+
+def _compile_generator_family(
+    self: _GeneratorsMixin,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    names: dict[str, str],
+    elements: dict[str, str],
+    suffix: str,
+    *,
+    all_args: bool,
+    build_class: Callable[[str, str, list[tuple[str, str]]], str],
+) -> None:
+    internal = names[node.name]
+    element = elements[internal]
+    _compile_wrapped_generator_method(
+        self,
+        node,
+        internal,
+        element,
+        suffix,
+        all_args=all_args,
+        build_class=lambda captures: build_class(internal, element, captures),
+    )
+
+
+def _compile_context_generator(
+    self: _GeneratorsMixin, node: ast.FunctionDef | ast.AsyncFunctionDef
+) -> None:
+    before, yielded, after = self._split_context_body(node)
+
+    def build_class(
+        internal: str, element: str, captures: list[tuple[str, str]]
+    ) -> str:
         enter_body, enter_limit = self._context_body(
             internal, captures, before, yielded, element, 1
         )
         exit_body, exit_limit = self._context_body(
             internal, captures, after, None, "Z", 4
         )
-        access = "public static" if signature.opcode == "invokestatic" else "public"
-        self.lines.append(f".method {access} {node.name}{signature.descriptor}")
-        self.lines.append("    .limit stack 32")
-        self.lines.append(f"    .limit locals {max(wrapper_limit, 1)}")
-        self.lines.extend(wrapper)
-        self.lines.append(".end method")
-        self.lines.append("")
-        simple = self.class_internal.rsplit("/", 1)[-1]
-        serial = internal.rsplit("$", 1)[-1]
-        self.extra_classes.append(
-            (
-                f"{simple}$cm${serial}.j",
-                self._context_class(
-                    internal,
-                    element,
-                    captures,
-                    enter_body,
-                    enter_limit,
-                    exit_body,
-                    exit_limit,
-                ),
-            )
+        return self._context_class(
+            internal,
+            element,
+            captures,
+            enter_body,
+            enter_limit,
+            exit_body,
+            exit_limit,
         )
+
+    _compile_generator_family(
+        self,
+        node,
+        self.context_names,
+        self.context_elements,
+        "cm",
+        all_args=True,
+        build_class=build_class,
+    )
+
+
+def _compile_sync_generator(
+    self: _GeneratorsMixin, node: ast.FunctionDef | ast.AsyncFunctionDef
+) -> None:
+    self._reject_bad_yields(node)
+
+    def build_class(
+        internal: str, element: str, captures: list[tuple[str, str]]
+    ) -> str:
+        body, limit, fields = self._compile_generator_body(
+            node, internal, element, captures, in_async=False
+        )
+        return self._generator_class(
+            internal, element, captures, fields, body, limit
+        )
+
+    _compile_generator_family(
+        self,
+        node,
+        self.generator_names,
+        self.generator_elements,
+        "gen",
+        all_args=False,
+        build_class=build_class,
+    )
+
+
+class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
+    def _compile_context_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        _compile_context_generator(self, node)
 
     def _split_context_body(
         self,
-        node: ast.FunctionDef,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> tuple[list[ast.stmt], ast.expr, list[ast.stmt]]:
         yields = [child for child in ast.walk(node) if isinstance(child, ast.Yield)]
         if len(yields) != 1:
@@ -371,33 +716,22 @@ class _GeneratorsMixin(_CompilerBase):
         lines.extend((".end method", ""))
         return "\n".join(lines) + "\n"
 
-    def _compile_generator_method(self, node: ast.FunctionDef) -> None:
-        internal = self.generator_names[node.name]
-        element = self.generator_elements[internal]
-        self._reject_bad_yields(node)
-        signature = self.methods[node.name]
-        self.method_result = element
-        self._bind_parameters(
-            node, signature, static=signature.opcode == "invokestatic"
-        )
-        loaded = set(_loaded_names(node, set()))
-        captures = [
-            (argument.arg, self.locals[argument.arg][1])
-            for argument in node.args.args
-            if argument.arg in loaded
-        ]
-        capture_descriptor = "".join(descriptor for _name, descriptor in captures)
-        self._instruction(f"new {internal}")
-        self._instruction("dup")
-        for name, capture_type in captures:
-            self._instruction(
-                f"{self._load_opcode(capture_type)} {self.locals[name][0]}"
-            )
-        self._instruction(f"invokespecial {internal}/<init>({capture_descriptor})V")
-        self._instruction("areturn")
-        owner_body = list(self.instructions)
-        owner_limit = self.next_local
+    def _compile_generator_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        _compile_sync_generator(self, node)
 
+    def _compile_generator_body(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        internal: str,
+        element: str,
+        captures: list[tuple[str, str]],
+        *,
+        in_async: bool,
+        promise_elements: dict[str, str] | None = None,
+        async_elements: dict[str, str] | None = None,
+    ) -> tuple[list[str], int, list[tuple[str, str]]]:
         yield_count = sum(
             isinstance(child, ast.Expr) and isinstance(child.value, ast.Yield)
             for child in ast.walk(node)
@@ -415,6 +749,10 @@ class _GeneratorsMixin(_CompilerBase):
             self.generator_exhausted,
             self.resume_labels,
             self.yield_cursor,
+            self.in_async,
+            self.promise_elements,
+            self.async_elements,
+            self.discard_expression,
         )
         self.instructions = []
         self.locals = {}
@@ -428,6 +766,10 @@ class _GeneratorsMixin(_CompilerBase):
         self.yield_cursor = 0
         self.resume_labels = [self._label("gen") for _index in range(yield_count)]
         self.generator_exhausted = self._label("genend")
+        self.in_async = in_async
+        self.promise_elements = dict(promise_elements or {})
+        self.async_elements = dict(async_elements or {})
+        self.discard_expression = False
         start_label = self._label("genstart")
         slot = 1
         for name, descriptor in captures:
@@ -470,23 +812,12 @@ class _GeneratorsMixin(_CompilerBase):
                 self.generator_exhausted,
                 self.resume_labels,
                 self.yield_cursor,
+                self.in_async,
+                self.promise_elements,
+                self.async_elements,
+                self.discard_expression,
             ) = saved
-
-        access = "public static" if signature.opcode == "invokestatic" else "public"
-        self.lines.append(f".method {access} {node.name}{signature.descriptor}")
-        self.lines.append("    .limit stack 32")
-        self.lines.append(f"    .limit locals {max(owner_limit, 1)}")
-        self.lines.extend(owner_body)
-        self.lines.append(".end method")
-        self.lines.append("")
-        simple = self.class_internal.rsplit("/", 1)[-1]
-        serial = internal.rsplit("$", 1)[-1]
-        self.extra_classes.append(
-            (
-                f"{simple}$gen${serial}.j",
-                self._generator_class(internal, element, captures, fields, body, limit),
-            )
-        )
+        return body, limit, fields
 
     def _generator_class(
         self,
@@ -577,7 +908,7 @@ class _GeneratorsMixin(_CompilerBase):
         ):
             raise self.error(node, "yield is only supported in a generator method")
         element = self.generator_element
-        actual = self._expression(node.value)
+        actual = self._expression_expected(node.value, element)
         if actual != element:
             if (
                 actual.startswith(("L", "["))
@@ -610,9 +941,9 @@ class _GeneratorsMixin(_CompilerBase):
         self._instruction("aload_0")
         self._emit_int(-1)
         self._instruction(f"putfield {self.generator_internal}/$state I")
-        self._instruction("new java/lang/NoSuchElementException")
+        self._instruction("new java/util/NoSuchElementException")
         self._instruction("dup")
-        self._instruction("invokespecial java/lang/NoSuchElementException/<init>()V")
+        self._instruction("invokespecial java/util/NoSuchElementException/<init>()V")
         self._instruction("athrow")
 
     def _spill_generator_fields(self) -> None:
@@ -657,6 +988,7 @@ class _GeneratorsMixin(_CompilerBase):
         unbox = _UNBOX_METHODS.get(element)
         if unbox is not None:
             owner, name, descriptor = unbox
+            self._instruction(f"checkcast {owner}")
             self._instruction(f"invokevirtual {owner}/{name}{descriptor}")
             return element
         if element.startswith("["):

@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import io
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Iterable, Iterator
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 
-from Py2APK.compiler_j import compile_py2j, index_project_types
+from Py2APK.cli_compile import compile_project
+from Py2APK.compiler_j import (
+    JasminCompilerError,
+    compile_py2j,
+    index_project_types,
+)
 from Py2APK.jar_index import MEMBER_SCHEMA, JarCatalog
 
 T = TypeVar("T")
@@ -44,8 +52,13 @@ class FakeProgress(Generic[T]):
         pass
 
 
-def _compiled_outputs(
-    source_text: str, name: str = "Host", *, collections: bool = False
+def _compile_outputs(
+    source_text: str,
+    name: str,
+    *,
+    collections: bool = False,
+    promise: bool = False,
+    stdlib: bool = False,
 ) -> dict[str, str]:
     with tempfile.TemporaryDirectory() as temporary_directory:
         root = Path(temporary_directory)
@@ -53,19 +66,26 @@ def _compiled_outputs(
         _alias_catalog(database)
         if collections:
             _collection_catalog(database)
+        if promise:
+            _promise_catalog(database)
         source = root / "src" / f"{name}.py"
         source.parent.mkdir(parents=True)
         _ = source.write_text(source_text)
         output = root / f"{name}.j"
+        extra = list(Path("Py2APK/stdlib").rglob("*.py")) if stdlib else None
+        project = index_project_types(root / "src", extra) if stdlib else {}
         catalog = JarCatalog(database)
         try:
-            compile_py2j(source, output, catalog, {})
+            written = compile_py2j(source, output, catalog, project)
         finally:
             catalog.close()
-        texts = {output.name: output.read_text()}
-        for path in output.parent.glob("*.j"):
-            texts[path.name] = path.read_text()
-        return texts
+        return {path.name: path.read_text() for path in written}
+
+
+def _compiled_outputs(
+    source_text: str, name: str = "Host", *, collections: bool = False
+) -> dict[str, str]:
+    return _compile_outputs(source_text, name, collections=collections)
 
 
 def _compiled_named(source: Path) -> str:
@@ -87,23 +107,117 @@ def _compiled_named(source: Path) -> str:
         return "\n".join(parts)
 
 
-def _compiled_with_stdlib(source_text: str) -> str:
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        root = Path(temporary_directory)
-        database = root / "jars.db"
-        _alias_catalog(database)
-        source = root / "src" / "Host.py"
-        source.parent.mkdir(parents=True)
-        _ = source.write_text(source_text)
-        output = root / "Host.j"
-        extra = list(Path("Py2APK/stdlib").rglob("*.py"))
-        project = index_project_types(root / "src", extra)
-        catalog = JarCatalog(database)
-        try:
-            compile_py2j(source, output, catalog, project)
-        finally:
-            catalog.close()
-        return output.read_text()
+def _compiled_with_stdlib_outputs(
+    source_text: str, *, name: str = "Host", promise: bool = False
+) -> dict[str, str]:
+    return _compile_outputs(source_text, name, promise=promise, stdlib=True)
+
+
+def _compiled_host_output(source_text: str, *, promise: bool = True) -> str:
+    return _compiled_with_stdlib_outputs(source_text, promise=promise)["Host.j"]
+
+
+def _compiled_with_stdlib(source_text: str, *, promise: bool = False) -> str:
+    return _compiled_with_stdlib_outputs(source_text, promise=promise)["Host.j"]
+
+
+def _run_verified_class(
+    java_bin: str, classes: Path, main: str, *, timeout: int = 20
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [java_bin, "-Xverify:all", "-cp", str(classes), main],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _assert_positive_compile_cases(
+    test: unittest.TestCase, cases: dict[str, str], *, promise: bool = True
+) -> None:
+    for label, source in cases.items():
+        with test.subTest(case=label):
+            text = _compiled_with_stdlib(source, promise=promise)
+            test.assertIn(".method", text)
+
+
+def _assert_rejected_compile_cases(
+    test: unittest.TestCase,
+    cases: dict[str, tuple[str, str]],
+    *,
+    promise: bool = True,
+) -> None:
+    for label, (source, expected) in cases.items():
+        with test.subTest(case=label):
+            with test.assertRaises(JasminCompilerError) as raised:
+                _ = _compiled_with_stdlib(source, promise=promise)
+            test.assertIn(expected, str(raised.exception))
+
+
+def _assert_checkcast_before_unbox(test: unittest.TestCase, text: str) -> None:
+    test.assertIn("checkcast java/lang/Integer", text)
+    test.assertIn("invokevirtual java/lang/Integer/intValue()I", text)
+    test.assertLess(
+        text.index("checkcast java/lang/Integer"),
+        text.index("invokevirtual java/lang/Integer/intValue()I"),
+    )
+
+
+def _compile_and_assemble(
+    root: Path,
+    files: dict[str, str],
+    jasmin_jar: Path,
+    java_bin: str,
+) -> Path:
+    source_root = root / "src"
+    classes = root / "classes"
+    source_root.mkdir()
+    classes.mkdir()
+    for name, text in files.items():
+        path = source_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _ = path.write_text(text, encoding="utf-8")
+    _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+    database = root / "jars.db"
+    _alias_catalog(database)
+    _promise_catalog(database)
+    with redirect_stdout(io.StringIO()):
+        status = compile_project(root)
+    if status != 0:
+        raise AssertionError("compile_project failed")
+    for j_path in sorted((root / ".py2apk" / "j").rglob("*.j")):
+        assembled = subprocess.run(  # noqa: S603
+            [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if assembled.returncode != 0 or assembled.stderr:
+            raise AssertionError(f"jasmin failed for {j_path}: {assembled.stderr}")
+    return classes
+
+
+def _run_jvm_case(
+    test: unittest.TestCase,
+    source: str,
+    expected: list[str],
+    *,
+    timeout: int = 20,
+) -> None:
+    from test_print_call_and_bytes_text import _find_jvm_tools
+
+    tools = _find_jvm_tools()
+    if tools is None:
+        test.skipTest("jasmin or JDK not available")
+    jasmin_jar, _javac_bin, java_bin = tools
+    with tempfile.TemporaryDirectory() as temporary:
+        classes = _compile_and_assemble(
+            Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+        )
+        result = _run_verified_class(java_bin, classes, "Main", timeout=timeout)
+        test.assertEqual(result.stderr, "")
+        test.assertEqual(result.stdout.splitlines(), expected)
 
 
 def _compiled_indexed(source_text: str) -> str:
@@ -275,6 +389,25 @@ def _alias_catalog(database: Path) -> None:
         ),
         ("java/lang/System", "currentTimeMillis", "", "J", 1, "invokestatic"),
         ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
+        ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+        ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+        ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
+        ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+        ("java/lang/Thread", "currentThread", "", "Ljava/lang/Thread;", 1, "invokestatic"),
+        ("java/lang/Thread", "interrupt", "", "V", 0, "invokevirtual"),
+        ("java/lang/Thread", "isInterrupted", "", "Z", 0, "invokevirtual"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+        ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+    )
+    _ = connection.executemany(
+        "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+        (
+            ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+        ),
     )
     _ = connection.executemany(
         "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
@@ -488,5 +621,97 @@ def _collection_catalog(database: Path) -> None:
             *_ORDERING_ROWS,
         ),
     )
+    connection.commit()
+    connection.close()
+
+
+_PROMISE_CLASSES = (
+    ("java/lang/Object", None, 0),
+    ("java/lang/String", "java/lang/Object", 0),
+    ("java/lang/Throwable", "java/lang/Object", 0),
+    ("java/lang/Exception", "java/lang/Throwable", 0),
+    ("java/lang/RuntimeException", "java/lang/Exception", 0),
+    ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+    ("java/util/NoSuchElementException", "java/lang/RuntimeException", 0),
+    ("java/lang/IllegalStateException", "java/lang/RuntimeException", 0),
+    ("java/lang/Integer", "java/lang/Object", 0),
+    ("java/lang/Boolean", "java/lang/Object", 0),
+    ("java/lang/Float", "java/lang/Object", 0),
+    ("java/lang/Double", "java/lang/Object", 0),
+    ("java/lang/Long", "java/lang/Object", 0),
+    ("java/util/ArrayList", "java/lang/Object", 0),
+    ("java/lang/Thread", "java/lang/Object", 0),
+    ("java/lang/Runnable", "java/lang/Object", 1),
+    ("java/util/concurrent/ThreadFactory", "java/lang/Object", 1),
+    ("java/util/concurrent/Executor", "java/lang/Object", 1),
+    ("java/util/concurrent/ExecutorService", "java/lang/Object", 1),
+    ("java/util/concurrent/Future", "java/lang/Object", 1),
+    ("java/util/concurrent/FutureTask", "java/lang/Object", 0),
+    ("java/util/concurrent/Callable", "java/lang/Object", 1),
+    ("java/util/concurrent/Executors", "java/lang/Object", 0),
+    ("java/util/concurrent/Semaphore", "java/lang/Object", 0),
+    ("java/util/concurrent/atomic/AtomicBoolean", "java/lang/Object", 0),
+)
+
+_PROMISE_INTERFACES = (
+    ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
+    ("java/util/concurrent/FutureTask", "java/util/concurrent/Future"),
+)
+
+_PROMISE_METHODS = (
+    ("java/lang/Object", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/String", "valueOf", "Z", "Ljava/lang/String;", 1, "invokestatic"),
+    ("java/lang/Boolean", "valueOf", "Z", "Ljava/lang/Boolean;", 1, "invokestatic"),
+    ("java/lang/Float", "valueOf", "F", "Ljava/lang/Float;", 1, "invokestatic"),
+    ("java/lang/Long", "valueOf", "J", "Ljava/lang/Long;", 1, "invokestatic"),
+    ("java/util/ArrayList", "<init>", "", "V", 0, "invokespecial"),
+    ("java/util/ArrayList", "add", "Ljava/lang/Object;", "Z", 0, "invokevirtual"),
+    ("java/util/ArrayList", "get", "I", "Ljava/lang/Object;", 0, "invokevirtual"),
+    ("java/util/ArrayList", "size", "", "I", 0, "invokevirtual"),
+    ("java/lang/Runnable", "run", "", "V", 0, "invokeinterface"),
+    ("java/lang/Thread", "<init>", "Ljava/lang/Runnable;", "V", 0, "invokespecial"),
+    ("java/lang/Thread", "setDaemon", "Z", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/ThreadFactory", "newThread", "Ljava/lang/Runnable;", "Ljava/lang/Thread;", 0, "invokeinterface"),
+    ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+    ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+    ("java/util/concurrent/Future", "get", "", "Ljava/lang/Object;", 0, "invokeinterface"),
+    ("java/util/concurrent/Callable", "call", "", "Ljava/lang/Object;", 0, "invokeinterface"),
+    ("java/util/concurrent/FutureTask", "<init>", "Ljava/lang/Runnable;Ljava/lang/Object;", "V", 0, "invokespecial"),
+    ("java/util/concurrent/FutureTask", "<init>", "Ljava/util/concurrent/Callable;", "V", 0, "invokespecial"),
+    ("java/util/concurrent/FutureTask", "run", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/FutureTask", "get", "", "Ljava/lang/Object;", 0, "invokevirtual"),
+    ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
+    ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+    ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+    ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/IllegalStateException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/IllegalStateException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+)
+
+
+def _promise_catalog(database: Path) -> None:
+    connection = sqlite3.connect(database)
+    statements = (
+        (
+            "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+            _PROMISE_CLASSES,
+        ),
+        (
+            "INSERT OR IGNORE INTO class_interfaces (owner, interface) VALUES (?, ?)",
+            _PROMISE_INTERFACES,
+        ),
+        (
+            "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
+            _PROMISE_METHODS,
+        ),
+    )
+    for sql, rows in statements:
+        _ = connection.executemany(sql, rows)
     connection.commit()
     connection.close()

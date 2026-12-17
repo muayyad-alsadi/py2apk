@@ -1,0 +1,24 @@
+{
+  "goal_slug": "promise-runtime",
+  "certified_at": "2026-12-17T10:59:06.709204524Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/promise-runtime/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "facts_passed": 1,
+  "facts_total": 1,
+  "evidence_kind": "review_document",
+  "commit_sha": "4a45a5c55afd679ce32db1f56f5999b2c6d3993b",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

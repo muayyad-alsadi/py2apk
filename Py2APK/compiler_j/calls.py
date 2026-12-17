@@ -13,6 +13,7 @@ from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
 from Py2APK.compiler_j.types import (
+    _BOX_METHODS,
     _DATACLASS_FIELD_TYPES,
     _JSON_DUMPS,
     _JSON_MODULE,
@@ -31,6 +32,7 @@ from Py2APK.compiler_j.types import (
     _list_element,
     _MethodSignature,
     _parse_function_type,
+    _return_opcode,
     _static_matches,
     math_method,
 )
@@ -49,7 +51,7 @@ def _best_signature(
         for item in candidates
         if len(item.parameters) == len(arguments)
         and all(
-            compiler._compatible(actual, wanted) or (actual == "I" and wanted == "J")
+            compiler._argument_compatible(actual, wanted)
             for actual, wanted in zip(arguments, item.parameters, strict=True)
         )
     ]
@@ -149,7 +151,7 @@ def _types_match(
     arguments: tuple[str, ...],
 ) -> bool:
     return len(parameters) == len(arguments) and all(
-        compiler._compatible(actual, wanted) or (actual == "I" and wanted == "J")
+        compiler._argument_compatible(actual, wanted)
         for actual, wanted in zip(arguments, parameters, strict=True)
     )
 
@@ -776,8 +778,10 @@ class _CallsMixin(_CompilerBase):
     def _builtin_call_body(self, node: ast.Call) -> str:
         if not isinstance(node.func, ast.Name):
             raise self.error(node, "call target must be a known constructor or method")
-        _guard_builtin_keywords(self, node)
         name = node.func.id
+        if name == "anext":
+            return self._emit_anext_call(node)
+        _guard_builtin_keywords(self, node)
         if name == "cast":
             return self._emit_cast(node)
         types = self._argument_types(node)
@@ -820,6 +824,9 @@ class _CallsMixin(_CompilerBase):
             )
             if signature is not None:
                 return self.class_internal, name, signature
+        bound = self._module_static_binding(name, types, call)
+        if bound is not None:
+            return bound
         imported = self.imported_functions.get(name)
         if imported is None:
             return None
@@ -839,6 +846,27 @@ class _CallsMixin(_CompilerBase):
         if signature is None:
             return None
         return owner, method, signature
+
+    def _module_static_binding(
+        self,
+        name: str,
+        types: tuple[str, ...],
+        call: ast.Call | None,
+    ) -> tuple[str, str, _MethodSignature] | None:
+        if "/" not in self.class_internal:
+            return None
+        module_owner = self.class_internal.rsplit("/", 1)[0]
+        module_type = self.project.get(module_owner)
+        if module_type is None or name not in module_type.methods:
+            return None
+        if module_type.methods[name].opcode != "invokestatic":
+            return None
+        signature = self._find_method(
+            module_owner, name, types, static=True, call=call
+        )
+        if signature is None:
+            return None
+        return module_owner, name, signature
 
     def _math_signature(
         self,
@@ -917,6 +945,8 @@ class _CallsMixin(_CompilerBase):
         name = node.func.id
         if name == "cast" and len(node.args) == 2:
             return self._cast_descriptor(node)
+        if name == "anext":
+            return self._type_anext_call(node)
         types = self._argument_types(node)
         bound = self._static_binding(name, types, node)
         if bound is not None:
@@ -1030,25 +1060,7 @@ class _CallsMixin(_CompilerBase):
         if not isinstance(node.func, ast.Attribute):
             return self._builtin_call(node)
         if self._is_super_call(node.func.value):
-            signature = self._find_method(
-                self.super_internal,
-                node.func.attr,
-                self._argument_types(node),
-                static=False,
-                call=node,
-            )
-            if signature is None:
-                raise self.error(
-                    node, f"unknown super call {self.super_internal}.{node.func.attr}"
-                )
-            self._instruction("aload_0")
-            self._emit_arguments(
-                node, signature.parameters, _ordered_exprs(self, node, signature)
-            )
-            self._instruction(
-                f"invokespecial {signature.owner or self.super_internal}/{node.func.attr}{signature.descriptor}"
-            )
-            return signature.result
+            return _lower_super_call(self, node, node.func.attr)
         receiver_type = self._expression(node.func.value)
         if receiver_type == "[B":
             return _lower_bytes_call(self, node)
@@ -1102,7 +1114,7 @@ class _CallsMixin(_CompilerBase):
         return _descriptor(owner)
 
     def _argument_types(self, node: ast.Call) -> tuple[str, ...]:
-        return tuple(self._type_of(argument) for argument in node.args)
+        return tuple(self._argument_type(argument) for argument in node.args)
 
     def _type_of_constant(self, node: ast.Constant) -> str | None:
         value = node.value
@@ -1449,7 +1461,7 @@ class _CallsMixin(_CompilerBase):
         if isinstance(argument, ast.Lambda) or self._is_method_reference(argument):
             self._emit_listener(argument, wanted)
             return
-        actual = self._expression(argument)
+        actual = self._expression_expected(argument, wanted)
         element = _list_element(actual)
         if element is not None and wanted == _array_descriptor(element):
             if not element.startswith(("L", "[")):
@@ -1462,10 +1474,75 @@ class _CallsMixin(_CompilerBase):
         if widen is not None:
             self._instruction(widen)
             actual = wanted
+        if wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS:
+            self._box(actual)
+            actual = wanted
         if not self._compatible(actual, wanted):
             raise self.error(
                 argument, f"argument has type {actual}, expected {wanted}"
             )
+
+
+def _super_bridge(
+    compiler: _CallsMixin, name: str, signature: _MethodSignature
+) -> str:
+    target = signature.owner or compiler.super_internal
+    key = (name, signature.parameters, signature.result, target)
+    existing = compiler.super_bridges.get(key)
+    if existing is not None:
+        return existing
+    bridge = f"$super${name}${len(compiler.super_bridges) + 1}"
+    compiler.super_bridges[key] = bridge
+    compiler.lines.append(f".method public {bridge}{signature.descriptor}")
+    compiler.lines.append("    .limit stack 32")
+    locals_count = 1
+    for descriptor in signature.parameters:
+        locals_count += 2 if descriptor in {"D", "J"} else 1
+    compiler.lines.append(f"    .limit locals {max(locals_count, 1)}")
+    compiler.lines.append("    aload_0")
+    slot = 1
+    for descriptor in signature.parameters:
+        compiler.lines.append(f"    {compiler._load_opcode(descriptor)} {slot}")
+        slot += 2 if descriptor in {"D", "J"} else 1
+    compiler.lines.append(f"    invokespecial {target}/{name}{signature.descriptor}")
+    compiler.lines.append(f"    {_return_opcode(signature.result)}")
+    compiler.lines.append(".end method")
+    compiler.lines.append("")
+    return bridge
+
+
+def _lower_super_call(
+    compiler: _CallsMixin, node: ast.Call, name: str
+) -> str:
+    signature = compiler._find_method(
+        compiler.super_internal,
+        name,
+        compiler._argument_types(node),
+        static=False,
+        call=node,
+    )
+    if signature is None:
+        raise compiler.error(
+            node, f"unknown super call {compiler.super_internal}.{name}"
+        )
+    if compiler.lambda_body:
+        compiler._load_local("self")
+        compiler._emit_arguments(
+            node, signature.parameters, _ordered_exprs(compiler, node, signature)
+        )
+        bridge = _super_bridge(compiler, name, signature)
+        compiler._instruction(
+            f"invokevirtual {compiler.class_internal}/{bridge}{signature.descriptor}"
+        )
+    else:
+        compiler._instruction("aload_0")
+        compiler._emit_arguments(
+            node, signature.parameters, _ordered_exprs(compiler, node, signature)
+        )
+        compiler._instruction(
+            f"invokespecial {signature.owner or compiler.super_internal}/{name}{signature.descriptor}"
+        )
+    return signature.result
 
 
 def _local_function_signature(

@@ -49,9 +49,7 @@ def _safe(code: int) -> bool:
         return True
     if code == 95:
         return True
-    if code == 126:
-        return True
-    return False
+    return code == 126
 
 
 def _digit(value: int) -> str:

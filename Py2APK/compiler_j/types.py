@@ -38,6 +38,11 @@ class LocalType:
     constructor_names: tuple[str, ...] = ()
     constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
     is_dataclass: bool = False
+    promises: dict[str, str] = field(default_factory=dict)
+    # Synthetic ``Class$agen$N`` internal name -> yielded JVM element type.
+    async_generators: dict[str, str] = field(default_factory=dict)
+    # Sync method name -> element type for AsyncIterator[T]/AsyncIterable[T].
+    async_iter_returns: dict[str, str] = field(default_factory=dict)
 
 
 _STRING = "Ljava/lang/String;"
@@ -130,6 +135,7 @@ _BUILTIN_TYPES = {
     "bool": "Z",
     "float": "F",
     "double": "D",
+    "long": "J",
     "str": _STRING,
     "bytes": "[B",
     "None": "V",
@@ -338,6 +344,16 @@ _JAVA_ITERATOR = "java/util/Iterator"
 
 _PY2APK_CALLABLE = "py2apk/Callable"
 
+_PY2APK_PROMISE = "py2apk/Promise"
+
+_PY2APK_ASYNC_ITERATOR = "py2apk/AsyncIterator"
+
+_PY2APK_ASYNC_ITERABLE = "py2apk/AsyncIterable"
+
+_ASYNC_ITERATOR_DESCRIPTOR = "Lpy2apk/AsyncIterator;"
+
+_ASYNC_ITERABLE_DESCRIPTOR = "Lpy2apk/AsyncIterable;"
+
 _FN_PREFIX = "py2apk$fn$"
 
 _DESCRIPTOR_PRIMITIVES = frozenset("ZIFDJVBCS")
@@ -516,6 +532,34 @@ def _parse_function_type(
 def _is_function_type(descriptor: str) -> bool:
     """Return whether ``descriptor`` names a canonical function base class."""
     return _parse_function_type(descriptor) is not None
+
+
+def _matches_imported_ref(
+    node: ast.expr, imports: dict[str, str], internal: str
+) -> bool:
+    if isinstance(node, ast.Name):
+        return imports.get(node.id) == internal
+    if isinstance(node, ast.Attribute):
+        dotted = imports.get(ast.unparse(node))
+        if dotted is not None:
+            return dotted == internal
+        owner = ast.unparse(node.value)
+        module_owner = imports.get(f"__mod__:{owner}")
+        if module_owner is not None:
+            return f"{module_owner}/{node.attr}" == internal
+    return False
+
+
+def _is_promise_ref(node: ast.expr, imports: dict[str, str]) -> bool:
+    return _matches_imported_ref(node, imports, _PY2APK_PROMISE)
+
+
+def _async_interface_ref(node: ast.expr, imports: dict[str, str]) -> str | None:
+    if _matches_imported_ref(node, imports, _PY2APK_ASYNC_ITERATOR):
+        return _PY2APK_ASYNC_ITERATOR
+    if _matches_imported_ref(node, imports, _PY2APK_ASYNC_ITERABLE):
+        return _PY2APK_ASYNC_ITERABLE
+    return None
 
 
 def _callable_parts(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from Py2APK.cli_fetch_platform import cache_root
@@ -74,8 +75,12 @@ _INPUT_STREAM = "Ljava/io/InputStream;"
 _OUTPUT_STREAM = "Ljava/io/OutputStream;"
 
 _RUNTIME_CLASSES = (
+    ("java/lang/Object", None, 0),
     ("java/lang/Throwable", "java/lang/Object", 0),
     ("java/lang/Exception", "java/lang/Throwable", 0),
+    ("java/lang/RuntimeException", "java/lang/Exception", 0),
+    ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+    ("java/util/NoSuchElementException", "java/lang/RuntimeException", 0),
     ("java/io/IOException", "java/lang/Exception", 0),
     ("java/io/InputStream", "java/lang/Object", 0),
     ("java/io/BufferedInputStream", "java/io/FilterInputStream", 0),
@@ -91,7 +96,28 @@ _RUNTIME_CLASSES = (
     ("java/io/FilterOutputStream", "java/io/OutputStream", 0),
     ("java/util/zip/DeflaterOutputStream", "java/io/FilterOutputStream", 0),
     ("java/util/zip/GZIPOutputStream", "java/util/zip/DeflaterOutputStream", 0),
+    ("java/lang/Thread", "java/lang/Object", 0),
+    ("java/lang/Runnable", "java/lang/Object", 1),
+    ("java/util/concurrent/ThreadFactory", "java/lang/Object", 1),
+    ("java/util/concurrent/Executor", "java/lang/Object", 1),
+    ("java/util/concurrent/ExecutorService", "java/lang/Object", 1),
+    ("java/util/concurrent/Future", "java/lang/Object", 1),
+    ("java/util/concurrent/Executors", "java/lang/Object", 0),
+    ("java/util/concurrent/Semaphore", "java/lang/Object", 0),
+    ("java/util/concurrent/atomic/AtomicBoolean", "java/lang/Object", 0),
 )
+
+_RUNTIME_INTERFACES = (
+    ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
+)
+
+_RUNTIME_EXTRA_METHODS = (
+    ("java/lang/NullPointerException", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+)
+
 
 _RUNTIME_METHODS = (
     ("java/lang/String", "valueOf", "I", _STRING, 1, "invokestatic"),
@@ -136,19 +162,36 @@ _RUNTIME_METHODS = (
     ("java/net/URLConnection", "getURL", "", "Ljava/net/URL;", 0, "invokevirtual"),
     ("java/net/HttpURLConnection", "getResponseCode", "", "I", 0, "invokevirtual"),
     ("java/net/HttpURLConnection", "disconnect", "", "V", 0, "invokevirtual"),
+    ("java/lang/Object", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/Thread", "<init>", "Ljava/lang/Runnable;", "V", 0, "invokespecial"),
+    ("java/lang/Thread", "setDaemon", "Z", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+    ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
+    *_RUNTIME_EXTRA_METHODS,
+    ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
+    ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+    ("java/util/concurrent/ThreadFactory", "newThread", "Ljava/lang/Runnable;", "Ljava/lang/Thread;", 0, "invokeinterface"),
+    ("java/util/concurrent/Future", "get", "", "Ljava/lang/Object;", 0, "invokeinterface"),
 )
 
 
 def _runtime_catalog(database: Path) -> None:
-    connection = sqlite3.connect(database)
-    connection.executescript(MEMBER_SCHEMA)
-    _ = connection.executemany(
-        "INSERT INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
-        _RUNTIME_CLASSES,
-    )
-    _ = connection.executemany(
-        "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
-        _RUNTIME_METHODS,
-    )
-    connection.commit()
-    connection.close()
+    with closing(sqlite3.connect(database)) as connection:
+        connection.executescript(MEMBER_SCHEMA)
+        _ = connection.executemany(
+            "INSERT INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+            _RUNTIME_CLASSES,
+        )
+        _ = connection.executemany(
+            "INSERT INTO class_interfaces (owner, interface) VALUES (?, ?)",
+            _RUNTIME_INTERFACES,
+        )
+        _ = connection.executemany(
+            "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
+            _RUNTIME_METHODS,
+        )
+        connection.commit()
