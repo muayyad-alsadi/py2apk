@@ -122,3 +122,8 @@ through reflection, so those classes must be kept explicitly.
   `just lint`, and full unit suite. Update `docs/interals.md` with a short
   note that `Py2APK/r8_rules.py` produces `.py2apk/r8.pro` keep rules, but
   do not describe it as active build behavior until `r8-jar`.
+
+## Git Pin Points
+- goal claimed: `35e776e`
+- goal first verification passed: `2619b9e`
+- goal last verification passed: `2619b9e`
