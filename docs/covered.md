@@ -33,6 +33,16 @@ A field is an annotated name with no initializer. Assign it in
 `onCreate` or `__init__`. One base is allowed. If that base is an
 interface, the class implements it.
 
+A class `__init__` can call `super().__init__(...)` as its first
+statement to invoke the direct Java or project base constructor. When
+that call is present, the compiler omits the implicit no-arg
+`super().__init__()`. Constructor lookup inspects only the direct base
+class; inherited constructors are not searched. Project base calls
+support positional arguments, keyword arguments, and dataclass defaults.
+A generated default constructor or an explicit `__init__` without a
+first-statement `super().__init__(...)` validates that the direct base
+accepts zero arguments.
+
 `@dataclass` (also `@dataclass()` and `@dataclasses.dataclass` after
 `from dataclasses import dataclass` or `import dataclasses`) lowers at
 compile time without compiling host `dataclasses.py`. Annotated `str`,

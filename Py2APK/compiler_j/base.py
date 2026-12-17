@@ -219,6 +219,7 @@ class _CompilerCore:
         self.imported_functions: dict[str, tuple[str, str]] = {}
         self.imported_constants: dict[str, tuple[str, str, str]] = {}
         self.math_force_double: set[str] = set()
+        self._pending_super_init: ast.Call | None = None
 
     def error(self, node: ast.AST, message: str) -> JasminCompilerError:
         line = getattr(node, "lineno", "?")
@@ -846,6 +847,9 @@ class _CompilerCore:
         call: ast.Call | None = None,
     ) -> _MethodSignature | None:
         raise NotImplementedError((owner, name, arguments, static, call))
+
+    def _validate_implicit_super_init(self, node: ast.AST) -> None:
+        raise NotImplementedError(node)
 
     def _generator_method(
         self,

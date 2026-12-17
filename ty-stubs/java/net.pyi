@@ -1,8 +1,13 @@
+from typing import overload
+
 from java.io import InputStream, IOException, OutputStream
 from java.lang import Object
 
 class UnknownHostException(IOException):
-    def __init__(self, message: str = "") -> None: ...
+    @overload
+    def __init__(self) -> None: ...
+    @overload
+    def __init__(self, message: str) -> None: ...
 
 class InetAddress(Object):
     @staticmethod

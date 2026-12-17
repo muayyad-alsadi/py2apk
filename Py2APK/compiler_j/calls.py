@@ -188,18 +188,52 @@ def _types_match(
     )
 
 
+def _direct_catalog_constructor(
+    compiler: _CompilerBase,
+    owner: str,
+    arguments: tuple[str, ...],
+    *,
+    call: ast.Call | None = None,
+) -> _MethodSignature | None:
+    candidates = _catalog_signatures(compiler, owner, "<init>", static=False)
+    previous_call = compiler._keyword_call
+    previous_failures = compiler._keyword_failures
+    compiler._keyword_call = call
+    compiler._keyword_failures = []
+    try:
+        found = _select_signature(compiler, candidates, arguments)
+    finally:
+        failure = compiler._keyword_failures
+        compiler._keyword_call = previous_call
+        compiler._keyword_failures = previous_failures
+    if found is None and failure and call is not None and call.keywords:
+        raise compiler.error(call, _failure_message(failure[0]))
+    if found is not None and call is not None:
+        _reject_newer_api(compiler, call, "<init>", found)
+    return found
+
+
+def _direct_constructor(
+    compiler: _CompilerBase, owner: str, node: ast.Call
+) -> tuple[_MethodSignature, dict[str, ast.Constant] | None] | None:
+    local = _project_constructor(compiler.project, owner)
+    if local is not None:
+        return local, local.parameter_defaults
+    signature = _direct_catalog_constructor(
+        compiler, owner, compiler._argument_types(node), call=node
+    )
+    if signature is None:
+        return None
+    return signature, None
+
+
 def _bound_constructor(
     compiler: _CompilerBase, owner: str, node: ast.Call
 ) -> _MethodSignature:
-    local = _project_constructor(compiler.project, owner)
-    if local is not None:
-        return local
-    signature = compiler._find_method(
-        owner, "<init>", compiler._argument_types(node), static=False, call=node
-    )
-    if signature is None:
+    found = _direct_constructor(compiler, owner, node)
+    if found is None:
         raise compiler.error(node, f"unknown constructor {owner}")
-    return signature
+    return found[0]
 
 
 def _reject_newer_member(
@@ -215,7 +249,7 @@ def _reject_newer_member(
 
 def _reject_newer_api(
     compiler: _CompilerBase,
-    node: ast.Call,
+    node: ast.AST,
     name: str,
     signature: _MethodSignature,
 ) -> None:
@@ -1228,6 +1262,11 @@ class _CallsMixin(_CompilerBase):
         if self._is_type_reference(node.func):
             return _descriptor(self._resolve_type_name(node.func))
         if isinstance(node.func, ast.Attribute):
+            if self._is_super_call(node.func.value) and node.func.attr == "__init__":
+                raise self.error(
+                    node,
+                    "super().__init__() is only allowed as the first statement of __init__",
+                )
             typed = _type_string_call(self, node)
             if typed is not None:
                 return typed
@@ -1428,6 +1467,28 @@ class _CallsMixin(_CompilerBase):
             _reject_newer_api(self, call, name, found)
         return found
 
+    def _validate_implicit_super_init(self, node: ast.AST) -> None:
+        owner = self.super_internal
+        local = self.project.get(owner)
+        if local is not None:
+            if local.constructor:
+                raise self.error(
+                    node,
+                    f"base class {owner} requires constructor arguments; "
+                    "call super().__init__(...)",
+                )
+            return
+        if not _catalog_signatures(self, owner, "<init>", static=False):
+            return
+        found = _direct_catalog_constructor(self, owner, (), call=None)
+        if found is None:
+            raise self.error(
+                node,
+                f"base class {owner} has no no-arg constructor; "
+                "call super().__init__(...)",
+            )
+        _reject_newer_api(self, node, "<init>", found)
+
     def _search_method(
         self,
         owner: str,
@@ -1549,9 +1610,33 @@ def _super_bridge(
     return bridge
 
 
+def _lower_super_init(compiler: _CallsMixin, node: ast.Call) -> str:
+    if compiler.lambda_body or node is not compiler._pending_super_init:
+        raise compiler.error(
+            node,
+            "super().__init__() is only allowed as the first statement of __init__",
+        )
+    compiler._pending_super_init = None
+    found = _direct_constructor(compiler, compiler.super_internal, node)
+    if found is None:
+        raise compiler.error(
+            node, f"unknown super constructor {compiler.super_internal}"
+        )
+    signature, defaults = found
+    ordered = _ordered_named(compiler, node, signature.parameter_names, defaults)
+    compiler._instruction("aload_0")
+    compiler._emit_arguments(node, signature.parameters, ordered)
+    compiler._instruction(
+        f"invokespecial {compiler.super_internal}/<init>{signature.descriptor}"
+    )
+    return "V"
+
+
 def _lower_super_call(
     compiler: _CallsMixin, node: ast.Call, name: str
 ) -> str:
+    if name == "__init__":
+        return _lower_super_init(compiler, node)
     signature = compiler._find_method(
         compiler.super_internal,
         name,

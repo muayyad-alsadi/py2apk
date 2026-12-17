@@ -57,6 +57,28 @@ from Py2APK.compiler_j.types import (
 )
 
 
+def _first_super_init(body: list[ast.stmt]) -> ast.Call | None:
+    if not body or not isinstance(body[0], ast.Expr):
+        return None
+    call = body[0].value
+    if (
+        not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Attribute)
+        or call.func.attr != "__init__"
+    ):
+        return None
+    receiver = call.func.value
+    if (
+        isinstance(receiver, ast.Call)
+        and isinstance(receiver.func, ast.Name)
+        and receiver.func.id == "super"
+        and not receiver.args
+        and not receiver.keywords
+    ):
+        return call
+    return None
+
+
 def _json_getter(descriptor: str) -> tuple[str, str, bool]:
     if descriptor == _STRING:
         return "getString", _STRING, False
@@ -1318,10 +1340,19 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         )
         self._classify_lists(node.body)
 
-        if constructor:
+        super_init = _first_super_init(node.body) if constructor else None
+        if constructor and super_init is None:
             self.instructions.extend(self._implicit_super_init(node))
-        for statement in node.body:
-            self._statement(statement)
+        for index, statement in enumerate(node.body):
+            if index == 0 and super_init is not None:
+                previous = self._pending_super_init
+                self._pending_super_init = super_init
+                try:
+                    self._statement(statement)
+                finally:
+                    self._pending_super_init = previous
+            else:
+                self._statement(statement)
         if signature.result == "V":
             self._instruction("return")
         else:
@@ -1376,6 +1407,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         owner = self.super_internal
         signature = _project_constructor(self.project, owner)
         if signature is None:
+            self._validate_implicit_super_init(node)
             return ["    aload_0", f"    invokespecial {owner}/<init>()V"]
         values = [
             signature.parameter_defaults.get(name)

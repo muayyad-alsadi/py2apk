@@ -180,6 +180,17 @@ _RUNTIME_FORMAT_METHODS = (
     ("java/lang/Math", "abs", "D", "D", 1, "invokestatic"),
 )
 
+_RUNTIME_EXCEPTION_METHODS = (
+    ("java/lang/Throwable", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/Throwable", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/lang/Exception", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/Exception", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/lang/RuntimeException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/RuntimeException", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/io/IOException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/io/IOException", "<init>", _STRING, "V", 0, "invokespecial"),
+)
+
 _RUNTIME_EXTRA_METHODS = (
     ("java/lang/NullPointerException", "<init>", _STRING, "V", 0, "invokespecial"),
     ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
@@ -242,7 +253,7 @@ _RUNTIME_METHODS = (
     ("java/util/zip/GZIPOutputStream", "<init>", _OUTPUT_STREAM, "V", 0, "invokespecial"),
     ("java/util/zip/GZIPOutputStream", "write", "[BII", "V", 0, "invokevirtual"),
     ("java/util/zip/GZIPOutputStream", "close", "", "V", 0, "invokevirtual"),
-    ("java/io/IOException", "<init>", _STRING, "V", 0, "invokespecial"),
+    *_RUNTIME_EXCEPTION_METHODS,
     ("java/io/BufferedInputStream", "<init>", _INPUT_STREAM, "V", 0, "invokespecial"),
     ("java/net/URL", "<init>", _STRING, "V", 0, "invokespecial"),
     ("java/net/URL", "openConnection", "", "Ljava/net/URLConnection;", 0, "invokevirtual"),
