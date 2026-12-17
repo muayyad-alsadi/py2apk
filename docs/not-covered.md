@@ -99,7 +99,25 @@ text = tmpl % count
 fields outside width and precision, `%(name)s` mapping formatting, `*` width
 or precision, dynamic `%` templates, `%b`, formatting `bytes`, and `!r`/`!a`
 (or `%r`/`%a`) for floats, bytes, objects, arrays, or tuples are rejected.
-No-spec `float`/`double` text keeps Java `StringBuilder.append` output.
+No-spec `float`/`double` text keeps Java `StringBuilder.append` output, and
+`!s` and `%s` on `float`/`double` keep Java `String.valueOf` text (`1.0E7`,
+not `10000000.0`).
+
+A literal width or precision above 1000000 is rejected at compile time. A
+nested width or precision above 1000000 raises `IllegalArgumentException` at
+run time. Python has no such limit.
+
+An omitted-type float spec, such as `f"{rate:20}"`, uses the Python `repr`
+layout. The digits come from `Double.toString`. A `float` value first widens
+through `Float.toString`, so `0.1` prints as `0.1`. These digits are the
+shortest on JDK 19 and newer. An older runtime, such as some Android
+versions, can print more digits for some values. For a subnormal value, Java
+prints at least two digits (`4.9e-324`, not `5e-324`).
+
+`!r`, `!a`, `%r`, and `%a` escape the characters that Python's
+`str.isprintable` rejects. The check uses `Character.getType`. For a code
+point that one Unicode version assigns and the other does not, the escape
+can differ from CPython.
 
 ## Calls and types that are not aliases
 

@@ -14,6 +14,7 @@ from java.lang import (
     Character,
     Double,
     Exception,  # noqa: A004
+    Float,
     IllegalArgumentException,
     Integer,
     NullPointerException,
@@ -175,6 +176,9 @@ def fmt_bool(value: bool) -> str:
 def fmt_nonneg(value: int) -> int:
     if value < 0:
         raise IllegalArgumentException("format width or precision must be non-negative")
+    # Same bound as FORMAT_SIZE_LIMIT in Py2APK/compiler_j/types.py.
+    if value > 1000000:
+        raise IllegalArgumentException("format width or precision exceeds 1000000")
     return value
 
 
@@ -251,6 +255,17 @@ def fmt_str(value: str, fill: str, align: str, width: int, precision: int) -> st
     return fmt_pad(text, "", fill, align, width)
 
 
+def _is_printable(code_point: int) -> bool:
+    """Python ``str.isprintable`` for one code point, from Java's Unicode tables."""
+    if code_point == 32:
+        return True
+    kind = Character.getType(code_point)
+    # Character.getType: 0 Cn, 12 Zs, 13 Zl, 14 Zp, 15 Cc, 16 Cf, 18 Co, 19 Cs.
+    if kind == 0 or kind == 18 or kind == 19:
+        return False
+    return kind < 12 or kind > 16
+
+
 def fmt_repr_str(value: str, ascii_only: bool) -> str:
     j_val = cast(String, value)
     quote = "'"
@@ -273,12 +288,7 @@ def fmt_repr_str(value: str, ascii_only: bool) -> str:
             out.append("\\r")
         elif cp == 39 and quote == "'":
             out.append("\\'")
-        elif (
-            cp < 32
-            or cp == 127
-            or (ascii_only and cp > 126)
-            or (not ascii_only and cp >= 128 and Character.isISOControl(cp))
-        ):
+        elif (ascii_only and cp > 126) or not _is_printable(cp):
             _append_hex_escape(out, cp)
         else:
             out.appendCodePoint(cp)
@@ -434,26 +444,85 @@ def _strip_g_zeros(text: str) -> str:
     return j_man.substring(0, end) + exponent
 
 
-def _format_double_default(mag: double) -> str:
-    raw = Double.toString(mag)
+def _double_digits(raw: str) -> str:
+    """Significant digits of ``Double.toString`` text, without dot or exponent."""
     j_raw = cast(String, raw)
     exp_pos = j_raw.indexOf("E")
-    if exp_pos < 0:
-        return raw
-    mantissa = j_raw.substring(0, exp_pos)
-    exp_str = j_raw.substring(exp_pos + 1, j_raw.length())
-    j_man = cast(String, mantissa)
-    if j_man.endsWith(".0"):
-        mantissa = j_man.substring(0, j_man.length() - 2)
-    j_exp = cast(String, exp_str)
-    exp_sign = "+"
-    exp_digits = exp_str
-    if j_exp.startsWith("-"):
-        exp_sign = "-"
-        exp_digits = j_exp.substring(1, j_exp.length())
-    if len(exp_digits) == 1:
-        exp_digits = "0" + exp_digits
-    return mantissa + "e" + exp_sign + exp_digits
+    end = j_raw.length() if exp_pos < 0 else exp_pos
+    dot = j_raw.indexOf(".")
+    joined = j_raw.substring(0, dot) + j_raw.substring(dot + 1, end)
+    j_all = cast(String, joined)
+    start = 0
+    stop = j_all.length()
+    while start < stop and j_all.substring(start, start + 1) == "0":
+        start = start + 1
+    while stop > start and j_all.substring(stop - 1, stop) == "0":
+        stop = stop - 1
+    if start == stop:
+        return "0"
+    return j_all.substring(start, stop)
+
+
+def _double_point(raw: str) -> int:
+    """Decimal point position of the significant digits in ``Double.toString`` text."""
+    j_raw = cast(String, raw)
+    exp_pos = j_raw.indexOf("E")
+    if exp_pos >= 0:
+        return Integer.parseInt(j_raw.substring(exp_pos + 1, j_raw.length())) + 1
+    dot = j_raw.indexOf(".")
+    if not j_raw.startsWith("0."):
+        return dot
+    index = dot + 1
+    length = j_raw.length()
+    while index < length and j_raw.substring(index, index + 1) == "0":
+        index = index + 1
+    if index == length:
+        return 1
+    return dot + 1 - index
+
+
+def _scientific_text(digits: str, exp10: int) -> str:
+    j_digits = cast(String, digits)
+    out = StringBuilder()
+    out.append(j_digits.substring(0, 1))
+    if j_digits.length() > 1:
+        out.append(".")
+        out.append(j_digits.substring(1, j_digits.length()))
+    out.append("e-" if exp10 < 0 else "e+")
+    mag = -exp10 if exp10 < 0 else exp10
+    if mag < 10:
+        out.append("0")
+    out.append(Integer.toString(mag))
+    return out.toString()
+
+
+def _python_float_text(digits: str, point: int) -> str:
+    """Python ``repr`` layout: fixed for 1e-4 <= x < 1e16, else scientific."""
+    exp10 = point - 1
+    if exp10 < -4 or exp10 >= 16:
+        return _scientific_text(digits, exp10)
+    j_digits = cast(String, digits)
+    count = j_digits.length()
+    out = StringBuilder()
+    if point <= 0:
+        out.append("0.")
+        _append_repeat(out, "0", -point)
+        out.append(digits)
+        return out.toString()
+    if point >= count:
+        out.append(digits)
+        _append_repeat(out, "0", point - count)
+        out.append(".0")
+        return out.toString()
+    out.append(j_digits.substring(0, point))
+    out.append(".")
+    out.append(j_digits.substring(point, count))
+    return out.toString()
+
+
+def _format_double_default(mag: double) -> str:
+    raw = Double.toString(mag)
+    return _python_float_text(_double_digits(raw), _double_point(raw))
 
 
 def _format_double_finite(
@@ -591,6 +660,11 @@ def fmt_float_to_int(value: double) -> int:
     if Double.isNaN(value) or Double.isInfinite(value):
         raise IllegalArgumentException("cannot convert non-finite float to int")
     return int(value)
+
+
+def fmt_f2d(value: float) -> double:
+    """Widen a ``float`` through its shortest decimal text, as Python reads it."""
+    return Double.parseDouble(Float.toString(value))
 
 
 def submit(task: Runnable) -> None:

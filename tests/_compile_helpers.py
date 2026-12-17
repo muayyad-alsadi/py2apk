@@ -17,6 +17,7 @@ from Py2APK.compiler_j import (
     index_project_types,
 )
 from Py2APK.jar_index import MEMBER_SCHEMA, JarCatalog
+from Py2APK.stdlib_cache import _RUNTIME_FORMAT_METHODS
 
 T = TypeVar("T")
 
@@ -310,32 +311,8 @@ def _math_double_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
 
 
 def _format_runtime_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
-    string = "Ljava/lang/String;"
-    builder = "Ljava/lang/StringBuilder;"
-    locale = "Ljava/util/Locale;"
-    return (
-        ("java/lang/IllegalArgumentException", "<init>", string, "V", 0, "invokespecial"),
-        ("java/lang/String", "format", locale + string + "[Ljava/lang/Object;", string, 1, "invokestatic"),
-        ("java/lang/String", "valueOf", "D", string, 1, "invokestatic"),
-        ("java/lang/String", "codePointAt", "I", "I", 0, "invokevirtual"),
-        ("java/lang/String", "codePointCount", "II", "I", 0, "invokevirtual"),
-        ("java/lang/String", "offsetByCodePoints", "II", "I", 0, "invokevirtual"),
-        ("java/lang/String", "indexOf", string + "I", "I", 0, "invokevirtual"),
-        ("java/lang/String", "startsWith", string, "Z", 0, "invokevirtual"),
-        ("java/lang/String", "toUpperCase", locale, string, 0, "invokevirtual"),
-        ("java/lang/StringBuilder", "appendCodePoint", "I", builder, 0, "invokevirtual"),
-        ("java/lang/Character", "charCount", "I", "I", 1, "invokestatic"),
-        ("java/lang/Character", "isISOControl", "I", "Z", 1, "invokestatic"),
-        ("java/lang/Integer", "toString", "I", string, 1, "invokestatic"),
-        ("java/lang/Integer", "toBinaryString", "I", string, 1, "invokestatic"),
-        ("java/lang/Integer", "toOctalString", "I", string, 1, "invokestatic"),
-        ("java/lang/Integer", "toHexString", "I", string, 1, "invokestatic"),
-        ("java/lang/Double", "isNaN", "D", "Z", 1, "invokestatic"),
-        ("java/lang/Double", "isInfinite", "D", "Z", 1, "invokestatic"),
-        ("java/lang/Double", "compare", "DD", "I", 1, "invokestatic"),
-        ("java/lang/Double", "toString", "D", string, 1, "invokestatic"),
-        ("java/lang/Math", "abs", "D", "D", 1, "invokestatic"),
-    )
+    """The runtime format rows, shared so the test catalog cannot drift."""
+    return _RUNTIME_FORMAT_METHODS
 
 
 def _alias_catalog(database: Path) -> None:

@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.types import (
+    _LOCALE,
     _STRING,
     _STRING_BUILDER,
     FormatPlan,
@@ -20,11 +21,7 @@ from Py2APK.compiler_j.types import (
     _plan_format_spec,
 )
 
-_LOCALE_ROOT = "getstatic java/util/Locale/ROOT Ljava/util/Locale;"
-_STRING_FORMAT_LOCALE = (
-    "invokestatic java/lang/String/format"
-    "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"
-)
+_OBJECT_ARRAY = "[Ljava/lang/Object;"
 _FMT_STR_SIG = (
     "invokestatic py2apk/fmt_str"
     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/String;"
@@ -51,6 +48,9 @@ _FMT_REPR_STR_SIG = (
 )
 _FMT_NONNEG_SIG = "invokestatic py2apk/fmt_nonneg(I)I"
 _FMT_FLOAT_TO_INT_SIG = "invokestatic py2apk/fmt_float_to_int(D)I"
+_FMT_F2D_SIG = "invokestatic py2apk/fmt_f2d(F)D"
+_PERCENT_CODES = {"s": 115, "r": 114, "a": 97}
+_PERCENT_INT_CONVERSIONS = frozenset("diuoxX")
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,17 @@ class _FStringPiece:
     descriptor: str
     conversion: int = -1
     plan: FormatPlan | None = None
+
+
+@dataclass(frozen=True)
+class _HeldSpec:
+    """Locals that hold nested width and precision, already range-checked."""
+
+    width: str | None = None
+    precision: str | None = None
+
+
+_NO_HELD = _HeldSpec()
 
 
 class _ExprMixin(_CompilerBase):
@@ -267,7 +278,7 @@ class _ExprMixin(_CompilerBase):
 
     def _format_string(self, pieces: list[_FStringPiece]) -> str:
         pattern: list[str] = []
-        fields: list[tuple[ast.expr, str]] = []
+        fields: list[ast.expr] = []
         for piece in pieces:
             if (
                 isinstance(piece.value, ast.Constant)
@@ -283,18 +294,8 @@ class _ExprMixin(_CompilerBase):
                 else piece.plan.java_pattern
             )
             pattern.append(conv)
-            fields.append((piece.value, piece.descriptor))
-        self._instruction(_LOCALE_ROOT)
-        _ = self._constant(ast.Constant(value="".join(pattern)))
-        _ = self._constant(ast.Constant(value=len(fields)))
-        self._instruction("anewarray java/lang/Object")
-        for index, (value, _descriptor) in enumerate(fields):
-            self._instruction("dup")
-            _ = self._constant(ast.Constant(value=index))
-            self._box(self._expression(value))
-            self._instruction("aastore")
-        self._instruction(_STRING_FORMAT_LOCALE)
-        return _STRING
+            fields.append(piece.value)
+        return _emit_root_format(self, "".join(pattern), fields)
 
 
     def _conditional_type(self, node: ast.IfExp) -> str:
@@ -500,111 +501,180 @@ def _emit_conversion(compiler: _ExprMixin, conversion: int, descriptor: str) -> 
         compiler._instruction(_FMT_REPR_STR_SIG)
         return
     if descriptor in {"I", "F", "D"}:
-        compiler._instruction(
-            f"invokestatic java/lang/String/valueOf({descriptor})Ljava/lang/String;"
-        )
+        _emit_static_call(compiler, "java/lang/String", "valueOf", (descriptor,))
         return
     raise JasminCompilerError(f"cannot convert type {descriptor}")
 
 
-def _emit_spec_width(compiler: _ExprMixin, spec: FormatSpec) -> None:
-    if spec.width_expr is not None:
-        _ = compiler._expression(spec.width_expr)
-        compiler._instruction(_FMT_NONNEG_SIG)
-        return
-    compiler._emit_int(0 if spec.width is None else spec.width)
+def _emit_static_call(
+    compiler: _ExprMixin, owner: str, name: str, arguments: tuple[str, ...]
+) -> None:
+    """Call a static Java method that the project's ``jars.db`` lists."""
+    signature = compiler._require_method(owner, name, arguments, static=True)
+    declaring = signature.owner or owner
+    compiler._instruction(f"invokestatic {declaring}/{name}{signature.descriptor}")
 
 
-def _emit_spec_precision(compiler: _ExprMixin, spec: FormatSpec) -> None:
-    if spec.precision_expr is not None:
-        _ = compiler._expression(spec.precision_expr)
-        compiler._instruction(_FMT_NONNEG_SIG)
+def _emit_locale_root(compiler: _ExprMixin) -> None:
+    found = compiler.catalog.field("java/util/Locale", "ROOT")
+    if found is None or not found[1]:
+        raise JasminCompilerError("unknown static field java/util/Locale.ROOT")
+    compiler._instruction(f"getstatic java/util/Locale/ROOT {found[0]}")
+
+
+def _emit_root_format_call(compiler: _ExprMixin) -> None:
+    _emit_static_call(
+        compiler, "java/lang/String", "format", (_LOCALE, _STRING, _OBJECT_ARRAY)
+    )
+
+
+def _emit_root_format(
+    compiler: _ExprMixin, pattern: str, values: list[ast.expr]
+) -> str:
+    """``String.format(Locale.ROOT, pattern, values)``; values run left to right."""
+    _emit_locale_root(compiler)
+    _ = compiler._constant(ast.Constant(value=pattern))
+    _ = compiler._constant(ast.Constant(value=len(values)))
+    compiler._instruction("anewarray java/lang/Object")
+    for index, value in enumerate(values):
+        compiler._instruction("dup")
+        _ = compiler._constant(ast.Constant(value=index))
+        compiler._box(compiler._expression(value))
+        compiler._instruction("aastore")
+    _emit_root_format_call(compiler)
+    return _STRING
+
+
+def _emit_as_double(compiler: _ExprMixin, descriptor: str) -> None:
+    """Widen to ``D``. A ``float`` widens through its shortest decimal text."""
+    if descriptor in {"I", "Z"}:
+        compiler._instruction("i2d")
+    elif descriptor == "F":
+        compiler._instruction(_FMT_F2D_SIG)
+
+
+def _hold_spec_size(compiler: _ExprMixin, expr: ast.expr | None) -> str | None:
+    if expr is None:
+        return None
+    _ = compiler._expression(expr)
+    compiler._instruction(_FMT_NONNEG_SIG)
+    return compiler._hold_temp("I")
+
+
+def _hold_nested_spec(
+    compiler: _ExprMixin, spec: FormatSpec, descriptor: str
+) -> _HeldSpec:
+    """Store the value, then run nested width and precision once, left to right."""
+    if spec.width_expr is None and spec.precision_expr is None:
+        return _NO_HELD
+    value = compiler._hold_temp(descriptor)
+    width = _hold_spec_size(compiler, spec.width_expr)
+    precision = _hold_spec_size(compiler, spec.precision_expr)
+    compiler._load_local(value)
+    return _HeldSpec(width=width, precision=precision)
+
+
+def _emit_spec_size(
+    compiler: _ExprMixin, held: str | None, literal: int | None, default: int
+) -> None:
+    if held is not None:
+        compiler._load_local(held)
         return
-    compiler._emit_int(-1 if spec.precision is None else spec.precision)
+    compiler._emit_int(default if literal is None else literal)
+
+
+def _emit_pad_args(
+    compiler: _ExprMixin, spec: FormatSpec, held: _HeldSpec, default_align: str
+) -> None:
+    """Push fill, align, and width: the padding arguments every text helper takes."""
+    _ = compiler._constant(ast.Constant(value=spec.fill))
+    _ = compiler._constant(ast.Constant(value=spec.align or default_align))
+    _emit_spec_size(compiler, held.width, spec.width, 0)
+
+
+def _emit_str_helper(compiler: _ExprMixin, spec: FormatSpec, held: _HeldSpec) -> None:
+    _emit_pad_args(compiler, spec, held, "<")
+    _emit_spec_size(compiler, held.precision, spec.precision, -1)
+    compiler._instruction(_FMT_STR_SIG)
+
+
+def _emit_char_helper(
+    compiler: _ExprMixin, spec: FormatSpec, held: _HeldSpec, signature: str
+) -> None:
+    _emit_pad_args(compiler, spec, held, ">")
+    compiler._instruction(signature)
+
+
+def _emit_number_helper(
+    compiler: _ExprMixin, spec: FormatSpec, held: _HeldSpec, kind: str, signature: str
+) -> None:
+    """Push the shared ``fmt_int``/``fmt_float`` arguments after the value."""
+    _ = compiler._constant(ast.Constant(value=spec.fill))
+    _ = compiler._constant(ast.Constant(value=spec.align))
+    _ = compiler._constant(ast.Constant(value=spec.sign))
+    compiler._emit_int(1 if spec.alt else 0)
+    compiler._emit_int(1 if spec.zero else 0)
+    _emit_spec_size(compiler, held.width, spec.width, 0)
+    _ = compiler._constant(ast.Constant(value=spec.grouping))
+    _emit_spec_size(compiler, held.precision, spec.precision, -1)
+    _ = compiler._constant(ast.Constant(value=kind))
+    compiler._instruction(signature)
+
+
+def _emit_java_plan(compiler: _ExprMixin, pattern: str, descriptor: str) -> None:
+    """Wrap the value on the stack in ``String.format(Locale.ROOT, pattern, ...)``."""
+    compiler._box(descriptor)
+    compiler._instruction("iconst_1")
+    compiler._instruction("anewarray java/lang/Object")
+    compiler._instruction("dup_x1")
+    compiler._instruction("swap")
+    compiler._instruction("iconst_0")
+    compiler._instruction("swap")
+    compiler._instruction("aastore")
+    _emit_locale_root(compiler)
+    compiler._instruction("swap")
+    _ = compiler._constant(ast.Constant(value=pattern))
+    compiler._instruction("swap")
+    _emit_root_format_call(compiler)
 
 
 def _emit_plan_value(
-    compiler: _ExprMixin,
-    plan: FormatPlan,
-    descriptor: str,
+    compiler: _ExprMixin, plan: FormatPlan, descriptor: str, held: _HeldSpec
 ) -> None:
     spec = plan.spec
     if plan.kind == "java" and plan.java_pattern is not None:
-        compiler._box(descriptor)
-        compiler._instruction("iconst_1")
-        compiler._instruction("anewarray java/lang/Object")
-        compiler._instruction("dup_x1")
-        compiler._instruction("swap")
-        compiler._instruction("iconst_0")
-        compiler._instruction("swap")
-        compiler._instruction("aastore")
-        compiler._instruction(_LOCALE_ROOT)
-        compiler._instruction("swap")
-        _ = compiler._constant(ast.Constant(value=plan.java_pattern))
-        compiler._instruction("swap")
-        compiler._instruction(_STRING_FORMAT_LOCALE)
+        _emit_java_plan(compiler, plan.java_pattern, descriptor)
         return
     if plan.kind == "fmt_str":
-        _ = compiler._constant(ast.Constant(value=spec.fill))
-        _ = compiler._constant(ast.Constant(value=spec.align or "<"))
-        _emit_spec_width(compiler, spec)
-        _emit_spec_precision(compiler, spec)
-        compiler._instruction(_FMT_STR_SIG)
+        _emit_str_helper(compiler, spec, held)
         return
     if plan.kind == "fmt_char":
-        _ = compiler._constant(ast.Constant(value=spec.fill))
-        _ = compiler._constant(ast.Constant(value=spec.align or ">"))
-        _emit_spec_width(compiler, spec)
-        compiler._instruction(_FMT_CHAR_SIG)
+        _emit_char_helper(compiler, spec, held, _FMT_CHAR_SIG)
         return
     if plan.kind == "fmt_int":
-        _ = compiler._constant(ast.Constant(value=spec.fill))
-        _ = compiler._constant(ast.Constant(value=spec.align))
-        _ = compiler._constant(ast.Constant(value=spec.sign))
-        compiler._emit_int(1 if spec.alt else 0)
-        compiler._emit_int(1 if spec.zero else 0)
-        _emit_spec_width(compiler, spec)
-        _ = compiler._constant(ast.Constant(value=spec.grouping))
-        compiler._emit_int(-1)
-        _ = compiler._constant(ast.Constant(value=spec.type_code or "d"))
-        compiler._instruction(_FMT_INT_SIG)
+        _emit_number_helper(compiler, spec, held, spec.type_code or "d", _FMT_INT_SIG)
         return
-    if plan.kind == "fmt_float":
-        if descriptor in {"I", "Z"}:
-            compiler._instruction("i2d")
-        elif descriptor == "F":
-            compiler._instruction("f2d")
-        if spec.type_code == "%":
-            compiler._instruction("ldc2_w 100.0")
-            compiler._instruction("dmul")
-        _ = compiler._constant(ast.Constant(value=spec.fill))
-        _ = compiler._constant(ast.Constant(value=spec.align))
-        _ = compiler._constant(ast.Constant(value=spec.sign))
-        compiler._emit_int(1 if spec.alt else 0)
-        compiler._emit_int(1 if spec.zero else 0)
-        _emit_spec_width(compiler, spec)
-        _ = compiler._constant(ast.Constant(value=spec.grouping))
-        _emit_spec_precision(compiler, spec)
-        _ = compiler._constant(ast.Constant(value=spec.type_code))
-        compiler._instruction(_FMT_FLOAT_SIG)
-        return
-    raise JasminCompilerError(f"unsupported format plan {plan.kind!r}")
+    if plan.kind != "fmt_float":
+        raise JasminCompilerError(f"unsupported format plan {plan.kind!r}")
+    _emit_as_double(compiler, descriptor)
+    if spec.type_code == "%":
+        compiler._instruction("ldc2_w 100.0")
+        compiler._instruction("dmul")
+    _emit_number_helper(compiler, spec, held, spec.type_code, _FMT_FLOAT_SIG)
 
 
 def _emit_builder_piece(compiler: _ExprMixin, piece: _FStringPiece) -> str:
     if _is_literal_piece(piece) and isinstance(piece.value, ast.Constant):
         _ = compiler._constant(piece.value)
         return _STRING
-    if piece.plan is not None or piece.conversion != -1:
-        actual = compiler._expression(piece.value)
-        eff = actual
-        if piece.conversion != -1:
-            _emit_conversion(compiler, piece.conversion, actual)
-            eff = _STRING
-        if piece.plan is not None:
-            _emit_plan_value(compiler, piece.plan, eff)
-        return _STRING
     actual = compiler._expression(piece.value)
+    if piece.conversion != -1:
+        _emit_conversion(compiler, piece.conversion, actual)
+        actual = _STRING
+    if piece.plan is not None:
+        held = _hold_nested_spec(compiler, piece.plan.spec, actual)
+        _emit_plan_value(compiler, piece.plan, actual, held)
+        return _STRING
     if actual == "Z":
         compiler._instruction(_FMT_BOOL_SIG)
         return _STRING
@@ -712,69 +782,54 @@ def _percent_java_pattern(spec: PercentSpec, descriptor: str) -> str | None:
     return None
 
 
+def _percent_format_spec(spec: PercentSpec, *, numeric: bool) -> FormatSpec:
+    """Map ``%`` flags onto the format spec model the helpers share."""
+    left_align = "-" in spec.flags
+    sign = "+" if "+" in spec.flags else (" " if " " in spec.flags else "")
+    return FormatSpec(
+        align="<" if left_align else ("" if numeric else ">"),
+        sign=sign,
+        alt="#" in spec.flags,
+        zero="0" in spec.flags and not left_align,
+        width=spec.width,
+        precision=spec.precision,
+    )
+
+
 def _emit_percent_operand(
     compiler: _ExprMixin, spec: PercentSpec, operand: ast.expr
 ) -> None:
     actual = compiler._expression(operand)
     conv = spec.conversion
-    left_align = "-" in spec.flags
-    align = "<" if left_align else ">"
-    width = 0 if spec.width is None else spec.width
-    precision = -1 if spec.precision is None else spec.precision
-    if conv in {"s", "r", "a"}:
-        code = 115 if conv == "s" else (114 if conv == "r" else 97)
-        _emit_conversion(compiler, code, actual)
+    if conv in _PERCENT_CODES:
+        _emit_conversion(compiler, _PERCENT_CODES[conv], actual)
         if spec.width is not None or spec.precision is not None:
-            _ = compiler._constant(ast.Constant(value=" "))
-            _ = compiler._constant(ast.Constant(value=align))
-            compiler._emit_int(width)
-            compiler._emit_int(precision)
-            compiler._instruction(_FMT_STR_SIG)
+            text_spec = _percent_format_spec(spec, numeric=False)
+            _emit_str_helper(compiler, text_spec, _NO_HELD)
         return
     if conv == "c":
-        _ = compiler._constant(ast.Constant(value=" "))
-        _ = compiler._constant(ast.Constant(value=align))
-        compiler._emit_int(width)
-        compiler._instruction(
-            _FMT_PCT_CHAR_STR_SIG if actual == _STRING else _FMT_CHAR_SIG
-        )
+        signature = _FMT_PCT_CHAR_STR_SIG if actual == _STRING else _FMT_CHAR_SIG
+        text_spec = _percent_format_spec(spec, numeric=False)
+        _emit_char_helper(compiler, text_spec, _NO_HELD, signature)
         return
-    zero = "0" in spec.flags and not left_align
-    sign = "+" if "+" in spec.flags else (" " if " " in spec.flags else "")
-    alt = "#" in spec.flags
-    num_align = "<" if left_align else ""
-    if conv in {"d", "i", "u", "o", "x", "X"}:
-        if actual == "F":
-            compiler._instruction("f2d")
-            compiler._instruction(_FMT_FLOAT_TO_INT_SIG)
-        elif actual == "D":
-            compiler._instruction(_FMT_FLOAT_TO_INT_SIG)
-        int_kind = "d" if conv in {"d", "i", "u"} else conv
-        _ = compiler._constant(ast.Constant(value=" "))
-        _ = compiler._constant(ast.Constant(value=num_align))
-        _ = compiler._constant(ast.Constant(value=sign))
-        compiler._emit_int(1 if alt else 0)
-        compiler._emit_int(1 if zero else 0)
-        compiler._emit_int(width)
-        _ = compiler._constant(ast.Constant(value=""))
-        compiler._emit_int(precision)
-        _ = compiler._constant(ast.Constant(value=int_kind))
-        compiler._instruction(_FMT_INT_SIG)
+    number_spec = _percent_format_spec(spec, numeric=True)
+    if conv not in _PERCENT_INT_CONVERSIONS:
+        _emit_as_double(compiler, actual)
+        _emit_number_helper(compiler, number_spec, _NO_HELD, conv, _FMT_FLOAT_SIG)
         return
-    if actual in {"I", "Z"}:
-        compiler._instruction("i2d")
-    elif actual == "F":
-        compiler._instruction("f2d")
-    _ = compiler._constant(ast.Constant(value=" "))
-    _ = compiler._constant(ast.Constant(value=num_align))
-    _ = compiler._constant(ast.Constant(value=sign))
-    compiler._emit_int(1 if alt else 0)
-    compiler._emit_int(1 if zero else 0)
-    compiler._emit_int(width)
-    _ = compiler._constant(ast.Constant(value=""))
-    compiler._emit_int(precision)
-    _ = compiler._constant(ast.Constant(value=conv))
-    compiler._instruction(_FMT_FLOAT_SIG)
+    if actual in {"F", "D"}:
+        _emit_as_double(compiler, actual)
+        compiler._instruction(_FMT_FLOAT_TO_INT_SIG)
+    kind = "d" if conv in {"d", "i", "u"} else conv
+    _emit_number_helper(compiler, number_spec, _NO_HELD, kind, _FMT_INT_SIG)
+
+
+def _percent_pattern_text(parts: list[PercentPart], patterns: list[str]) -> str:
+    pending = iter(patterns)
+    return "".join(
+        next(pending) if part.literal is None else part.literal.replace("%", "%%")
+        for part in parts
+    )
 
 
 def _emit_percent_format(compiler: _ExprMixin, node: ast.BinOp) -> str:
@@ -784,32 +839,14 @@ def _emit_percent_format(compiler: _ExprMixin, node: ast.BinOp) -> str:
         _ = compiler._constant(ast.Constant(value=literal))
         return _STRING
     java_patterns = [
-        _percent_java_pattern(spec, descriptor)
+        pattern
         for spec, _operand, descriptor in bound
+        if (pattern := _percent_java_pattern(spec, descriptor)) is not None
     ]
-    if all(pat is not None for pat in java_patterns):
-        pattern_parts: list[str] = []
-        spec_index = 0
-        for part in parts:
-            if part.literal is not None:
-                pattern_parts.append(part.literal.replace("%", "%%"))
-            else:
-                pat = java_patterns[spec_index]
-                if pat is None:
-                    raise JasminCompilerError("missing Java percent pattern")
-                pattern_parts.append(pat)
-                spec_index += 1
-        compiler._instruction(_LOCALE_ROOT)
-        _ = compiler._constant(ast.Constant(value="".join(pattern_parts)))
-        _ = compiler._constant(ast.Constant(value=len(bound)))
-        compiler._instruction("anewarray java/lang/Object")
-        for idx, (_spec, operand, _descriptor) in enumerate(bound):
-            compiler._instruction("dup")
-            _ = compiler._constant(ast.Constant(value=idx))
-            compiler._box(compiler._expression(operand))
-            compiler._instruction("aastore")
-        compiler._instruction(_STRING_FORMAT_LOCALE)
-        return _STRING
+    if len(java_patterns) == len(bound):
+        operands = [operand for _spec, operand, _descriptor in bound]
+        pattern = _percent_pattern_text(parts, java_patterns)
+        return _emit_root_format(compiler, pattern, operands)
     init = compiler._require_method(_STRING_BUILDER, "<init>", (), static=False)
     compiler._instruction(f"new {_STRING_BUILDER}")
     compiler._instruction("dup")

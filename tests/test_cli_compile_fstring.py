@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import math
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -13,10 +14,12 @@ from _compile_helpers import (
     _compiled_class,
 )
 from test_cli_compile_arithmetic import _method
+from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_compile import compile_project
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j
 from Py2APK.compiler_j.types import (
+    FORMAT_SIZE_LIMIT,
     _parse_format_spec,
     _parse_percent_template,
     _plan_format_spec,
@@ -682,6 +685,12 @@ class FormatSpecCompileTests(unittest.TestCase):
         self.assertEqual(run.count("invokevirtual Host/w()I"), 1)
         self.assertEqual(run.count("invokevirtual Host/p()I"), 1)
         self.assertEqual(run.count("invokestatic py2apk/fmt_nonneg(I)I"), 2)
+        # The value waits in a local, not on the stack, while nested fields run.
+        i_call = run.index("invokestatic py2apk/fmt_float")
+        self.assertIn("dstore", run[i_val:i_w])
+        self.assertIn("istore", run[i_w:i_p])
+        self.assertIn("istore", run[i_p:i_call])
+        self.assertIn("dload", run[i_p:i_call])
 
     def test_rejects_invalid_conversions_and_nested_types(self) -> None:
         cases = (
@@ -1107,3 +1116,307 @@ class FormatSpecJvmRoundTripTests(unittest.TestCase):
                 self.assertEqual(actual_lines[f"pct[{i}]"], exp, f"pct[{i}]")
 
             self.assertEqual(actual_lines["neg_width_threw"], "true")
+
+
+class FormatLimitsAndOrderTests(unittest.TestCase):
+    def test_rejects_width_and_precision_above_limit(self) -> None:
+        limit = FORMAT_SIZE_LIMIT
+        self.assertEqual(_parse_format_spec([f"{limit}d"]).width, limit)
+        self.assertEqual(_parse_format_spec([f".{limit}f"]).precision, limit)
+        too_big = (f"{limit + 1}d", f".{limit + 1}f", "9" * 5000 + "d")
+        for text in too_big:
+            with self.subTest(spec=text[:12]):
+                with self.assertRaises(ValueError) as raised:
+                    _ = _parse_format_spec([text])
+                self.assertIn("exceeds the limit", str(raised.exception))
+        for template in (f"%{limit + 1}d", f"%.{limit + 1}f", f"%-{limit + 1}s"):
+            with self.subTest(template=template):
+                with self.assertRaises(ValueError) as raised:
+                    _ = _parse_percent_template(template)
+                self.assertIn("exceeds the limit", str(raised.exception))
+        for statement in (
+            f'x = f"{{count:{limit + 1}d}}"',
+            f'x = "%.{limit + 1}d" % count',
+        ):
+            with self.subTest(statement=statement):
+                with self.assertRaises(JasminCompilerError) as raised:
+                    _ = _compiled_class(_host(statement, "count: int"))
+                self.assertIn("exceeds the limit", str(raised.exception))
+
+    def test_percent_tuple_operands_run_once_in_order(self) -> None:
+        jasmin = _compiled_class(
+            "\n".join(
+                (
+                    "class Host:",
+                    "    def a(self) -> str:",
+                    '        return "a"',
+                    "",
+                    "    def b(self) -> int:",
+                    "        return 1",
+                    "",
+                    "    def c(self) -> double:",
+                    "        return double(2)",
+                    "",
+                    "    def fast(self) -> str:",
+                    '        return "%s-%d" % (self.a(), self.b())',
+                    "",
+                    "    def slow(self) -> str:",
+                    '        return "%r-%x-%.1f" % (self.a(), self.b(), self.c())',
+                    "",
+                )
+            )
+        )
+        cases = (
+            ("fast", ("a()Ljava/lang/String;", "b()I"), "java/lang/String/format"),
+            ("slow", ("a()Ljava/lang/String;", "b()I", "c()D"), "py2apk/fmt_float"),
+        )
+        for name, calls, lowering in cases:
+            with self.subTest(method=name):
+                body = _method(jasmin, name)
+                self.assertIn(lowering, body)
+                needles = [f"invokevirtual Host/{call}" for call in calls]
+                for needle in needles:
+                    self.assertEqual(body.count(needle), 1, needle)
+                positions = [body.index(needle) for needle in needles]
+                self.assertEqual(positions, sorted(positions))
+
+    def test_float_text_conversions_use_catalog_methods(self) -> None:
+        statement = (
+            'x = f"{ratio!s}" + "%s" % ratio + f"{wide!s}" + "%s" % wide'
+            ' + f"{ratio:10}"'
+        )
+        jasmin = _compiled_class(_host(statement, "ratio: float, wide: double"))
+        for descriptor in ("F", "D"):
+            needle = f"invokestatic java/lang/String/valueOf({descriptor})Ljava/lang/String;"
+            self.assertEqual(jasmin.count(needle), 2, needle)
+        self.assertIn("invokestatic py2apk/fmt_f2d(F)D", jasmin)
+        with tempfile.TemporaryDirectory() as temporary:
+            py2apk_j = ensure_stdlib_jasmin(Path(temporary) / "stdlib_j") / "py2apk.j"
+            text = py2apk_j.read_text(encoding="utf-8")
+        self.assertIn(".method public static fmt_f2d(F)D", text)
+        self.assertIn("java/lang/Character/getType(I)I", text)
+
+
+_FLOAT_SPECS = ("1", "20", "<22", "+", "#", "015", ",", ".3e", ".12g")
+_DOUBLE_VALUES = (
+    1e7,
+    1e15,
+    1e16,
+    1e-4,
+    1e-5,
+    123.456,
+    0.1 + 0.2,
+    1.5e300,
+    1e22,
+    1e23,
+    2.0**53,
+    0.0,
+    -0.0,
+    -1234.25,
+    math.inf,
+    -math.inf,
+    math.nan,
+)
+_SINGLE_VALUES = (
+    0.1,
+    0.3,
+    1e7,
+    1e-5,
+    16777216.0,
+    3.4e38,
+    1.1754944e-38,
+    -2.5,
+    -0.0,
+    math.inf,
+    math.nan,
+)
+_REPR_TEXTS = (
+    "\u00a0",
+    "\u200b",
+    "\u2028",
+    "\u2029",
+    "\u00ad",
+    "\u3000",
+    "\u0085",
+    "a\U0001f600b",
+    "\U000e0001",
+    "\U000f0000",
+    "\ud800",
+    "caf\u00e9 x",
+)
+_DRIVER_HEAD = (
+    "public class Driver {",
+    "    static void dump(String tag, String[] items) {",
+    "        for (int i = 0; i < items.length; i++) {",
+    '            System.out.println(tag + "[" + i + "]=" + items[i]);',
+    "        }",
+    "    }",
+    "    static String sized(double x, int w, int p) {",
+    "        try {",
+    '            return "ok:" + app.fmt_sized(x, w, p).length();',
+    "        } catch (IllegalArgumentException exc) {",
+    '            return "threw:" + exc.getMessage();',
+    "        }",
+    "    }",
+    "    public static void main(String[] args) {",
+)
+
+
+def _shortest_single(value: float) -> float:
+    """CPython reading of the shortest decimal text that names a float32 value."""
+    single = struct.unpack("<f", struct.pack("<f", value))[0]
+    if not math.isfinite(single):
+        return single
+    for digits in range(1, 10):
+        candidate = float(f"{single:.{digits}g}")
+        try:
+            again = struct.unpack("<f", struct.pack("<f", candidate))[0]
+        except OverflowError:
+            continue
+        if again == single:
+            return candidate
+    return single
+
+
+def _java_string(text: str) -> str:
+    units = text.encode("utf-16-le", "surrogatepass")
+    return '"' + "".join(
+        f"\\u{int.from_bytes(units[i : i + 2], 'little'):04x}"
+        for i in range(0, len(units), 2)
+    ) + '"'
+
+
+def _run_format_program(
+    test: unittest.TestCase, source: str, main_lines: list[str]
+) -> dict[str, str]:
+    """Compile ``app.py``, run a Java driver under de_DE, return ``key=value`` lines."""
+    tools = _find_jvm_tools()
+    if tools is None:
+        test.skipTest("jasmin or JDK not available")
+    jasmin_jar, javac_bin, java_bin = tools
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        classes = root / "classes"
+        (root / "src").mkdir()
+        classes.mkdir()
+        _ = (root / "src" / "app.py").write_text(source, encoding="utf-8")
+        _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+        _alias_catalog(root / "jars.db")
+        test.assertEqual(compile_project(root), 0)
+        py2apk_j = ensure_stdlib_jasmin(root / "stdlib_j") / "py2apk.j"
+        for j_path in [*sorted((root / ".py2apk" / "j").rglob("*.j")), py2apk_j]:
+            assembled = subprocess.run(  # noqa: S603
+                [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            test.assertEqual(assembled.stderr, "", assembled.stderr)
+        driver = root / "Driver.java"
+        _ = driver.write_text(
+            "\n".join((*_DRIVER_HEAD, *main_lines, "    }", "}")), encoding="utf-8"
+        )
+        _ = subprocess.run(  # noqa: S603
+            [javac_bin, "-cp", str(classes), str(driver), "-d", str(classes)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        run = subprocess.run(  # noqa: S603
+            [
+                java_bin,
+                "-Xverify:all",
+                "-Duser.language=de",
+                "-Duser.country=DE",
+                "-cp",
+                str(classes),
+                "Driver",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    test.assertEqual(run.returncode, 0, run.stderr)
+    lines: dict[str, str] = {}
+    for line in run.stdout.splitlines():
+        key, value = line.split("=", 1)
+        lines[key] = value
+    return lines
+
+
+def _float_text_source() -> str:
+    fields = ", ".join(f'f"{{x:{spec}}}"' for spec in _FLOAT_SPECS)
+    return "\n".join(
+        (
+            "double = float",
+            "",
+            "def fmt_double(x: double) -> list[str]:",
+            f"    return [{fields}]",
+            "",
+            "def fmt_single(x: float) -> list[str]:",
+            f"    return [{fields}]",
+            "",
+            "def fmt_repr(s: str) -> list[str]:",
+            '    return [f"{s!r}", f"{s!a}", "%r" % s, "%a" % s, f"{s!r:>12}"]',
+            "",
+            "def fmt_str_conv(x: double, y: float) -> list[str]:",
+            '    return [f"{x!s}", "%s" % x, f"{y!s}", "%s" % y]',
+            "",
+            "def fmt_sized(x: double, w: int, p: int) -> str:",
+            '    return f"{x:{w}.{p}f}"',
+            "",
+        )
+    )
+
+
+def _float_text_driver() -> list[str]:
+    lines: list[str] = []
+    for index, value in enumerate(_DOUBLE_VALUES):
+        bits = struct.unpack("<q", struct.pack("<d", value))[0]
+        lines.append(f'        dump("d{index}", app.fmt_double(Double.longBitsToDouble({bits}L)));')
+    for index, value in enumerate(_SINGLE_VALUES):
+        bits = struct.unpack("<i", struct.pack("<f", value))[0]
+        lines.append(f'        dump("s{index}", app.fmt_single(Float.intBitsToFloat({bits})));')
+    for index, text in enumerate(_REPR_TEXTS):
+        lines.append(f'        dump("r{index}", app.fmt_repr({_java_string(text)}));')
+    lines.append('        dump("conv", app.fmt_str_conv(2.5, 2.5f));')
+    for key, width, precision in (
+        ("limit_w", FORMAT_SIZE_LIMIT, 1),
+        ("limit_p", 1, FORMAT_SIZE_LIMIT),
+        ("over_w", FORMAT_SIZE_LIMIT + 1, 1),
+        ("over_p", 1, FORMAT_SIZE_LIMIT + 1),
+    ):
+        lines.append(f'        System.out.println("{key}=" + sized(1.0, {width}, {precision}));')
+    return lines
+
+
+class FormatFloatTextJvmTests(unittest.TestCase):
+    def test_jvm_float_text_repr_escapes_and_limits_match_cpython(self) -> None:
+        actual = _run_format_program(self, _float_text_source(), _float_text_driver())
+        for index, value in enumerate(_DOUBLE_VALUES):
+            for spec_index, spec in enumerate(_FLOAT_SPECS):
+                key = f"d{index}[{spec_index}]"
+                self.assertEqual(actual[key], format(value, spec), f"{key} {value!r}")
+        for index, value in enumerate(_SINGLE_VALUES):
+            shortest = _shortest_single(value)
+            for spec_index, spec in enumerate(_FLOAT_SPECS):
+                key = f"s{index}[{spec_index}]"
+                self.assertEqual(actual[key], format(shortest, spec), f"{key} {value!r}")
+        for index, text in enumerate(_REPR_TEXTS):
+            expected = (
+                repr(text),
+                ascii(text),
+                _cpython_percent("%r", text),
+                _cpython_percent("%a", text),
+                f"{text!r:>12}",
+            )
+            for item_index, item in enumerate(expected):
+                key = f"r{index}[{item_index}]"
+                self.assertEqual(actual[key], item, key)
+        for item_index, item in enumerate(("2.5", "2.5", "2.5", "2.5")):
+            self.assertEqual(actual[f"conv[{item_index}]"], item)
+        limit_text = f"threw:format width or precision exceeds {FORMAT_SIZE_LIMIT}"
+        self.assertEqual(actual["limit_w"], f"ok:{FORMAT_SIZE_LIMIT}")
+        self.assertEqual(actual["limit_p"], f"ok:{FORMAT_SIZE_LIMIT + 2}")
+        self.assertEqual(actual["over_w"], limit_text)
+        self.assertEqual(actual["over_p"], limit_text)
