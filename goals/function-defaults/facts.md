@@ -110,3 +110,8 @@ also unlock many stdlib and library APIs in the typed subset.
 - Update docs/covered.md, docs/not-covered.md, and ROADMAP.md: mark
   `function-defaults` shipped, remove `timeout=` from the out-of-scope list,
   document 0-means-no-timeout and any remaining keyword/default gaps.
+
+## Git Pin Points
+- goal claimed: `35e776e`
+- goal first verification passed: `347c01c`
+- goal last verification passed: `347c01c`
