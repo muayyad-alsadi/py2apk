@@ -17,6 +17,14 @@ overrides the host CPython wrapper. `ssl` stays a later `_ssl` goal.
 ## Files to Touch
 - Py2APK/stdlib/_socket.py
 - Py2APK/stdlib/socket.py
+- Py2APK/stdlib_cache.py
+- Py2APK/compiler_j/types.py
+- Py2APK/compiler_j/indexer.py
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/calls.py
+- ty-stubs/java/io.pyi
+- ty-stubs/java/net.pyi
 - tests/test_cli_compile_stdlib.py
 - docs/covered.md
 - docs/not-covered.md

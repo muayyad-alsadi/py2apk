@@ -37,8 +37,6 @@ def _colliding_short_names(project: dict[str, LocalType]) -> set[str]:
     seen: set[str] = set()
     colliding: set[str] = set()
     for internal in project:
-        if "/" not in internal:
-            continue
         short = internal.rsplit("/", 1)[-1]
         if short in seen:
             colliding.add(short)

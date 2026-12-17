@@ -23,6 +23,10 @@ This goal adds the two modules, not a new alias table.
       `SOCK_STREAM: int = 1`, and `SOCK_DGRAM: int = 2`.
       Re-export `inet_aton`, `inet_ntoa`, `gaierror`, and `socket`
       as the names on this module.
+- [x] Register `java.net` and `java.io` classes/methods in
+      `Py2APK/stdlib_cache.py` and `ty-stubs/java/{net,io}.pyi`, and
+      add compiler support for module class re-exports, module-qualified
+      class constructors, and collision-safe extra-class `.j` filenames.
 - [x] `touch Py2APK/stdlib`.
 
 ## Phase 3 — Proof
