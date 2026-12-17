@@ -83,6 +83,32 @@ Verdict: PASS
 - `sila lesson` `fact_726d9ed4` is grounded to `Py2APK/stdlib/py2apk.py`
   and `tests/test_cli_compile_fstring.py`.
 
+## Exact float rounding (orchestrator follow-up, commit 1007e94)
+
+- Before the fix, the CPython-oracle JVM test found 68 mismatches over
+  19 tie, large, and negative values. Examples: `f"{2.5:.0f}"` gave `3`
+  (CPython `2`), `f"{0.125:.2f}"` gave `0.13` (`0.12`),
+  `f"{2.675:.2f}"` gave `2.68` (`2.67`), `f"{-1234.5:.3e}"` gave
+  `-1.235e+03` (`-1.234e+03`), and `f"{1.5:.1}"` gave `2.0` (`2e+00`).
+- `_fixed_text`, `_exp_text`, and `_format_general` in
+  `Py2APK/stdlib/py2apk.py` build Python text from `new BigDecimal(double)`
+  with `setScale` or `round(MathContext)` and `RoundingMode.HALF_EVEN`.
+  The omitted type with a precision switches to scientific at
+  `exp >= precision - 1`, as CPython does.
+- A `float` (`F`) value still widens through its shortest decimal text
+  (`fmt_f2d`) before rounding, as documented in `docs/not-covered.md`.
+- `java.math` rows are in `_RUNTIME_DECIMAL_METHODS` and `_RUNTIME_FIELDS`
+  (`Py2APK/stdlib_cache.py`), stubs in `ty-stubs/java/math.pyi`. The test
+  catalog reuses them.
+- After the fix: 0 mismatches; `just check` and `just lint` exit 0;
+  `python3 -m unittest discover -s tests -v` 235 tests OK;
+  `ripwire . --quality-delta --legend=compact` exit 0 `gating="0"`;
+  `ripwire . --doc-drift --legend=compact` `drift="0"`.
+- `sila facts verify` at 2026-12-18T01:32+03:00: exit 0, 73 / 73 blocks
+  verified, integrity violations 0 (delta 0). `sila lesson`
+  `fact_4e8450d1` is grounded to `Py2APK/stdlib/py2apk.py` and
+  `tests/test_cli_compile_fstring.py`.
+
 ## Memory Writes
 
 ```json
@@ -97,7 +123,7 @@ Verdict: PASS
     {"query": "python float repr shortest Double.toString", "matches": 5}
   ],
   "memos": [],
-  "lessons": [{"id": "fact_726d9ed4"}],
+  "lessons": [{"id": "fact_726d9ed4"}, {"id": "fact_4e8450d1"}],
   "cases": [{"id": "fact_faffaf07"}],
   "facts_verify": {
     "exit_code": 0
