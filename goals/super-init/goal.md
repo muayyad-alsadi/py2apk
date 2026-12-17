@@ -4,10 +4,13 @@
 
 Allow a project `__init__` to call `super().__init__(...)` as its first
 statement, map Python `__init__` to the JVM `<init>` constructor, resolve
-base constructors for Java and project bases, and stop emitting the
-implicit no-arg super constructor call when an explicit super call is
-present. This unblocks `gaierror(UnknownHostException)` in the pending
-`socket` goal and `URLError`/`HTTPError` exception subclasses.
+direct base constructors for Java and project bases without inherited
+constructor fallback, and stop emitting the implicit no-arg super
+constructor call when an explicit super call is present. Validate implicit
+no-arg super calls for generated and explicit constructors, and add the
+runtime catalog rows and stubs that exception subclasses need. This unblocks
+`gaierror(UnknownHostException)` in the pending `socket` goal and
+`URLError`/`HTTPError` exception subclasses.
 
 This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 
@@ -27,6 +30,7 @@ This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 - Py2APK/compiler_j/base.py
 - Py2APK/stdlib_cache.py
 - ty-stubs/java/net.pyi
+- ty-stubs/java/io.pyi
 - tests/test_super_init.py
 - docs/covered.md
 - docs/not-covered.md

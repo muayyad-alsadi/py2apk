@@ -2,11 +2,15 @@
 
 ## Goal Description
 
-Extend the existing `minSdkVersion` check beyond method and constructor
-invokes. Reject catalog field reads (`getstatic`/`getfield`) and
-class-only type references to platform classes or members whose API level
-is newer than `minSdkVersion`, using the same clear dotted error that
-names the member/class, required API, and configured `minSdkVersion`.
+Extend the existing `minSdkVersion` check beyond method, constructor,
+static, and `super()` invokes. Reject catalog static field reads
+(`getstatic`) and platform class references whose API level is newer than
+`minSdkVersion`, using the same clear dotted error that names the member
+or class, required API, and configured `minSdkVersion`.
+
+Store platform class introduction levels in the project API table so class
+references can be checked. Rebuild stale cached Android API tables without
+network access, and document how in-place project indexes gain class rows.
 
 This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 
@@ -25,6 +29,7 @@ This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 - Py2APK/compiler_j/base.py
 - Py2APK/compiler_j/types.py
 - Py2APK/compiler_j/module.py
+- tests/test_cli_compile_calls.py
 - tests/test_cli_compile_command.py
 - tests/test_jars.py
 - docs/covered.md

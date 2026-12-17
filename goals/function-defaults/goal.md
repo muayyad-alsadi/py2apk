@@ -3,10 +3,11 @@
 ## Goal Description
 
 Support trailing literal default parameter values on project functions,
-methods, and constructors. Record defaults in `LocalType`/signature
-metadata and fill omitted positional or keyword arguments at project call
-sites. Wire `urllib.request.urlopen(url, timeout=...)` as the first
-consumer: add a `timeout: int = 0` parameter that sets connect and read
+methods, constructors, generators, and context-manager callables. Record
+defaults once in `_MethodSignature` metadata and fill omitted positional or
+keyword arguments at project call sites. Wire
+`urllib.request.urlopen(url, timeout=...)` as the first consumer: add a
+`timeout: int = 0` parameter in milliseconds that sets connect and read
 timeouts on `HttpURLConnection`, with 0 meaning no timeout.
 
 This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
