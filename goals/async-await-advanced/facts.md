@@ -217,3 +217,5 @@ This is the requested `async_await_advanced` goal. It builds directly on
 
 ## Git Pin Points
 - goal claimed: `b482a6e`
+- goal first verification passed: `1cb48f2`
+- goal last verification passed: `1cb48f2`
