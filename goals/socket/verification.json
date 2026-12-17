@@ -7,7 +7,7 @@
   "spec_hash": "9d4221f6565572128d939fc0f396a756b712dbacf7e85859bd209f2c8a1fb32d",
   "subject": {
     "algorithm": "sha256",
-    "hash": "88bd922dd9e4889597f2f63e0d7aebd93a7647f6cbf599813e40d6399837c563",
+    "hash": "2902dcea8d46f83b9a233e23c9ed06e6ab68b491946d4318cf4d74ea4436e0cf",
     "paths": [
       {
         "path": "Py2APK/compiler_j/base.py",
@@ -87,7 +87,7 @@
       {
         "path": "tests/test_cli_compile_stdlib.py",
         "kind": "file",
-        "hash": "8c57aaf9ee4728559145a7509ab215b9a9712db0dcf2687566ecf728e5a94b41"
+        "hash": "573d0e75aa5270963edde89ac8128e10fad0bb830392672e494e448d0aadca09"
       },
       {
         "path": "ty-stubs/java/io.pyi",
@@ -108,6 +108,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "fc6c1f80e8a31ee35f04eedb9e1be8c9e82485b6cdb7b27a16be93dceb1fbdd9",
-  "verified_at": "2026-12-17T19:59:13Z"
+  "previous": "5eeebfb6dbcdc87a57f679ec2a6dbe655119e705236437311d8c8a62b17a2b56",
+  "verified_at": "2026-12-17T20:01:34Z"
 }
