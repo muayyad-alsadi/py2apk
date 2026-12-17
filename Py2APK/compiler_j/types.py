@@ -6,6 +6,10 @@ import ast
 from dataclasses import dataclass, field
 from pathlib import Path
 
+_SUPER_INIT_PLACEMENT = (
+    "super().__init__() is only allowed as the first statement of __init__"
+)
+
 
 class JasminCompilerError(Exception):
     """Raised when source cannot be represented by the supported JVM subset."""
@@ -367,6 +371,13 @@ _PARSE_METHODS = {
     "float": ("java/lang/Float", "parseFloat", "F"),
     "double": ("java/lang/Double", "parseDouble", "D"),
 }
+
+
+def _super_receiver(node: ast.AST) -> ast.Call | None:
+    """Return ``node`` when it is a ``super(...)`` call."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+        return None
+    return node if node.func.id == "super" else None
 
 
 def math_method(name: str) -> tuple[str, int, bool] | None:

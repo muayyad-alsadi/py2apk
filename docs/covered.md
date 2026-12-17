@@ -41,7 +41,10 @@ class; inherited constructors are not searched. Project base calls
 support positional arguments, keyword arguments, and dataclass defaults.
 A generated default constructor or an explicit `__init__` without a
 first-statement `super().__init__(...)` validates that the direct base
-accepts zero arguments.
+accepts zero arguments. In any other place, `super().__init__(...)` is an
+error at that line. This includes a later statement, a lambda, a nested
+function, a generator, and an async function. `super(Cls, self).__init__`
+is also an error.
 
 `@dataclass` (also `@dataclass()` and `@dataclasses.dataclass` after
 `from dataclasses import dataclass` or `import dataclasses`) lowers at

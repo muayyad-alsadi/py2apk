@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import deque
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
@@ -36,6 +37,7 @@ from Py2APK.compiler_j.types import (
     _PY2APK_CALLABLE,
     _PY2APK_PROMISE,
     _STRING,
+    _SUPER_INIT_PLACEMENT,
     JasminCompilerError,
     LocalType,
     _constant_annotation_descriptor,
@@ -53,29 +55,52 @@ from Py2APK.compiler_j.types import (
     _parameter_default_map,
     _project_constructor,
     _return_opcode,
+    _super_receiver,
     math_method,
 )
+
+
+def _super_init_receiver(node: ast.AST) -> ast.Call | None:
+    """Return the ``super(...)`` part of a ``super(...).__init__(...)`` call."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return None
+    if node.func.attr != "__init__":
+        return None
+    return _super_receiver(node.func.value)
 
 
 def _first_super_init(body: list[ast.stmt]) -> ast.Call | None:
     if not body or not isinstance(body[0], ast.Expr):
         return None
     call = body[0].value
-    if (
-        not isinstance(call, ast.Call)
-        or not isinstance(call.func, ast.Attribute)
-        or call.func.attr != "__init__"
-    ):
+    if not isinstance(call, ast.Call) or _super_init_receiver(call) is None:
         return None
-    receiver = call.func.value
-    if (
-        isinstance(receiver, ast.Call)
-        and isinstance(receiver.func, ast.Name)
-        and receiver.func.id == "super"
-        and not receiver.args
-        and not receiver.keywords
-    ):
-        return call
+    return call
+
+
+def _super_init_error(
+    node: ast.AST, allowed: ast.Call | None
+) -> tuple[ast.AST, str] | None:
+    """Find a ``super().__init__`` call in ``node`` that cannot compile.
+
+    ``allowed`` is the one call in a valid position. A nested class has its
+    own constructors, so the search does not enter it.
+    """
+    pending = deque(ast.iter_child_nodes(node))
+    while pending:
+        child = pending.popleft()
+        if isinstance(child, ast.ClassDef):
+            continue
+        pending.extend(ast.iter_child_nodes(child))
+        receiver = _super_init_receiver(child)
+        if receiver is None:
+            continue
+        if receiver.args or receiver.keywords:
+            return child, (
+                "super() with arguments is unsupported; call super().__init__(...)"
+            )
+        if child is not allowed:
+            return child, _SUPER_INIT_PLACEMENT
     return None
 
 
@@ -1326,6 +1351,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _compile_method(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, constructor: bool
     ) -> None:
+        super_init = _first_super_init(node.body) if constructor else None
+        misplaced = _super_init_error(node, super_init)
+        if misplaced is not None:
+            raise self.error(*misplaced)
         if self._compile_special_method(node, constructor=constructor):
             return
         self.non_final_locals = _non_final_names(node)
@@ -1340,7 +1369,6 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         )
         self._classify_lists(node.body)
 
-        super_init = _first_super_init(node.body) if constructor else None
         if constructor and super_init is None:
             self.instructions.extend(self._implicit_super_init(node))
         for index, statement in enumerate(node.body):

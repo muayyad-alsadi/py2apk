@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import sqlite3
 import subprocess
@@ -23,6 +24,124 @@ from Py2APK.compiler_j import (
 )
 from Py2APK.jar_index import JarCatalog
 from Py2APK.stdlib_cache import _runtime_catalog
+
+_STUBS = Path(__file__).resolve().parent.parent / "ty-stubs"
+_PLACEMENT = "super().__init__() is only allowed as the first statement of __init__"
+_SUPER_ARGUMENTS = "super() with arguments is unsupported"
+_CATALOG_HOST = (
+    "from collections.abc import AsyncIterator, Iterator\n"
+    "from contextlib import contextmanager\n"
+    "from com.example import MsgOnly\n"
+    "from java.io import IOException\n"
+    "from java.lang import Runnable\n"
+)
+_INIT = "    def __init__(self, msg: str) -> None:\n"
+
+# Each case: the source after _CATALOG_HOST, the text of the bad line, the error.
+_PLACEMENT_CASES: dict[str, tuple[str, str, str]] = {
+    "nested_function": (
+        "class Host(MsgOnly):\n" + _INIT + "        def inner() -> None:\n"
+        "            super().__init__(msg)\n",
+        "            super().__init__(msg)",
+        _PLACEMENT,
+    ),
+    "nested_function_after_super_init": (
+        "class Host(MsgOnly):\n" + _INIT + "        super().__init__(msg)\n"
+        "        def inner() -> None:\n"
+        "            super().__init__(msg)\n",
+        "            super().__init__(msg)",
+        _PLACEMENT,
+    ),
+    "nested_class_keeps_its_own_error": (
+        "class Host(IOException):\n"
+        "    def make(self) -> None:\n"
+        "        class Inner(IOException):\n"
+        "            def __init__(self) -> None:\n"
+        "                super().__init__()\n",
+        "        class Inner(IOException):",
+        "unsupported statement ClassDef",
+    ),
+    "constructor_lambda": (
+        "class Host(MsgOnly):\n"
+        + _INIT
+        + "        r: Runnable = lambda: super().__init__(msg)\n",
+        "        r: Runnable = lambda: super().__init__(msg)",
+        _PLACEMENT,
+    ),
+    "own_argument": (
+        "class Host(MsgOnly):\n"
+        + _INIT
+        + "        super().__init__(super().__init__(msg))\n",
+        "        super().__init__(super().__init__(msg))",
+        _PLACEMENT,
+    ),
+    "module_function": (
+        "def reset() -> None:\n    super().__init__()\n",
+        "    super().__init__()",
+        _PLACEMENT,
+    ),
+    "generator_body": (
+        "class Host(IOException):\n"
+        "    def items(self) -> Iterator[int]:\n"
+        "        super().__init__('x')\n"
+        "        yield 1\n",
+        "        super().__init__('x')",
+        _PLACEMENT,
+    ),
+    "context_manager_body": (
+        "class Host(IOException):\n"
+        "    @contextmanager\n"
+        "    def scope(self) -> Iterator[int]:\n"
+        "        super().__init__('x')\n"
+        "        yield 1\n",
+        "        super().__init__('x')",
+        _PLACEMENT,
+    ),
+    "async_body": (
+        "class Host(IOException):\n"
+        "    async def load(self) -> int:\n"
+        "        super().__init__('x')\n"
+        "        return 1\n",
+        "        super().__init__('x')",
+        _PLACEMENT,
+    ),
+    "async_generator_body": (
+        "class Host(IOException):\n"
+        "    async def items(self) -> AsyncIterator[int]:\n"
+        "        super().__init__('x')\n"
+        "        yield 1\n",
+        "        super().__init__('x')",
+        _PLACEMENT,
+    ),
+    "super_with_arguments": (
+        "class Host(IOException):\n" + _INIT + "        super(Host, self).__init__(msg)\n",
+        "        super(Host, self).__init__(msg)",
+        _SUPER_ARGUMENTS,
+    ),
+    "super_with_arguments_without_no_arg_base": (
+        "class Host(MsgOnly):\n" + _INIT + "        super(Host, self).__init__(msg)\n",
+        "        super(Host, self).__init__(msg)",
+        _SUPER_ARGUMENTS,
+    ),
+}
+
+
+def _stub_constructors(stub: str, class_name: str) -> tuple[list[str], list[str]]:
+    """Return the bases and the ``__init__`` overloads of a stub class."""
+    tree = ast.parse((_STUBS / stub).read_text(encoding="utf-8"))
+    found = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == class_name
+    )
+    constructors = [
+        ast.unparse(item.args)
+        for item in found.body
+        if isinstance(item, ast.FunctionDef)
+        and item.name == "__init__"
+        and [ast.unparse(name) for name in item.decorator_list] == ["overload"]
+    ]
+    return [ast.unparse(base) for base in found.bases], constructors
 
 
 def _seed_super_catalog(
@@ -444,7 +563,7 @@ class SuperInitCompileTests(unittest.TestCase):
                         "        super().__init__(msg)\n"
                     )
                 },
-                "has no no-arg constructor",
+                f"Host.py:6: {_PLACEMENT}",
             ),
             "not_first_statement_with_no_arg_base": (
                 {
@@ -494,18 +613,6 @@ class SuperInitCompileTests(unittest.TestCase):
                     )
                 },
                 "first statement of __init__",
-            ),
-            "in_nested_function": (
-                {
-                    "Host.py": (
-                        "from java.io import IOException\n"
-                        "class Host(IOException):\n"
-                        "    def __init__(self, msg: str) -> None:\n"
-                        "        def inner() -> None:\n"
-                        "            super().__init__(msg)\n"
-                    )
-                },
-                "unsupported statement FunctionDef",
             ),
             "in_assignment": (
                 {
@@ -694,6 +801,59 @@ class SuperInitCompileTests(unittest.TestCase):
                 "invokespecial java/net/UnknownHostException/<init>()V",
                 text,
             )
+
+
+class SuperInitPlacementTests(unittest.TestCase):
+    def test_rejected_positions(self) -> None:
+        for label, (body, bad_line, expected) in _PLACEMENT_CASES.items():
+            with self.subTest(case=label):
+                source = _CATALOG_HOST + body
+                line = source.splitlines().index(bad_line) + 1
+                with self.assertRaises(JasminCompilerError) as raised:
+                    _ = _compile_files({"Host.py": source})
+                self.assertIn(f"Host.py:{line}: {expected}", str(raised.exception))
+
+    def test_later_call_on_project_base(self) -> None:
+        files = {
+            "Base.py": "class Base:\n" + _INIT + "        pass\n",
+            "Host.py": (
+                "from Base import Base\n"
+                "class Host(Base):\n"
+                "    x: int\n" + _INIT + "        self.x = 1\n"
+                "        super().__init__(msg)\n"
+            ),
+        }
+        with self.assertRaises(JasminCompilerError) as raised:
+            _ = _compile_files(files)
+        self.assertIn(f"Host.py:6: {_PLACEMENT}", str(raised.exception))
+
+
+class SuperInitImplicitAndStubTests(unittest.TestCase):
+    def test_implicit_java_constructor_checks_api_level(self) -> None:
+        for label, body in (
+            ("generated", "    pass\n"),
+            ("explicit", "    def __init__(self) -> None:\n        pass\n"),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(JasminCompilerError) as raised:
+                    _ = _compile_files(
+                        {"Host.py": f"{_CATALOG_HOST}class Host(IOException):\n{body}"},
+                        min_api=21,
+                        api_levels=(("java/io/IOException", "<init>()V", 30),),
+                    )
+                self.assertIn(
+                    "requires API 30, minSdkVersion is 21", str(raised.exception)
+                )
+
+    def test_stub_constructors(self) -> None:
+        for stub, name, base in (
+            ("java/io.pyi", "IOException", "Exception"),
+            ("java/net.pyi", "UnknownHostException", "IOException"),
+        ):
+            with self.subTest(stub=stub):
+                bases, constructors = _stub_constructors(stub, name)
+                self.assertEqual(bases, [base])
+                self.assertEqual(constructors, ["self", "self, message: str"])
 
 
 class SuperInitJvmRoundTripTests(unittest.TestCase):

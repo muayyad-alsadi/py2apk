@@ -22,6 +22,7 @@ from Py2APK.compiler_j.types import (
     _PARSE_METHODS,
     _STRING,
     _STRING_ARRAY,
+    _SUPER_INIT_PLACEMENT,
     _WIDEN,
     LocalType,
     _array_descriptor,
@@ -35,6 +36,7 @@ from Py2APK.compiler_j.types import (
     _project_constructor,
     _return_opcode,
     _static_matches,
+    _super_receiver,
     math_method,
 )
 
@@ -191,10 +193,10 @@ def _types_match(
 def _direct_catalog_constructor(
     compiler: _CompilerBase,
     owner: str,
-    arguments: tuple[str, ...],
-    *,
-    call: ast.Call | None = None,
+    node: ast.AST,
 ) -> _MethodSignature | None:
+    call = node if isinstance(node, ast.Call) else None
+    arguments = compiler._argument_types(call) if call is not None else ()
     candidates = _catalog_signatures(compiler, owner, "<init>", static=False)
     previous_call = compiler._keyword_call
     previous_failures = compiler._keyword_failures
@@ -208,20 +210,23 @@ def _direct_catalog_constructor(
         compiler._keyword_failures = previous_failures
     if found is None and failure and call is not None and call.keywords:
         raise compiler.error(call, _failure_message(failure[0]))
-    if found is not None and call is not None:
-        _reject_newer_api(compiler, call, "<init>", found)
+    if found is not None:
+        _reject_newer_api(compiler, node, "<init>", found)
     return found
 
 
 def _direct_constructor(
-    compiler: _CompilerBase, owner: str, node: ast.Call
+    compiler: _CompilerBase, owner: str, node: ast.AST
 ) -> tuple[_MethodSignature, dict[str, ast.Constant] | None] | None:
+    """Return the constructor of ``owner`` itself, and its default values.
+
+    Inherited constructors do not count. When ``node`` is not a call, it is
+    the place of an implicit call with no arguments.
+    """
     local = _project_constructor(compiler.project, owner)
     if local is not None:
         return local, local.parameter_defaults
-    signature = _direct_catalog_constructor(
-        compiler, owner, compiler._argument_types(node), call=node
-    )
+    signature = _direct_catalog_constructor(compiler, owner, node)
     if signature is None:
         return None
     return signature, None
@@ -1262,11 +1267,6 @@ class _CallsMixin(_CompilerBase):
         if self._is_type_reference(node.func):
             return _descriptor(self._resolve_type_name(node.func))
         if isinstance(node.func, ast.Attribute):
-            if self._is_super_call(node.func.value) and node.func.attr == "__init__":
-                raise self.error(
-                    node,
-                    "super().__init__() is only allowed as the first statement of __init__",
-                )
             typed = _type_string_call(self, node)
             if typed is not None:
                 return typed
@@ -1434,13 +1434,8 @@ class _CallsMixin(_CompilerBase):
 
     @staticmethod
     def _is_super_call(node: ast.expr) -> bool:
-        return (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "super"
-            and not node.args
-            and not node.keywords
-        )
+        receiver = _super_receiver(node)
+        return receiver is not None and not receiver.args and not receiver.keywords
 
     def _find_method(
         self,
@@ -1469,25 +1464,26 @@ class _CallsMixin(_CompilerBase):
 
     def _validate_implicit_super_init(self, node: ast.AST) -> None:
         owner = self.super_internal
-        local = self.project.get(owner)
-        if local is not None:
-            if local.constructor:
-                raise self.error(
-                    node,
-                    f"base class {owner} requires constructor arguments; "
-                    "call super().__init__(...)",
-                )
+        if owner == "java/lang/Object":
             return
-        if not _catalog_signatures(self, owner, "<init>", static=False):
+        if owner not in self.project and not _catalog_signatures(
+            self, owner, "<init>", static=False
+        ):
             return
-        found = _direct_catalog_constructor(self, owner, (), call=None)
+        found = _direct_constructor(self, owner, node)
         if found is None:
             raise self.error(
                 node,
                 f"base class {owner} has no no-arg constructor; "
                 "call super().__init__(...)",
             )
-        _reject_newer_api(self, node, "<init>", found)
+        signature, _ = found
+        if signature.parameters:
+            raise self.error(
+                node,
+                f"base class {owner} requires constructor arguments; "
+                "call super().__init__(...)",
+            )
 
     def _search_method(
         self,
@@ -1612,10 +1608,7 @@ def _super_bridge(
 
 def _lower_super_init(compiler: _CallsMixin, node: ast.Call) -> str:
     if compiler.lambda_body or node is not compiler._pending_super_init:
-        raise compiler.error(
-            node,
-            "super().__init__() is only allowed as the first statement of __init__",
-        )
+        raise compiler.error(node, _SUPER_INIT_PLACEMENT)
     compiler._pending_super_init = None
     found = _direct_constructor(compiler, compiler.super_internal, node)
     if found is None:
