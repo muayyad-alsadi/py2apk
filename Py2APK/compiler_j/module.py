@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.generators import (
+    _async_iterator_slice,
     _context_manager_type,
     _has_yield,
     _is_contextmanager_def,
@@ -20,6 +21,7 @@ from Py2APK.compiler_j.indexer import (
 )
 from Py2APK.compiler_j.lambdas import _non_final_names
 from Py2APK.compiler_j.types import (
+    _ASYNC_ITERATOR_DESCRIPTOR,
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
     _DATACLASS_FIELD_TYPES,
@@ -29,6 +31,8 @@ from Py2APK.compiler_j.types import (
     _JSON_MODULE,
     _JSON_OBJECT,
     _MODULE_CONSTANT_TYPES,
+    _PY2APK_ASYNC_ITERABLE,
+    _PY2APK_ASYNC_ITERATOR,
     _PY2APK_CALLABLE,
     _PY2APK_PROMISE,
     _STRING,
@@ -86,6 +90,7 @@ class _ModuleMixin(_CompilerBase):
         self._record_promise_store(
             node.target, node.value, descriptor, node.annotation
         )
+        self._record_async_store(node.target, node.value, descriptor, node.annotation)
         self._store(node.target, descriptor)
 
     def _annotated_value(
@@ -369,8 +374,13 @@ class _ModuleMixin(_CompilerBase):
         for function in functions:
             if isinstance(function, ast.AsyncFunctionDef):
                 self._validate_async_definition(function, method=False)
-                signature, element = self._async_function_signature(function)
-                self.promises[function.name] = element
+                if _has_yield(function):
+                    signature, _element = self._async_generator_signature(
+                        function, method=False
+                    )
+                else:
+                    signature, element = self._async_function_signature(function)
+                    self.promises[function.name] = element
             else:
                 signature = self._function_signature(function)
             self.methods[function.name] = signature
@@ -396,6 +406,12 @@ class _ModuleMixin(_CompilerBase):
         self._emit_default_constructor()
         self._bind_generators(functions)
         self._bind_context_managers(functions)
+        self._bind_async_generators(functions)
+        module_type = self.project.get(self.class_internal)
+        if module_type is not None:
+            module_type.methods = dict(self.methods)
+            module_type.promises = dict(self.promises)
+            module_type.async_generators = dict(self.async_generator_defs)
         for function in functions:
             self._compile_method(function, constructor=False)
 
@@ -505,13 +521,19 @@ class _ModuleMixin(_CompilerBase):
             if alias.name == "Iterator":
                 self.imports[local_name] = _JAVA_ITERATOR
                 continue
+            if alias.name == "AsyncIterator":
+                self.imports[local_name] = _PY2APK_ASYNC_ITERATOR
+                continue
+            if alias.name == "AsyncIterable":
+                self.imports[local_name] = _PY2APK_ASYNC_ITERABLE
+                continue
             if alias.name == "Callable":
                 self.imports[local_name] = _PY2APK_CALLABLE
                 continue
             raise self.error(
                 node,
-                "only collections.abc.Iterator and collections.abc.Callable "
-                "are supported",
+                "only collections.abc.Iterator, AsyncIterator, AsyncIterable, "
+                "and Callable are supported",
             )
 
     def _bind_math_from_import(self, node: ast.ImportFrom) -> None:
@@ -587,6 +609,9 @@ class _ModuleMixin(_CompilerBase):
         self.methods = {}
         self.promises = {}
         self.async_serial = 0
+        self.async_generator_names = {}
+        self.async_generator_defs = {}
+        self.async_elements = {}
         self.generator_names = {}
         self.context_names = {}
         self.context_elements = {}
@@ -654,6 +679,7 @@ class _ModuleMixin(_CompilerBase):
                     item, f"unsupported class member {type(item).__name__}"
                 )
 
+        self._add_implicit_async_interfaces(interfaces)
         self._emit_type_header()
         for interface in interfaces:
             self.lines.append(f".implements {interface}")
@@ -668,17 +694,50 @@ class _ModuleMixin(_CompilerBase):
         self._emit_class_constructors(node, functions, is_dataclass, dc_defaults)
         self._bind_generators(functions)
         self._bind_context_managers(functions)
+        self._bind_async_generators(functions)
         for function in functions:
             if function.name != "__init__":
                 self._compile_method(function, constructor=False)
+        self._emit_async_aiter_bridge()
+
+    def _implicit_async_interfaces(self) -> list[str]:
+        if not self._async_protocol_ok(self.class_internal):
+            return []
+        return [_PY2APK_ASYNC_ITERATOR, _PY2APK_ASYNC_ITERABLE]
+
+    def _add_implicit_async_interfaces(self, interfaces: list[str]) -> None:
+        for interface in self._implicit_async_interfaces():
+            if interface not in interfaces:
+                interfaces.append(interface)
+
+    def _emit_async_aiter_bridge(self) -> None:
+        info = self._async_protocol(self.class_internal)
+        if info is None or info[1] == _ASYNC_ITERATOR_DESCRIPTOR:
+            return
+        if not self._async_protocol_ok(self.class_internal):
+            return
+        self.lines.append(".method public __aiter__()Lpy2apk/AsyncIterator;")
+        self.lines.append("    .limit stack 1")
+        self.lines.append("    .limit locals 1")
+        self.lines.append("    aload_0")
+        self.lines.append(
+            f"    invokevirtual {self.class_internal}/__aiter__(){info[1]}"
+        )
+        self.lines.append("    checkcast py2apk/AsyncIterator")
+        self.lines.append("    areturn")
+        self.lines.append(".end method")
+        self.lines.append("")
 
     def _class_member_signature(
         self, item: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> _MethodSignature:
         if isinstance(item, ast.AsyncFunctionDef):
             self._validate_async_definition(item, method=True)
-            signature, element = self._async_method_signature(item)
-            self.promises[item.name] = element
+            if _has_yield(item):
+                signature, _element = self._async_generator_signature(item, method=True)
+            else:
+                signature, element = self._async_method_signature(item)
+                self.promises[item.name] = element
         else:
             signature = self._method_signature(item)
         return _MethodSignature(
@@ -938,11 +997,7 @@ class _ModuleMixin(_CompilerBase):
             raise self.error(node, "decorated async def is unsupported")
         if method and node.name == "__init__":
             raise self.error(node, "async def __init__ is unsupported")
-        if _has_yield(node):
-            raise self.error(
-                node,
-                "yield in async def belongs to async-await-advanced; async generators are unsupported",
-            )
+        self._reject_bad_yields(node)
         self._reject_nested_async(node)
 
     def _reject_nested_async(self, node: ast.AST) -> None:
@@ -959,6 +1014,54 @@ class _ModuleMixin(_CompilerBase):
         self, node: ast.AsyncFunctionDef
     ) -> tuple[_MethodSignature, str]:
         return self._promise_signature(self._method_signature(node))
+
+    def _async_generator_element(self, node: ast.AsyncFunctionDef) -> str:
+        if node.returns is None:
+            raise self.error(node, "functions require a return annotation")
+        _ = self._annotation(node.returns)
+        sliced = _async_iterator_slice(node.returns, self.imports)
+        element = (
+            self._annotation(sliced)
+            if sliced is not None
+            else self._annotation(node.returns)
+        )
+        if element == "V":
+            raise self.error(node, "async generator requires an element type")
+        return element
+
+    def _async_generator_signature(
+        self, node: ast.AsyncFunctionDef, *, method: bool
+    ) -> tuple[_MethodSignature, str]:
+        base = (
+            self._method_signature(node)
+            if method
+            else self._function_signature(node)
+        )
+        return base, self._async_generator_element(node)
+
+    def _bind_async_generators(
+        self, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
+    ) -> None:
+        serial = 0
+        for function in functions:
+            if not isinstance(function, ast.AsyncFunctionDef) or not _has_yield(
+                function
+            ):
+                continue
+            element = self._async_generator_element(function)
+            serial += 1
+            synthetic = f"{self.class_internal}$agen${serial}"
+            self.async_generator_names[function.name] = synthetic
+            self.async_generator_defs[synthetic] = element
+            self.async_generator_elements[synthetic] = element
+            current = self.methods[function.name]
+            self.methods[function.name] = _MethodSignature(
+                current.parameters,
+                _descriptor(synthetic),
+                opcode=current.opcode,
+                owner=current.owner or self.class_internal,
+                parameter_names=current.parameter_names,
+            )
 
     def _promise_signature(
         self, base: _MethodSignature
@@ -1042,7 +1145,10 @@ class _ModuleMixin(_CompilerBase):
         if constructor:
             return False
         if isinstance(node, ast.AsyncFunctionDef):
-            self._compile_async_method(node)
+            if node.name in self.async_generator_names:
+                self._compile_async_generator_method(node)
+            else:
+                self._compile_async_method(node)
             return True
         if node.name in self.context_names:
             self._compile_context_method(node)
@@ -1184,6 +1290,7 @@ class _ModuleMixin(_CompilerBase):
         self.instructions = []
         self.list_elements = {}
         self.promise_elements = {}
+        self.async_elements = {}
         self.loops = []
         self.handlers = []
         if static:
@@ -1282,6 +1389,7 @@ class _ModuleMixin(_CompilerBase):
             return
         descriptor = self._assigned_value(target, value)
         self._record_promise_store(target, value, descriptor, None)
+        self._record_async_store(target, value, descriptor, None)
         self._store(target, descriptor)
 
     def _unpack_assign(self, target: ast.Tuple, value: ast.expr) -> None:

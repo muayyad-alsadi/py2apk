@@ -193,9 +193,10 @@ for item in items[-2::-1]:
 ```
 
 A generator loop calls `next` and stops when that call throws
-`NoSuchElementException`. That exception is the lowering of
+`java.util.NoSuchElementException`. That exception is the lowering of
 `StopIteration`. The loop body is outside the catch, and the test is
-not `hasNext`.
+not `hasNext`. The earlier `java.lang.NoSuchElementException` spelling
+in the synchronous generator stop and `for` catch is fixed.
 
 `break` leaves the innermost loop. `continue` starts its next
 iteration. On an index `for`, that iteration still adds the step.
@@ -384,8 +385,8 @@ element is boxed with `Integer.valueOf` and unboxed with `intValue`.
 A `str` or other reference is returned as-is and `checkcast` back to
 `T`. `hasNext` stays true until a bare `return` or the end of the
 method sets the generator to finished. The next `next` then throws
-`NoSuchElementException`. `Stream` is a later wrapper around this
-iterator, not the class `fibonacci` returns.
+`java.util.NoSuchElementException`. `Stream` is a later wrapper around
+this iterator, not the class `fibonacci` returns.
 
 ## Libraries
 
@@ -791,10 +792,49 @@ as its cause. A `Future` result is `Object` unless an annotated
 assignment, `return`, call argument, or `typing.cast(...)` narrows it.
 
 `async def __init__`, decorated `async def`, nested async definitions,
-`yield` or `yield from` in an async definition, missing annotations,
-and storing a `None` await are rejected with source locations. `async
-for`, `async with`, async generators, `anext()`, `asyncio`, and awaited
-`Callable` values stay out of scope for `async-await-advanced`.
+missing annotations, and storing a `None` await are rejected with
+source locations. `async with`, `asyncio`, and awaited `Callable`
+values stay out of scope.
+
+### Async generators, async for, and anext
+
+An `async def` with `yield` is an async generator. Its public method
+returns a synthetic `Class$agen$N` object synchronously. That class
+implements `py2apk/AsyncIterator`, `py2apk/AsyncIterable`, and
+`java/lang/Runnable`. `__aiter__` returns the object. `__anext__`
+creates a `py2apk.Promise`, acquires an `AtomicBoolean` running guard,
+and submits one state-machine step to the shared daemon executor. A
+concurrent `__anext__` call fails its promise with
+`java.lang.IllegalStateException` and the message `asynchronous
+generator is already running`. The step method is private and throws
+`java.util.NoSuchElementException` when exhausted. The guard clears
+before settlement, and yielded primitives are boxed for the promise.
+
+Return annotations `-> T`, `-> AsyncIterator[T]`, and
+`-> AsyncIterable[T]` set the yielded element type. `-> None` with a
+yield, `yield from`, a return value, a wrong yielded type, yield in a
+lambda, and raw or malformed `AsyncIterator`/`AsyncIterable`
+annotations are rejected. `collections.abc.AsyncIterator[T]` and
+`AsyncIterable[T]` map to the runtime interfaces and record `T` on
+parameters and locals.
+
+`async for` is allowed only inside an async definition. It awaits each
+`__anext__` result through `Promise.get()`, catches
+`java.util.NoSuchElementException` for exhaustion, and supports `break`,
+`continue`, and `else` like a synchronous `for`. It accepts synthetic
+async generators, user classes that define `__aiter__` and an `async
+def __anext__`, and values typed with `AsyncIterator[T]` or
+`AsyncIterable[T]`. A user class gets the two async interfaces and a
+concrete-return `__aiter__` bridge when needed. Annotated `async for`
+targets support a name or a tuple unpack.
+
+One-argument `anext(it)` inside an async definition returns the
+iterator's typed `Promise`, so `await anext(it)` and
+`p = anext(it); await p` restore `T`. The default-value form, keyword
+arguments, calls outside async definitions, and non-async iterators are
+rejected. `async for` over arrays, lists, strings, synchronous
+generators, or objects without `__aiter__`/`__anext__` is rejected.
+`async with`, `asynccontextmanager`, and `aclosing` remain rejected.
 
 ## Function values
 

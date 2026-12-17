@@ -9,10 +9,13 @@ from typing import Any, ClassVar
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.lambdas import _non_final_names
 from Py2APK.compiler_j.types import (
+    _ASYNC_ITERABLE_DESCRIPTOR,
+    _ASYNC_ITERATOR_DESCRIPTOR,
     _BOX_METHODS,
     _PY2APK_PROMISE,
     _UNBOX_METHODS,
     JasminCompilerError,
+    _async_interface_ref,
     _descriptor,
     _internal_name,
     _is_promise_ref,
@@ -25,7 +28,235 @@ _OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 _AWAIT_UNKNOWN = "await:unknown"
 
 
-class _AsyncMixin(_CompilerBase):
+class _AsyncIteratorMixin(_CompilerBase):
+    def _record_async_store(
+        self,
+        target: ast.expr,
+        value: ast.expr,
+        descriptor: str,
+        annotation: ast.expr | None,
+    ) -> None:
+        if not isinstance(target, ast.Name):
+            return
+        stored = _jvm_descriptor(descriptor)
+        if stored not in {_ASYNC_ITERATOR_DESCRIPTOR, _ASYNC_ITERABLE_DESCRIPTOR}:
+            self.async_elements.pop(target.id, None)
+            return
+        element = (
+            self._async_annotation_element(annotation)
+            if annotation is not None
+            else None
+        )
+        if element is None and isinstance(value, ast.Name):
+            element = self.async_elements.get(value.id)
+        if element is None:
+            self.async_elements.pop(target.id, None)
+            return
+        self._set_mapped_element(
+            self.async_elements, target, element, "async iterator element type"
+        )
+
+    def _promise_element(self, node: ast.expr) -> str | None:
+        if isinstance(node, ast.Name):
+            if node.id in self.locals or node.id in self.promise_elements:
+                return self.promise_elements.get(node.id)
+            return None
+        if not isinstance(node, ast.Call):
+            return None
+        if self._is_anext_call(node):
+            _descriptor, element, _needs_aiter = self._resolve_anext_call(node)
+            return element
+        py2apk_name = self._py2apk_call_name(node)
+        if py2apk_name == "resolved":
+            argument: ast.expr | None = None
+            if len(node.args) == 1 and not node.keywords:
+                argument = node.args[0]
+            elif (
+                not node.args
+                and len(node.keywords) == 1
+                and node.keywords[0].arg == "value"
+            ):
+                argument = node.keywords[0].value
+            if argument is not None:
+                arg_type = self._type_of(argument)
+                return "V" if arg_type == "null" else arg_type
+            return None
+        if py2apk_name == "rejected":
+            return None
+        binding = self._call_owner_name(node)
+        if binding is None:
+            return None
+        owner, name = binding
+        return self._promises_for_owner(owner, name)
+
+    def _promises_for_owner(self, owner: str, name: str) -> str | None:
+        if owner == self.class_internal:
+            found = self.promises.get(name)
+            if found is not None:
+                return found
+        typed = self.project.get(owner)
+        if typed is not None:
+            return typed.promises.get(name)
+        return None
+
+    def _call_owner_name(self, node: ast.Call) -> tuple[str, str] | None:
+        func = node.func
+        if isinstance(func, ast.Name):
+            if func.id in self.locals:
+                return None
+            imported = self.imported_functions.get(func.id)
+            if imported is not None:
+                return imported
+            if func.id in self.promises:
+                return self.class_internal, func.id
+            if "/" in self.class_internal:
+                parent = self.class_internal.rsplit("/", 1)[0]
+                parent_type = self.project.get(parent)
+                if parent_type is not None and func.id in parent_type.promises:
+                    return parent, func.id
+            return None
+        if not isinstance(func, ast.Attribute):
+            return None
+        value = func.value
+        if isinstance(value, ast.Name) and value.id == "self" and value.id in self.locals:
+            return self.class_internal, func.attr
+        if self._is_type_reference(value):
+            try:
+                owner = self._resolve_type_name(value)
+            except JasminCompilerError:
+                return None
+            return owner, func.attr
+        try:
+            receiver = self._type_of(value)
+        except JasminCompilerError:
+            return None
+        if not receiver.startswith("L"):
+            return None
+        return _internal_name(receiver), func.attr
+
+    def _py2apk_call_name(self, node: ast.Call) -> str | None:
+        func = node.func
+        if isinstance(func, ast.Name):
+            if func.id in self.locals:
+                return None
+            imported = self.imported_functions.get(func.id)
+            if imported is not None and imported[0] == "py2apk":
+                return imported[1]
+            return None
+        if isinstance(func, ast.Attribute):
+            if isinstance(func.value, ast.Name) and func.value.id in self.locals:
+                return None
+            try:
+                owner = self._resolve_type_name(func.value)
+            except JasminCompilerError:
+                return None
+            if owner == "py2apk":
+                return func.attr
+        return None
+
+    def _is_rejected_expression(self, node: ast.expr) -> bool:
+        return isinstance(node, ast.Call) and self._py2apk_call_name(node) == "rejected"
+
+    def _is_anext_call(self, node: ast.Call) -> bool:
+        return (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "anext"
+            and node.func.id not in self.locals
+        )
+
+    def _resolve_anext_call(
+        self, node: ast.Call
+    ) -> tuple[str, str, bool]:
+        if not self.in_async:
+            raise self.error(node, "anext() is only supported inside async def")
+        if node.keywords:
+            raise self.error(node, "anext() does not accept keyword arguments")
+        if len(node.args) > 1:
+            raise self.error(node, "anext() default values are unsupported")
+        if len(node.args) != 1:
+            raise self.error(node, "anext() takes exactly one argument")
+        return self._resolve_async_iterable(node.args[0])
+
+    def _resolve_async_iterable(
+        self, node: ast.expr
+    ) -> tuple[str, str, bool]:
+        descriptor = self._type_of(node)
+        if self._is_async_generator_type(descriptor):
+            owner = _internal_name(descriptor)
+            element = self.async_generator_elements.get(owner)
+            if element is None:
+                raise self.error(node, "async generator has no element type")
+            return descriptor, element, False
+        if descriptor in {
+            _ASYNC_ITERATOR_DESCRIPTOR,
+            _ASYNC_ITERABLE_DESCRIPTOR,
+        }:
+            element = None
+            if isinstance(node, ast.Name):
+                element = self.async_elements.get(node.id)
+            if element is None:
+                raise self.error(
+                    node, "async iterator annotation requires a known element type"
+                )
+            return descriptor, element, descriptor == _ASYNC_ITERABLE_DESCRIPTOR
+        if descriptor.startswith("L") and descriptor.endswith(";"):
+            owner = _internal_name(descriptor)
+            info = self._async_protocol(owner)
+            if info is not None and self._async_protocol_ok(owner):
+                return descriptor, info[0], True
+        raise self.error(node, "expected an async iterator or async iterable")
+
+    def _emit_anext_call(self, node: ast.Call) -> str:
+        _descriptor, _element, needs_aiter = self._resolve_anext_call(node)
+        produced = self._expression(node.args[0])
+        if needs_aiter:
+            self._instruction(
+                "invokeinterface py2apk/AsyncIterable/__aiter__"
+                "()Lpy2apk/AsyncIterator; 1"
+            )
+        elif produced != _ASYNC_ITERATOR_DESCRIPTOR:
+            self._instruction("checkcast py2apk/AsyncIterator")
+        self._instruction(
+            "invokeinterface py2apk/AsyncIterator/__anext__()Lpy2apk/Promise; 1"
+        )
+        return _PROMISE_DESCRIPTOR
+
+    def _type_anext_call(self, node: ast.Call) -> str:
+        _ = self._resolve_anext_call(node)
+        return _PROMISE_DESCRIPTOR
+
+    def _async_for_statement(self, node: ast.AsyncFor) -> None:
+        if not self.in_async:
+            raise self.error(node, "async for is only supported inside async def")
+        names = self._for_target_names(node.target)
+        _descriptor, element, needs_aiter = self._resolve_async_iterable(node.iter)
+        produced = self._expression(node.iter)
+        if needs_aiter:
+            self._instruction(
+                "invokeinterface py2apk/AsyncIterable/__aiter__"
+                "()Lpy2apk/AsyncIterator; 1"
+            )
+        elif produced != _ASYNC_ITERATOR_DESCRIPTOR:
+            self._instruction("checkcast py2apk/AsyncIterator")
+        iterator = self._cursor_name("ait")
+        self._keep(iterator, _ASYNC_ITERATOR_DESCRIPTOR, node)
+        self._emit_for_caught(
+            node,
+            names,
+            element,
+            iterator,
+            (
+                "invokeinterface py2apk/AsyncIterator/__anext__()Lpy2apk/Promise; 1",
+                "invokevirtual py2apk/Promise/get()Ljava/lang/Object;",
+            ),
+            "java/util/NoSuchElementException",
+        )
+
+
+class _AsyncMixin(_AsyncIteratorMixin):
+    STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {
+        ast.AsyncFor: "_async_for_statement",
+    }
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Await: "_await_handler",
     }
@@ -175,8 +406,14 @@ class _AsyncMixin(_CompilerBase):
             element = self._promise_annotation_element(argument.annotation)
             if element is not None:
                 self.promise_elements[argument.arg] = element
+                continue
+            async_element = self._async_annotation_element(argument.annotation)
+            if async_element is not None:
+                self.async_elements[argument.arg] = async_element
 
-    def _promise_annotation_element(self, annotation: ast.expr | None) -> str | None:
+    def _subscript_annotation_element(
+        self, annotation: ast.expr | None, kind: str
+    ) -> str | None:
         if annotation is None:
             return None
         if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
@@ -190,14 +427,28 @@ class _AsyncMixin(_CompilerBase):
                 raise self.error(
                     annotation, f"invalid string annotation {annotation.value!r}"
                 )
-            return self._promise_annotation_element(parsed)
+            return self._subscript_annotation_element(parsed, kind)
         if not isinstance(annotation, ast.Subscript):
             return None
-        if not _is_promise_ref(annotation.value, self.imports):
-            return None
+        if kind == "promise":
+            if not _is_promise_ref(annotation.value, self.imports):
+                return None
+            message = "Promise accepts one type argument"
+        else:
+            if _async_interface_ref(annotation.value, self.imports) is None:
+                return None
+            message = "async iterator annotations accept one type argument"
         if isinstance(annotation.slice, ast.Tuple):
-            raise self.error(annotation, "Promise accepts one type argument")
+            raise self.error(annotation, message)
         return self._annotation(annotation.slice)
+
+    def _async_annotation_element(
+        self, annotation: ast.expr | None
+    ) -> str | None:
+        return self._subscript_annotation_element(annotation, "async")
+
+    def _promise_annotation_element(self, annotation: ast.expr | None) -> str | None:
+        return self._subscript_annotation_element(annotation, "promise")
 
     def _record_promise_store(
         self,
@@ -234,104 +485,6 @@ class _AsyncMixin(_CompilerBase):
             self.promise_elements, target, element, "promise element type"
         )
 
-    def _promise_element(self, node: ast.expr) -> str | None:
-        if isinstance(node, ast.Name):
-            if node.id in self.locals or node.id in self.promise_elements:
-                return self.promise_elements.get(node.id)
-            return None
-        if not isinstance(node, ast.Call):
-            return None
-        py2apk_name = self._py2apk_call_name(node)
-        if py2apk_name == "resolved":
-            argument: ast.expr | None = None
-            if len(node.args) == 1 and not node.keywords:
-                argument = node.args[0]
-            elif (
-                not node.args
-                and len(node.keywords) == 1
-                and node.keywords[0].arg == "value"
-            ):
-                argument = node.keywords[0].value
-            if argument is not None:
-                arg_type = self._type_of(argument)
-                return "V" if arg_type == "null" else arg_type
-            return None
-        if py2apk_name == "rejected":
-            return None
-        binding = self._call_owner_name(node)
-        if binding is None:
-            return None
-        owner, name = binding
-        return self._promises_for_owner(owner, name)
-
-    def _promises_for_owner(self, owner: str, name: str) -> str | None:
-        if owner == self.class_internal:
-            found = self.promises.get(name)
-            if found is not None:
-                return found
-        typed = self.project.get(owner)
-        if typed is not None:
-            return typed.promises.get(name)
-        return None
-
-    def _call_owner_name(self, node: ast.Call) -> tuple[str, str] | None:
-        func = node.func
-        if isinstance(func, ast.Name):
-            if func.id in self.locals:
-                return None
-            imported = self.imported_functions.get(func.id)
-            if imported is not None:
-                return imported
-            if func.id in self.promises:
-                return self.class_internal, func.id
-            if "/" in self.class_internal:
-                parent = self.class_internal.rsplit("/", 1)[0]
-                parent_type = self.project.get(parent)
-                if parent_type is not None and func.id in parent_type.promises:
-                    return parent, func.id
-            return None
-        if not isinstance(func, ast.Attribute):
-            return None
-        value = func.value
-        if isinstance(value, ast.Name) and value.id == "self" and value.id in self.locals:
-            return self.class_internal, func.attr
-        if self._is_type_reference(value):
-            try:
-                owner = self._resolve_type_name(value)
-            except JasminCompilerError:
-                return None
-            return owner, func.attr
-        try:
-            receiver = self._type_of(value)
-        except JasminCompilerError:
-            return None
-        if not receiver.startswith("L"):
-            return None
-        return _internal_name(receiver), func.attr
-
-    def _py2apk_call_name(self, node: ast.Call) -> str | None:
-        func = node.func
-        if isinstance(func, ast.Name):
-            if func.id in self.locals:
-                return None
-            imported = self.imported_functions.get(func.id)
-            if imported is not None and imported[0] == "py2apk":
-                return imported[1]
-            return None
-        if isinstance(func, ast.Attribute):
-            if isinstance(func.value, ast.Name) and func.value.id in self.locals:
-                return None
-            try:
-                owner = self._resolve_type_name(func.value)
-            except JasminCompilerError:
-                return None
-            if owner == "py2apk":
-                return func.attr
-        return None
-
-    def _is_rejected_expression(self, node: ast.expr) -> bool:
-        return isinstance(node, ast.Call) and self._py2apk_call_name(node) == "rejected"
-
     def _compile_async_method(self, node: ast.AsyncFunctionDef) -> None:
         signature = self.methods[node.name]
         element = self.promises.get(node.name)
@@ -357,6 +510,7 @@ class _AsyncMixin(_CompilerBase):
             self.lambda_body,
             self.list_elements,
             self.promise_elements,
+            self.async_elements,
             self.loops,
             self.handlers,
             self.method_result,
@@ -403,6 +557,7 @@ class _AsyncMixin(_CompilerBase):
             self.preview_locals = {}
             self.list_elements = {}
             self.promise_elements = {}
+            self.async_elements = {}
             self.loops = []
             self.handlers = []
             self.method_result = element
@@ -451,6 +606,7 @@ class _AsyncMixin(_CompilerBase):
                 self.lambda_body,
                 self.list_elements,
                 self.promise_elements,
+                self.async_elements,
                 self.loops,
                 self.handlers,
                 self.method_result,

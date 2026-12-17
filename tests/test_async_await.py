@@ -11,7 +11,10 @@ from pathlib import Path
 
 from _compile_helpers import (
     _alias_catalog,
-    _compiled_with_stdlib,
+    _assert_checkcast_before_unbox,
+    _assert_positive_compile_cases,
+    _assert_rejected_compile_cases,
+    _compiled_host_output,
     _compiled_with_stdlib_outputs,
     _promise_catalog,
     _run_verified_class,
@@ -19,7 +22,6 @@ from _compile_helpers import (
 from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_compile import compile_project
-from Py2APK.compiler_j import JasminCompilerError
 
 _LOWER_SOURCE = """\
 from py2apk import Promise
@@ -223,13 +225,9 @@ _REJECTED_CASES = {
         "    return 1\n",
         "decorated async def is unsupported",
     ),
-    "async_yield": (
-        "async def f() -> int:\n    yield 1\n",
-        "async generators are unsupported",
-    ),
     "async_yield_from": (
         "async def f() -> int:\n    yield from g()\n",
-        "async generators are unsupported",
+        "yield from is unsupported",
     ),
     "nested_async": (
         "async def f() -> None:\n"
@@ -266,10 +264,10 @@ _REJECTED_CASES = {
         "await requires a Promise with known element type",
     ),
     "async_for": (
-        "async def f() -> None:\n"
+        "def f() -> None:\n"
         "    async for item in items():\n"
         "        pass\n",
-        "unsupported statement AsyncFor",
+        "async for is only supported inside async def",
     ),
     "async_with": (
         "async def f() -> None:\n"
@@ -498,17 +496,10 @@ class AsyncAwaitCompileTests(unittest.TestCase):
         self.assertIn("putfield Host/Host/base I", task)
 
     def test_positive_compile_table(self) -> None:
-        for label, source in _POSITIVE_CASES.items():
-            with self.subTest(case=label):
-                text = _compiled_with_stdlib(source, promise=True)
-                self.assertIn(".method", text)
+        _assert_positive_compile_cases(self, _POSITIVE_CASES)
 
     def test_rejection_table(self) -> None:
-        for label, (source, expected) in _REJECTED_CASES.items():
-            with self.subTest(case=label):
-                with self.assertRaises(JasminCompilerError) as raised:
-                    _ = _compiled_with_stdlib(source, promise=True)
-                self.assertIn(expected, str(raised.exception))
+        _assert_rejected_compile_cases(self, _REJECTED_CASES)
 
     def test_generator_and_list_unboxing_checkcast(self) -> None:
         source = """\
@@ -523,16 +514,12 @@ def read() -> int:
     values.append(3)
     return values[0]
 """
-        outputs = _compiled_with_stdlib_outputs(source, promise=True)
-        reader = outputs["Host.j"]
+        reader = _compiled_host_output(source)
         self.assertGreaterEqual(reader.count("checkcast java/lang/Integer"), 1)
         self.assertGreaterEqual(
             reader.count("invokevirtual java/lang/Integer/intValue()I"), 1
         )
-        self.assertLess(
-            reader.index("checkcast java/lang/Integer"),
-            reader.index("invokevirtual java/lang/Integer/intValue()I"),
-        )
+        _assert_checkcast_before_unbox(self, reader)
 
     def test_cross_file_async_calls_and_inline_imports(self) -> None:
         helper = """\

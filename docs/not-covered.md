@@ -155,13 +155,22 @@ differ as well.
 
 ## Async syntax and runtime
 
-Basic `async def` and `await` compile for module functions and class
-methods. `async for`, `anext()`, async generators, and `async with`
-stay rejected until `async-await-advanced`. There is no event loop or
-`asyncio` scheduler. Awaiting a raw or unknown `Promise`, awaiting a
-plain `Callable` value, `async def __init__`, decorated async
-definitions, nested async definitions, and `yield`/`yield from` in an
-async definition stay rejected. `Future.get()` wraps failures in
+`async def`, `await`, async generators, `async for`, and one-argument
+`anext()` compile for the typed subset. User classes with `__aiter__`
+and an `async def __anext__` work in `async for`, and
+`AsyncIterator[T]`/`AsyncIterable[T]` annotations carry the element
+type. `async with`, `asynccontextmanager`, and `aclosing` stay rejected.
+There is no event loop or `asyncio` scheduler. Awaiting a raw or
+unknown `Promise`, awaiting a plain `Callable` value, `async def
+__init__`, decorated async definitions, nested async definitions,
+`yield from` in an async generator, `-> None` with `yield`, and a
+return value from an async generator stay rejected. `anext()` rejects
+a default value, keywords, calls outside async definitions, and
+non-async iterators. `async for` rejects arrays, lists, strings,
+synchronous generators, objects without `__aiter__`/`__anext__`, and
+raw or malformed async iterator annotations. Concurrent `__anext__`
+calls fail one promise with `IllegalStateException` instead of racing
+the state machine. `Future.get()` wraps failures in
 `ExecutionException`; `Promise.get()` rethrows the original throwable.
 There is no timeout or cancellation argument on `await`.
 

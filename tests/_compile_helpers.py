@@ -8,7 +8,11 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 
-from Py2APK.compiler_j import compile_py2j, index_project_types
+from Py2APK.compiler_j import (
+    JasminCompilerError,
+    compile_py2j,
+    index_project_types,
+)
 from Py2APK.jar_index import MEMBER_SCHEMA, JarCatalog
 
 T = TypeVar("T")
@@ -106,6 +110,10 @@ def _compiled_with_stdlib_outputs(
     return _compile_outputs(source_text, name, promise=promise, stdlib=True)
 
 
+def _compiled_host_output(source_text: str, *, promise: bool = True) -> str:
+    return _compiled_with_stdlib_outputs(source_text, promise=promise)["Host.j"]
+
+
 def _compiled_with_stdlib(source_text: str, *, promise: bool = False) -> str:
     return _compiled_with_stdlib_outputs(source_text, promise=promise)["Host.j"]
 
@@ -120,6 +128,60 @@ def _run_verified_class(
         text=True,
         timeout=timeout,
     )
+
+
+def _assert_positive_compile_cases(
+    test: unittest.TestCase, cases: dict[str, str], *, promise: bool = True
+) -> None:
+    for label, source in cases.items():
+        with test.subTest(case=label):
+            text = _compiled_with_stdlib(source, promise=promise)
+            test.assertIn(".method", text)
+
+
+def _assert_rejected_compile_cases(
+    test: unittest.TestCase,
+    cases: dict[str, tuple[str, str]],
+    *,
+    promise: bool = True,
+) -> None:
+    for label, (source, expected) in cases.items():
+        with test.subTest(case=label):
+            with test.assertRaises(JasminCompilerError) as raised:
+                _ = _compiled_with_stdlib(source, promise=promise)
+            test.assertIn(expected, str(raised.exception))
+
+
+def _assert_checkcast_before_unbox(test: unittest.TestCase, text: str) -> None:
+    test.assertIn("checkcast java/lang/Integer", text)
+    test.assertIn("invokevirtual java/lang/Integer/intValue()I", text)
+    test.assertLess(
+        text.index("checkcast java/lang/Integer"),
+        text.index("invokevirtual java/lang/Integer/intValue()I"),
+    )
+
+
+def _run_jvm_case(
+    test: unittest.TestCase,
+    source: str,
+    expected: list[str],
+    *,
+    timeout: int = 20,
+) -> None:
+    from test_async_await import _compile_and_assemble
+    from test_print_call_and_bytes_text import _find_jvm_tools
+
+    tools = _find_jvm_tools()
+    if tools is None:
+        test.skipTest("jasmin or JDK not available")
+    jasmin_jar, _javac_bin, java_bin = tools
+    with tempfile.TemporaryDirectory() as temporary:
+        classes = _compile_and_assemble(
+            Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+        )
+        result = _run_verified_class(java_bin, classes, "Main", timeout=timeout)
+        test.assertEqual(result.stderr, "")
+        test.assertEqual(result.stdout.splitlines(), expected)
 
 
 def _compiled_indexed(source_text: str) -> str:
@@ -520,6 +582,9 @@ _PROMISE_CLASSES = (
     ("java/lang/String", "java/lang/Object", 0),
     ("java/lang/Throwable", "java/lang/Object", 0),
     ("java/lang/Exception", "java/lang/Throwable", 0),
+    ("java/lang/RuntimeException", "java/lang/Exception", 0),
+    ("java/util/NoSuchElementException", "java/lang/RuntimeException", 0),
+    ("java/lang/IllegalStateException", "java/lang/RuntimeException", 0),
     ("java/lang/Integer", "java/lang/Object", 0),
     ("java/lang/Boolean", "java/lang/Object", 0),
     ("java/lang/Float", "java/lang/Object", 0),
@@ -573,6 +638,10 @@ _PROMISE_METHODS = (
     ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
     ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+    ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/IllegalStateException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/IllegalStateException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
 )
 
 

@@ -777,8 +777,10 @@ class _CallsMixin(_CompilerBase):
     def _builtin_call_body(self, node: ast.Call) -> str:
         if not isinstance(node.func, ast.Name):
             raise self.error(node, "call target must be a known constructor or method")
-        _guard_builtin_keywords(self, node)
         name = node.func.id
+        if name == "anext":
+            return self._emit_anext_call(node)
+        _guard_builtin_keywords(self, node)
         if name == "cast":
             return self._emit_cast(node)
         types = self._argument_types(node)
@@ -942,6 +944,8 @@ class _CallsMixin(_CompilerBase):
         name = node.func.id
         if name == "cast" and len(node.args) == 2:
             return self._cast_descriptor(node)
+        if name == "anext":
+            return self._type_anext_call(node)
         types = self._argument_types(node)
         bound = self._static_binding(name, types, node)
         if bound is not None:

@@ -58,11 +58,11 @@ def _assert_for_loops(test: unittest.TestCase) -> None:
             )
         ),
     )
-    test.assertIn(".catch java/lang/NoSuchElementException from ", caller)
+    test.assertIn(".catch java/util/NoSuchElementException from ", caller)
     test.assertIn("invokevirtual Host$gen$1/next()Ljava/lang/Object;", caller)
     test.assertIn("invokevirtual java/lang/Integer/intValue()I", caller)
     test.assertNotIn("hasNext", caller)
-    catch_at = caller.index(".catch java/lang/NoSuchElementException")
+    catch_at = caller.index(".catch java/util/NoSuchElementException")
     next_at = caller.index("invokevirtual Host$gen$1/next()Ljava/lang/Object;")
     body_at = caller.index("goto L_for_")
     test.assertLess(catch_at, next_at)

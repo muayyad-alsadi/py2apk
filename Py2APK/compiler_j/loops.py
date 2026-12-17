@@ -197,19 +197,38 @@ class _LoopsMixin(_CompilerBase):
         element = self.generator_elements[owner]
         iterator = self._cursor_name("it")
         self._keep(iterator, descriptor, node)
+        self._emit_for_caught(
+            node,
+            names,
+            element,
+            iterator,
+            (f"invokevirtual {owner}/next()Ljava/lang/Object;",),
+            "java/util/NoSuchElementException",
+        )
+
+    def _emit_for_caught(
+        self,
+        node: ast.For | ast.AsyncFor,
+        names: list[ast.Name],
+        element: str,
+        iterator: str,
+        next_lines: tuple[str, ...],
+        catch_type: str,
+    ) -> None:
         test_label = self._label("for")
         next_label = self._label("fornext")
         got_label = self._label("forgot")
         handler_label = self._label("endfor")
         break_label = self._label("break")
         self._instruction(
-            f".catch java/lang/NoSuchElementException from {next_label} to {got_label} using {handler_label}",
+            f".catch {catch_type} from {next_label} to {got_label} using {handler_label}",
             indented=False,
         )
         self._instruction(f"{test_label}:", indented=False)
         self._load_local(iterator)
         self._instruction(f"{next_label}:", indented=False)
-        self._instruction(f"invokevirtual {owner}/next()Ljava/lang/Object;")
+        for line in next_lines:
+            self._instruction(line)
         self._instruction(f"{got_label}:", indented=False)
         _ = self._restore_yield_type(element)
         if isinstance(node.target, ast.Name):

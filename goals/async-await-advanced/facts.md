@@ -214,3 +214,6 @@ This is the requested `async_await_advanced` goal. It builds directly on
 - Run `tests/test_async_generators.py`, `tests/test_cli_compile_generator.py`,
   `tests/test_cli_compile_stdlib.py`, `just check`, `just lint`, full unit
   suite, and quality/doc-drift checks.
+
+## Git Pin Points
+- goal claimed: `b482a6e`

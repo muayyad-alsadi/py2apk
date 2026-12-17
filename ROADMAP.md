@@ -27,16 +27,19 @@ possible optimizer for that Smali, not part of the current pipeline.
   parameters box automatically. `async def` and `await` lower module
   functions and class methods to `Promise`-returning wrappers and
   synthetic `Runnable` tasks. `Promise[T]` metadata, `Future` await
-  narrowing, and `typing.cast` work. Async generators and `async for`
-  build on this slice in `async-await-advanced`.
+  narrowing, and `typing.cast` work. Async generators lower to synthetic
+  `$agen$N` async iterators with a guarded step state machine.
+  `async for`, `anext()`, `AsyncIterator[T]`, and `AsyncIterable[T]` work,
+  and synchronous generator exhaustion uses
+  `java.util.NoSuchElementException`.
 
 ## Not done
 
 * A Smali backend, and any ReDex pass over that Smali.
-* Python `async for`, `anext`, async generators, and `async with` are
-  not implemented yet. There is no `asyncio` event loop. The runtime
-  Promise, executor, and async iterator interfaces are present for the
-  `async-await-advanced` lowering.
+* Python `async with`, `asynccontextmanager`, `aclosing`, and `asyncio`
+  are not implemented yet. There is no event loop or coroutine scheduler.
+  The runtime Promise, executor, and async iterator interfaces are
+  present.
 * API availability beyond invokes: field reads (`getstatic`/`getfield`),
   class-only references, extension SDK levels, and `deprecated` and
   `removed` diagnostics. Method, constructor, static, and `super()` invokes
