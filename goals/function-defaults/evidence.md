@@ -48,7 +48,44 @@ Verdict: PASS
 - `sila facts verify`: exit 0, 57 / 57 blocks verified (100% integrity).
 - `sila gate`: exit 0, all checks passed.
 
+## Review Follow-up (PR #13)
+
+Commit `b024dc1` fixes the review findings:
+
+- An implicit base constructor call (a class with no
+  `super().__init__`) now passes the default values of a project base
+  constructor. Before, it emitted `invokespecial Base/<init>()V`, a
+  method that does not exist. A base parameter with no default is now a
+  compile error at the class. `_project_constructor` in
+  `Py2APK/compiler_j/types.py` is the one constructor lookup with
+  defaults; `_bound_constructor` uses it.
+- `index_project_types` now rejects an invalid default and a default on
+  `self` with `source:line`. Before, the indexer dropped them, so an
+  importing file compiled alone did not fail.
+- `_dataclass_default_constant` delegates to `_default_literal`, the one
+  literal rule. Dataclass results are unchanged (table test).
+- `urlopen` disconnects and re-raises when a timeout setter or the
+  connect raises.
+- Tests assert the rejection texts, the timeout setter values, the
+  failure-path `disconnect`, and a negative timeout on the JVM.
+
+Results on 2026-12-17 (UTC): `just check` exit 0, `just lint` exit 0,
+`python3 -m unittest discover -s tests -v` 234 tests OK,
+`ripwire . --quality-delta --legend=compact` gating 1 (the
+`short-horizon-churn` row on `urlopen`, which the review asked to
+change), `ripwire . --doc-drift --legend=compact` `drift="0"`.
+
 ## Memory Writes
+
+The `sila prime` briefing for this follow-up ran at
+2026-12-17T21:56:25Z (exit 0). `sila facts verify` exited 0 with
+63 / 63 ledger blocks verified, so the integrity violation count is
+0, the same as the 0 of the first run (57 / 57). The delta is 0. The
+grounding line reports 11 facts whose files are not on this branch
+(they belong to other goal branches). Case `fact_afeb4cbf` is grounded
+to `Py2APK/compiler_j/module.py` and `Py2APK/compiler_j/types.py`. The
+schema block below takes no timestamp or delta fields, so they are
+written here.
 
 ```json
 {
@@ -63,7 +100,7 @@ Verdict: PASS
   ],
   "memos": [],
   "lessons": [],
-  "cases": [{"id": "fact_6034d490"}],
+  "cases": [{"id": "fact_6034d490"}, {"id": "fact_afeb4cbf"}],
   "facts_verify": {
     "exit_code": 0
   },
