@@ -3,12 +3,15 @@
 ## Goal Description
 
 Add deterministic R8 keep-rule generation for Py2APK projects. Parse the
-project `AndroidManifest.xml`, find the application, activity,
-activity-alias, service, receiver, and provider component classes, resolve
-relative names against the manifest package, and write sorted unique keep
-rules to `.py2apk/r8.pro`. Append an optional project
-`proguard-rules.pro` override file. This is the intermediate goal for
-`r8-jar`.
+project `AndroidManifest.xml` with `defusedxml` and the Android XML namespace.
+Find every class that Android creates through reflection: application
+attributes `android:name`, `android:backupAgent`, `android:appComponentFactory`,
+and `android:manageSpaceActivity`; `activity`, `service`, `receiver`, and
+`provider` `android:name` values; and `activity-alias` `android:targetActivity`
+values only. Resolve relative names against the manifest package. Validate
+ASCII Java binary names. Write sorted unique `-keep class <name> { *; }` rules
+to `.py2apk/r8.pro`. Append an optional root `proguard-rules.pro` file verbatim.
+Do not change the build command. This is the intermediate goal for `r8-jar`.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
@@ -20,7 +23,6 @@ rules to `.py2apk/r8.pro`. Append an optional project
 
 ## Files to Touch
 - Py2APK/r8_rules.py
-- Py2APK/cli_build.py
 - tests/test_r8_rules.py
 - docs/interals.md
 

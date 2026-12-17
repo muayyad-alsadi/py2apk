@@ -17,12 +17,22 @@ also unlock many stdlib and library APIs in the typed subset.
   defaults. `LocalType` already has `constructor_defaults` for dataclass
   constructors; `_MethodSignature` carries `parameter_names` but no default
   map.
-- `Py2APK/compiler_j/calls.py` has `_ordered_named(...,
-  defaults)` and `_resolve_ordered_slots` used for dataclass constructor
-  default filling and named Java/dataclass call arguments. Project function
-  and method call resolution in `_select_signature`/`_ordered_exprs` does
-  not supply recorded defaults today. `_emit_constructor` uses
+- `Py2APK/compiler_j/calls.py` has `_ordered_named(..., defaults)` and
+  `_resolve_ordered_slots` used for dataclass constructor default filling
+  and named Java/dataclass call arguments. Project call resolution does not
+  supply recorded defaults today. `_best_signature` requires equal
+  parameter and argument lengths for positional calls, `_select_keywords`
+  orders keywords without defaults, `_ordered_exprs` orders call arguments
+  without defaults, and `_emit_constructor` reads
   `local.constructor_defaults` for dataclasses.
+- Several helpers rebuild `_MethodSignature`: `module.py`
+  `_class_member_signature`, `_promise_signature`, and
+  `_bind_async_generators`; `indexer.py` builds async, generator, and
+  context-manager signatures. A new defaults field is lost at any copy site
+  that is not updated.
+- Signature builders align `node.args.defaults` with the last N entries of
+  `node.args.args`. Methods remove `self` before parameter collection, so a
+  default on `self` must be rejected.
 - Dataclass default rules live in `Py2APK/compiler_j/types.py`
   (`_dataclass_default_constant`, `_match_numeric_literal`) and support
   trailing literal defaults of supported scalar field types, including
@@ -44,30 +54,51 @@ also unlock many stdlib and library APIs in the typed subset.
   syntax error. Keyword-only parameters, `posonlyargs`, `*args`, and
   `**kwargs` stay unsupported.
 - Default expressions must be literal constants matching the annotated
-  parameter type, using the existing dataclass/module-constant literal
-  rules (int, float, bool, str; unary minus for numeric literals). Reject
-  non-literal defaults, mutable defaults, type mismatches, and unsupported
-  annotations with source-located errors. Do not evaluate default
+  parameter type. Use one shared helper based on the existing dataclass
+  literal rule: int, float, bool, and str only, with unary minus for
+  numeric literals. Reject bool used as int, int used as bool, non-literal
+  expressions, names, calls, containers, bytes, `None`, mutable defaults,
+  type mismatches, and unsupported descriptors (`double`, `long`, class,
+  array, generic) with source-located errors. Do not evaluate default
   expressions in method bodies or emit definition-time side effects.
-- Record defaults on `LocalType` methods/functions and constructors, or on
-  `_MethodSignature` if chosen consistently; index both same-file and
-  cross-file project sources so callers can fill omitted arguments. Keep
-  `constructor_defaults` compatible for dataclasses.
+- Record defaults once in `_MethodSignature.parameter_defaults` as a map
+  from parameter name to normalized `ast.Constant`. Keep the field at the
+  end of the frozen dataclass. Preserve it through every signature copy,
+  including async, generator, context-manager, and method wrappers. Keep
+  `LocalType.constructor_defaults` for compatibility; populate it for
+  explicit `__init__` and dataclasses, and copy it into the bound
+  constructor signature so one map drives emission. Constructor defaults
+  must work for cross-file constructors and project base calls.
+- Support defaults through all project callable forms the compiler indexes:
+  sync and async functions, methods, explicit constructors, generators, and
+  context-manager functions. This is metadata propagation through shared
+  signature helpers; it adds no new parameter syntax. Method default on
+  `self` is rejected. Indexer alignment uses the full `args.args` list
+  before annotation filtering.
 - At project call sites (module function, static function, instance method,
   constructor, cross-file import), fill omitted trailing positional
   arguments and missing named keyword arguments from recorded defaults, in
-  parameter order. Keep arity errors for too many args, unknown keywords,
-  duplicated keywords, and missing required args, preserving existing error
-  text/style where tests assert it.
+  parameter order. Positional selection must allow fewer arguments than
+  parameters when required parameters are satisfied; exact-arity matches
+  stay first. Keyword selection must pass candidate defaults into
+  `_order_arguments`. Fill an earlier default when a later keyword is
+  supplied. Keep arity errors for too many args, unknown keywords,
+  duplicated/overlapping keywords, and missing required args, preserving
+  existing error text/style where tests assert it. Never apply defaults to
+  Java catalog signatures or lambdas.
 - Java method calls, lambdas, and expression lambdas keep their existing
   rules. A project function with defaults still uses `parameter_names` for
-  keyword selection and overload-free resolution.
+  keyword selection and overload-free resolution. Dataclass default
+  behavior stays unchanged.
 - `urlopen` first consumer:
-  - add `timeout: int = 0` (0 means no timeout; document difference from
-    CPython's None/socket default) and call `setConnectTimeout(timeout)` and
-    `setReadTimeout(timeout)` on the `HttpURLConnection` before connecting;
-  - add the two catalog descriptors to `_RUNTIME_METHODS` and
-    `ty-stubs/java/net.pyi`;
+  - add `timeout: int = 0` (milliseconds, not CPython seconds; 0 means no
+    timeout; document the difference) and call `setConnectTimeout(timeout)`
+    and `setReadTimeout(timeout)` on the `HttpURLConnection` before
+    connecting or calling `getResponseCode()`;
+  - add descriptors for `java/net/URLConnection.setConnectTimeout(I)V` and
+    `setReadTimeout(I)V` to `_RUNTIME_METHODS` and `ty-stubs/java/net.pyi`
+    under `URLConnection`; `HttpURLConnection` inherits both through
+    `_RUNTIME_CLASSES`; negative values keep Java behavior;
   - keep scheme check, Accept-Encoding identity, status >= 400 IOException,
     and header/read/close behavior unchanged.
 - `Py2APK/stdlib/urllib/request.py` is compiled via stdlib cache against

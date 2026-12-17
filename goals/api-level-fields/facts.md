@@ -15,31 +15,40 @@ still compile even when they are newer than `minSdkVersion`.
   API table.
 - `Py2APK/compiler_j/calls.py` `_attribute` emits `getstatic` for catalog
   fields after `self.catalog.field(owner, node.attr)` with no API-level
-  check. Project fields (`self` fields and project instance fields) emit
-  `getfield` from `LocalType.fields`; keep those unchecked. Cover the
-  catalog field read paths and any Java instance-field path present.
+  check. `_type_of_attribute` also calls `self.catalog.field` when it looks
+  up a field type. `_attribute` rejects a non-static catalog field as an
+  unknown static field; no catalog `getfield` emission path exists. Project
+  fields (`self` fields and project instance fields) emit `getfield` from
+  `LocalType.fields`; keep those unchecked.
 - Class-only references are not checked. `_resolve_type_name` in
   `Py2APK/compiler_j/base.py` resolves imported type names and dotted
-  modules; `_annotation` calls it for field/parameter/return types, `cast`
-  checks use it, and class references can appear without any member invoke.
+  modules. Its callers cover annotations, casts, class bases, exception
+  types, and type queries for calls and attributes. A class reference can
+  appear without any member invoke. `_resolve_type_name` recurses through
+  nested `ast.Attribute` names.
 - Platform API rows come from `Py2APK/cli_fetch_platform.py`
   `api_levels_from_xml`, which parses `<class>`, `<method>`, and `<field>`
   entries from `android-<api>/data/api-versions.xml`. It currently emits
   only method and field rows (`(owner, member, since)`), ignoring the
-  `<class since=...>` value. Field rows use the XML field name; method rows
-  use `name + descriptor`.
+  `<class since=...>` value. Field rows use the plain XML field name.
+  Method rows use `name + descriptor`. Member rows inherit `class_since`
+  through `child.get("since", class_since)`.
 - `Py2APK/jar_index.py` stores `api_levels` rows in `android.api.sqlite`
   and project `jars.db`; `JarCatalog.api_since` returns `MIN(since)` for
   `(owner, member)`. `fetch_platform` skips rebuilding
-  `android.api.sqlite` when the file already exists, so schema/data changes
-  must detect an old cache table lacking new class rows and rebuild it
-  (compare existing migration checks in `index_jar`).
+  `android.api.sqlite` when the file already exists. `write_project_database`
+  copies platform rows through `_copy_api_levels`. Existing `jars.db`
+  files do not gain new rows until the next `py2apk fetch_jars`.
 - `Py2APK/compiler_j/module.py` and `calls.py` enforce API checks when
   `self.min_api` is set; `py2apk compile` passes `minSdkVersion` from
   `apktool.yml`, and `ensure_stdlib_jasmin` compiles with the check off.
-  Existing tests in `tests/test_cli_compile_command.py` use a temporary
-  `jars.db` with `API_SCHEMA` and one `api_levels` row; `tests/test_jars.py`
-  covers API table parsing/copying.
+  Existing invoke tests live in `tests/test_cli_compile_calls.py`
+  (`MinApiTests` and `_compile_java`) and `tests/test_cli_compile_command.py`
+  (`_api_project`). Both create `jars.db` with `API_SCHEMA` and raw
+  `api_levels` inserts. `tests/test_jars.py` covers XML parsing, copying,
+  and cached-zip rebuild. Its rebuild test starts without an existing
+  `android.api.sqlite`, so it does not yet prove that a stale existing
+  cache is replaced.
 - `docs/not-covered.md` "API levels not checked" still lists field reads
   (`getstatic`/`getfield`) and class-only references, plus extension SDK
   levels, deprecated/removed diagnostics, separate `compileSdkVersion`, and
@@ -51,54 +60,70 @@ still compile even when they are newer than `minSdkVersion`.
   errors must name the dotted owner/member or class, required API level,
   configured `minSdkVersion`, and source line. Project-local classes and
   absent API rows are never rejected.
-- Store class introduction levels in the platform API table. Either add a
-  distinct class-row representation in `api_levels` (e.g., a reserved member
-  key used only by a new `JarCatalog` query) or add a parallel schema table;
-  keep backward compatibility with existing readers and update
-  `API_SCHEMA`/`PROJECT_SCHEMA`, `write_api_table`, `_copy_api_levels`, and
-  `test_jars.py`. Prefer an explicit class-level query method on
-  `JarCatalog` and keep `api_since(owner, member)` behavior for
-  methods/fields.
-- Update `api_levels_from_xml` to emit class rows from `<class since>` and
-  field/method rows as today. Check platform XML edge cases (missing `since`
-  on class/member -> inherit class `since`? existing code uses
-  `child.get("since", class_since)` for members; class without since stays
-  absent). Preserve existing tests and add class-row coverage.
-- Existing cached `android.api.sqlite` files may lack class rows; make
-  `fetch_platform` rewrite the API table when class rows/schema are absent,
-  without re-downloading the platform archive when it is cached. Use a
-  schema marker or probe query rather than adding a new dependency.
-- Field check: before emitting a catalog `getstatic`/`getfield`, query
-  `api_since(owner, field_name)` (or descriptor-qualified if platform XML
-  uses that; verify with real API XML) and reject when `since >
-  minSdkVersion`. Do not check project `LocalType.fields` / static constants.
-  Cover static platform fields used by generated code paths (e.g.,
-  `Gravity.CENTER_VERTICAL`, encoding actions) and reject outdated APIs.
-- Class-only check: when resolving a platform class reference with the
-  compilation `min_api` set, query the class API level and reject when
-  newer than `minSdkVersion`. Avoid duplicate or misleading errors: if a
-  member invoke is also too new and the class itself is too new, choose one
-  deterministic error (class error or member error) and document/test it.
-  Do not reject imports themselves unless a compilation reference resolves
-  the type; project classes and stdlib helpers keep current behavior.
+- Store class introduction levels as class rows in the existing
+  `api_levels` table with a reserved member key such as `<class>`. This
+  keeps `API_SCHEMA`, `PROJECT_SCHEMA`, `write_api_table`, and
+  `_copy_api_levels` unchanged and keeps `api_since(owner, member)`
+  behavior for methods and fields. Add `JarCatalog.class_since(owner)` that
+  queries the reserved key. Export the key as a shared constant.
+- Update `api_levels_from_xml` to emit `(owner, key, class_since)` for each
+  `<class since>` that has a value. Keep method/field rows and their
+  `child.get("since", class_since)` inheritance. A class or member without
+  `since` stays absent.
+- Existing cached `android.api.sqlite` files can contain member rows but no
+  class rows. Add an API table version marker (SQLite `PRAGMA
+  user_version`) written by `write_api_table`. `fetch_platform` must rewrite
+  the table when the marker is missing or old, without downloading the
+  platform archive when the zip is cached. No new dependency is needed.
+- Existing project `jars.db` files also lack class rows. They gain class
+  rows when `py2apk fetch_jars` rewrites the database through
+  `write_project_database`. Do not make `compile` query the network. State
+  the one-time `py2apk fetch_jars` requirement in the docs and test that
+  `write_project_database` copies class rows.
+- Field check: query `api_since(owner, field_name)` with the plain XML
+  field name. Check both `_attribute` (before `getstatic` emission) and
+  `_type_of_attribute` (before it returns the field type), so both lookup
+  paths stay consistent. Do not check project `LocalType.fields` or
+  project static fields. Keep the current unsupported non-static catalog
+  field behavior unchanged.
+- Class check: add a helper in `base.py` that tests the resolved platform
+  class introduction level when `self.min_api` is set. Run it for the
+  outermost resolved internal name, not for intermediate nested-class
+  qualifiers. Skip `self.class_internal`, classes in `self.project`, and
+  absent rows. Error text is `{dotted} requires API {since}, minSdkVersion
+  is {min_api}`. Preserve the reference node's source line, including
+  string/forward-reference annotations parsed from string constants.
+- Error precedence: type resolution happens before member lookup. When a
+  class and an invoked member are both newer than `minSdkVersion`, the
+  class error wins at the first type reference (for example a parameter
+  annotation or a call owner). Existing invoke tests that have member rows
+  but no class rows keep their member errors. Document and test this
+  deterministic rule.
 - Out of scope for this goal: extension SDK levels (`<sdk id=...>`),
   `deprecated`/`removed` diagnostics, separate `compileSdkVersion`, and
   `py2apk check`/`ty` integration. Leave those in docs/not-covered.md.
-- Table-driven tests and JVM compile tests; ensure lowering `minSdkVersion`
+- Use table-driven tests and compile tests. Ensure lowering `minSdkVersion`
   still invalidates incremental compile via `apktool.yml` mtime (existing
-  behavior).
+  behavior). `ensure_stdlib_jasmin` compiles with the checks off.
 
 ## Proof and rejection paths
 
 - Extend `tests/test_jars.py` for XML parsing of class/method/field rows,
-  API database rebuild of old cache missing class rows, and catalog
-  class-level lookup alongside `api_since`.
-- Extend `tests/test_cli_compile_command.py` with a project whose fake
-  `jars.db` has a field row and class row: compile rejects field read and
-  class-only reference above minSdkVersion, accepts at/above, accepts
-  project classes and classes absent from table, and keeps existing invoke
-  tests passing.
-- Add rejection test for malformed/old API table if applicable; verify
-  errors contain source line and minSdkVersion.
-- Update docs/covered.md minSdk section, docs/not-covered.md remaining API
-  gaps, docs/interals.md API table description, and ROADMAP.md "Not done".
+  `class_since`, class-row copying through `write_project_database`, and a
+  stale cached `android.api.sqlite` that has member rows but no class rows.
+  Assert the stale cache is rebuilt from the cached zip without network
+  access and gets the current marker.
+- Extend `tests/test_cli_compile_calls.py` `MinApiTests` / `_compile_java`
+  with class and field rows: reject field reads and class-only
+  annotation/cast/base/reference above `minSdkVersion`, accept at/above,
+  accept project-local names and absent rows, assert exact error text and
+  source line, cover string annotation line location, and assert
+  class-before-member precedence. Keep existing invoke tests passing.
+- Extend `tests/test_cli_compile_command.py` `_api_project` with a field
+  row and a class row. Add command-level rejection tests for field read and
+  class-only reference, verify errors contain source line and
+  `minSdkVersion`, and add a lowering-`minSdkVersion` recompile case for a
+  new check.
+- Update `docs/covered.md` minSdk section, `docs/not-covered.md` remaining
+  API gaps, `docs/interals.md` API table description, and `ROADMAP.md`
+  "Not done".
