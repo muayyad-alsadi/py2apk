@@ -32,7 +32,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 - ⛔ **Blocked on Prerequisites**: 2
 - 🟢 **Implemented**: 4 (1 verified 📜, 3 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 65/154 completed (42%)
+- 📋 **Execution Tasks Progress**: 66/155 completed (42%)
 
 ---
 
@@ -54,7 +54,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
-| [`socket`](socket/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `9429f72` |
+| [`socket`](socket/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `666c36b` |
 | [`promise-runtime`](promise-runtime/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4a45a5c` |
 | [`async-await-trivial`](async-await-trivial/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4b1d03f` |
 | [`async-await-advanced`](async-await-advanced/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `9e3166c` |

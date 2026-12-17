@@ -45,4 +45,4 @@ extension is replaced by a packaged module that calls `java.net`.
 ## Git Pin Points
 - goal claimed: `26ffa54`
 - goal first verification passed: `df9f8ca`
-- goal last verification passed: `9429f72`
+- goal last verification passed: `666c36b`
