@@ -1,14 +1,14 @@
 {
   "goal_slug": "async-await-advanced",
-  "certified_at": "2026-12-17T13:25:36.946415619Z",
+  "certified_at": "2026-12-17T18:00:23.578814396Z",
   "certified_by": "agent",
   "evidence_file": "goals/async-await-advanced/evidence.md",
-  "note": "Async generators, async for, and anext verified with unit tests, JVM verification, quality delta, and doc drift checks",
+  "note": "Re-certified after review fixes (ff4a423) and stale ack cleanup; 218 tests, ty, ruff, quality-delta, and doc-drift green",
   "verified": true,
   "facts_passed": 1,
   "facts_total": 1,
   "evidence_kind": "review_document",
-  "commit_sha": "1cb48f259dd61e3fabf3cddef475a4f27b10a8f3",
+  "commit_sha": "9e3166cfb3203bc30d6671ab9058318009e4ffa1",
   "memory_required": true,
   "memory_verified": true,
   "memory": {
