@@ -903,6 +903,25 @@ class ApiLevelTests(unittest.TestCase):
             )
 
 
+class ApiTableVersionTests(unittest.TestCase):
+    def test_missing_or_unstamped_table_reads_as_zero(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.assertEqual(api_table_version(root / "absent.api.sqlite"), 0)
+            unstamped = root / "old.api.sqlite"
+            connection = sqlite3.connect(unstamped)
+            _ = connection.execute("CREATE TABLE api_levels (owner TEXT)")
+            connection.commit()
+            connection.close()
+            self.assertEqual(api_table_version(unstamped), 0)
+
+    def test_unreadable_file_raises(self) -> None:
+        with TemporaryDirectory() as temporary:
+            corrupt = Path(temporary) / "corrupt.api.sqlite"
+            _ = corrupt.write_bytes(b"x" * 4096)
+            with self.assertRaises(sqlite3.DatabaseError):
+                _ = api_table_version(corrupt)
+
 
 class ApiLevelCacheRebuildTests(unittest.TestCase):
     def test_fetch_platform_rebuilds_stale_api_table_from_cached_zip(self) -> None:
