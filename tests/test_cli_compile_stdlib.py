@@ -1334,6 +1334,141 @@ class ModuleConstantsTests(unittest.TestCase):
             self.assertEqual(run.stdout.strip(), "JVM_CONST_OK")
 
 
+_SOCKET_LOOPBACK_CLIENT = "\n".join(
+    (
+        "import _socket",
+        "import socket",
+        "",
+        "def round_trip_ip(ip: str) -> str:",
+        "    return socket.inet_ntoa(socket.inet_aton(ip))",
+        "",
+        "def parse_ip(ip: str) -> bytes:",
+        "    return socket.inet_aton(ip)",
+        "",
+        "def format_ip(raw: bytes) -> str:",
+        "    return socket.inet_ntoa(raw)",
+        "",
+        "def constants_sum() -> int:",
+        "    return socket.AF_INET + socket.AF_INET6 + socket.SOCK_STREAM + socket.SOCK_DGRAM",
+        "",
+        "def make_error(msg: str) -> socket.gaierror:",
+        "    return socket.gaierror(msg)",
+        "",
+        "def make_raw_error(msg: str) -> _socket.gaierror:",
+        "    return _socket.gaierror(msg)",
+        "",
+        "def bad_timeout(seconds: int) -> None:",
+        "    with socket.socket() as s:",
+        "        s.settimeout(seconds)",
+        "",
+        "def bad_recv(size: int) -> bytes:",
+        "    with socket.socket() as s:",
+        "        return s.recv(size)",
+        "",
+        "def exchange(host: str, port: int) -> bytes:",
+        "    with socket.socket() as s:",
+        "        s.settimeout(5)",
+        "        s.connect(host, port)",
+        '        sent = s.send(b"ping")',
+        "        if sent != 4:",
+        '            return b""',
+        "        return s.recv(16)",
+        "",
+    )
+)
+
+_SOCKET_LOOPBACK_DRIVER = "\n".join(
+    (
+        "import java.io.IOException;",
+        "import java.io.InputStream;",
+        "import java.io.OutputStream;",
+        "import java.net.InetAddress;",
+        "import java.net.ServerSocket;",
+        "import java.net.Socket;",
+        "import java.net.UnknownHostException;",
+        "import java.nio.charset.StandardCharsets;",
+        "import java.util.concurrent.atomic.AtomicReference;",
+        "",
+        "public class Driver {",
+        "    private static void expectIO(Runnable action, String label) {",
+        "        try {",
+        "            action.run();",
+        '            throw new AssertionError("expected IOException: " + label);',
+        "        } catch (Throwable err) {",
+        "            if (!(err instanceof IOException)) {",
+        '                throw new AssertionError("wrong error for " + label + ": " + err);',
+        "            }",
+        "        }",
+        "    }",
+        "",
+        "    public static void main(String[] args) throws Exception {",
+        '        if (!echo_client.round_trip_ip("127.0.0.1").equals("127.0.0.1")) {',
+        '            throw new AssertionError("ip");',
+        "        }",
+        '        expectIO(() -> echo_client.parse_ip(""), "empty");',
+        '        expectIO(() -> echo_client.parse_ip("evil.example"), "hostname");',
+        '        expectIO(() -> echo_client.parse_ip("256.0.0.1"), "bad-octet");',
+        '        expectIO(() -> echo_client.format_ip(new byte[16]), "ipv6-bytes");',
+        '        expectIO(() -> echo_client.format_ip(new byte[3]), "short-bytes");',
+        '        expectIO(() -> echo_client.bad_timeout(0), "timeout-zero");',
+        '        expectIO(() -> echo_client.bad_timeout(-1), "timeout-neg");',
+        '        expectIO(() -> echo_client.bad_timeout(2147484), "timeout-overflow");',
+        '        expectIO(() -> echo_client.bad_recv(-1), "recv-neg");',
+        "        if (echo_client.bad_recv(0).length != 0) {",
+        '            throw new AssertionError("recv-zero");',
+        "        }",
+        "        if (echo_client.constants_sum() != 15) {",
+        '            throw new AssertionError("consts");',
+        "        }",
+        '        UnknownHostException err = echo_client.make_error("no host");',
+        '        UnknownHostException rawErr = echo_client.make_raw_error("no host");',
+        "        if (err.getClass() != rawErr.getClass()) {",
+        '            throw new AssertionError("gaierror identity mismatch");',
+        "        }",
+        '        if (!"no host".equals(err.getMessage())) {',
+        '            throw new AssertionError("gaierror: " + err.getMessage());',
+        "        }",
+        '        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {',
+        "            int port = server.getLocalPort();",
+        "            AtomicReference<Throwable> serverError = new AtomicReference<>();",
+        "            Thread worker = new Thread(() -> {",
+        "                try (Socket client = server.accept()) {",
+        "                    InputStream in = client.getInputStream();",
+        "                    byte[] buf = new byte[4];",
+        "                    int got = 0;",
+        "                    while (got < 4) {",
+        "                        int n = in.read(buf, got, 4 - got);",
+        "                        if (n < 0) break;",
+        "                        got += n;",
+        "                    }",
+        '                    String req = new String(buf, 0, got, StandardCharsets.UTF_8);',
+        '                    if ("ping".equals(req)) {',
+        "                        OutputStream out = client.getOutputStream();",
+        '                        out.write("pong".getBytes(StandardCharsets.UTF_8));',
+        "                        out.flush();",
+        "                    }",
+        "                } catch (Throwable exc) {",
+        "                    serverError.set(exc);",
+        "                }",
+        "            });",
+        "            worker.start();",
+        '            byte[] reply = echo_client.exchange("127.0.0.1", port);',
+        "            worker.join(5000);",
+        "            if (serverError.get() != null) {",
+        '                throw new AssertionError("server error", serverError.get());',
+        "            }",
+        '            String text = new String(reply, StandardCharsets.UTF_8);',
+        '            if (!"pong".equals(text)) {',
+        '                throw new AssertionError("reply=" + text);',
+        "            }",
+        "        }",
+        '        System.out.println("JVM_SOCKET_OK");',
+        "    }",
+        "}",
+    )
+)
+
+
 class SocketLoweringTests(unittest.TestCase):
     def test_compiles_socket_and_caches_stdlib_jasmin(self) -> None:
         from Py2APK.module_resolve import resolve_module, stdlib_root
@@ -1398,8 +1533,8 @@ class SocketLoweringTests(unittest.TestCase):
             self.assertIn("getstatic socket/SOCK_STREAM I", client_j)
             self.assertIn("invokestatic socket/inet_aton(Ljava/lang/String;)[B", client_j)
             self.assertIn("invokestatic socket/inet_ntoa([B)Ljava/lang/String;", client_j)
-            self.assertIn("new socket/socket", client_j)
-            self.assertIn("new socket/gaierror", client_j)
+            self.assertIn("new _socket/socket", client_j)
+            self.assertIn("new _socket/gaierror", client_j)
 
     def test_rejects_unsupported_socket_apis(self) -> None:
         from Py2APK.compiler_j import compile_py2j, index_project_types
@@ -1448,132 +1583,25 @@ class SocketLoweringTests(unittest.TestCase):
                     catalog.close()
 
     def test_jvm_round_trip_socket_loopback(self) -> None:
-        import shutil
         import subprocess
 
-        cache_root = Path.home() / ".cache/py2apk"
-        jasmin_jar = next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
-        javac_bin = shutil.which("javac")
-        java_bin = shutil.which("java")
-        if jasmin_jar is None or javac_bin is None or java_bin is None:
-            self.skipTest("jasmin, javac, or java not available")
+        from _compile_helpers import _compile_and_assemble, _run_verified_class
+        from test_print_call_and_bytes_text import _find_jvm_tools
 
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin, javac, or java not available")
+        jasmin_jar, javac_bin, java_bin = tools
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            src = root / "src"
-            classes = root / "classes"
-            src.mkdir()
-            classes.mkdir()
-            _ = (src / "echo_client.py").write_text(
-                "\n".join(
-                    (
-                        "import socket",
-                        "",
-                        "def round_trip_ip(ip: str) -> str:",
-                        "    return socket.inet_ntoa(socket.inet_aton(ip))",
-                        "",
-                        "def constants_sum() -> int:",
-                        "    return socket.AF_INET + socket.AF_INET6 + socket.SOCK_STREAM + socket.SOCK_DGRAM",
-                        "",
-                        "def make_error(msg: str) -> socket.gaierror:",
-                        "    return socket.gaierror(msg)",
-                        "",
-                        "def exchange(host: str, port: int) -> bytes:",
-                        "    s = socket.socket()",
-                        "    s.settimeout(5)",
-                        "    s.connect(host, port)",
-                        '    sent = s.send(b"ping")',
-                        "    if sent != 4:",
-                        "        s.close()",
-                        '        return b""',
-                        "    reply = s.recv(16)",
-                        "    s.close()",
-                        "    return reply",
-                        "",
-                    )
-                ),
-                encoding="utf-8",
+            classes = _compile_and_assemble(
+                root, {"echo_client.py": _SOCKET_LOOPBACK_CLIENT}, jasmin_jar, java_bin
             )
-            _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
-            _alias_catalog(root / "jars.db")
-            self.assertEqual(compile_project(root), 0)
-            out = root / ".py2apk" / "j"
-            for j_path in sorted(out.rglob("*.j")):
-                assembled = subprocess.run(  # noqa: S603
-                    [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(assembled.stderr, "", assembled.stderr)
             driver = root / "Driver.java"
-            _ = driver.write_text(
-                "\n".join(
-                    (
-                        "import java.io.InputStream;",
-                        "import java.io.OutputStream;",
-                        "import java.net.InetAddress;",
-                        "import java.net.ServerSocket;",
-                        "import java.net.Socket;",
-                        "import java.net.UnknownHostException;",
-                        "import java.nio.charset.StandardCharsets;",
-                        "",
-                        "public class Driver {",
-                        "    public static void main(String[] args) throws Exception {",
-                        '        if (!echo_client.round_trip_ip("127.0.0.1").equals("127.0.0.1")) {',
-                        '            throw new AssertionError("ip");',
-                        "        }",
-                        "        if (echo_client.constants_sum() != 15) {",
-                        '            throw new AssertionError("consts");',
-                        "        }",
-                        '        UnknownHostException err = echo_client.make_error("no host");',
-                        '        if (!"no host".equals(err.getMessage())) {',
-                        '            throw new AssertionError("gaierror: " + err.getMessage());',
-                        "        }",
-                        '        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {',
-                        "            int port = server.getLocalPort();",
-                        "            Thread worker = new Thread(() -> {",
-                        "                try (Socket client = server.accept()) {",
-                        "                    InputStream in = client.getInputStream();",
-                        "                    byte[] buf = new byte[4];",
-                        "                    int got = 0;",
-                        "                    while (got < 4) {",
-                        "                        int n = in.read(buf, got, 4 - got);",
-                        "                        if (n < 0) break;",
-                        "                        got += n;",
-                        "                    }",
-                        '                    String req = new String(buf, 0, got, StandardCharsets.UTF_8);',
-                        '                    if ("ping".equals(req)) {',
-                        "                        OutputStream out = client.getOutputStream();",
-                        '                        out.write("pong".getBytes(StandardCharsets.UTF_8));',
-                        "                        out.flush();",
-                        "                    }",
-                        "                } catch (Exception ignored) {",
-                        "                }",
-                        "            });",
-                        "            worker.start();",
-                        '            byte[] reply = echo_client.exchange("127.0.0.1", port);',
-                        "            worker.join(5000);",
-                        '            String text = new String(reply, StandardCharsets.UTF_8);',
-                        '            if (!"pong".equals(text)) {',
-                        '                throw new AssertionError("reply=" + text);',
-                        "            }",
-                        "        }",
-                        '        System.out.println("JVM_SOCKET_OK");',
-                        "    }",
-                        "}",
-                    )
-                ),
-                encoding="utf-8",
-            )
-            subprocess.run(  # noqa: S603
+            _ = driver.write_text(_SOCKET_LOOPBACK_DRIVER, encoding="utf-8")
+            _ = subprocess.run(  # noqa: S603
                 [javac_bin, "-cp", str(classes), str(driver), "-d", str(classes)],
                 check=True,
             )
-            run = subprocess.run(  # noqa: S603
-                [java_bin, "-Xverify:all", "-cp", str(classes), "Driver"],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
+            run = _run_verified_class(java_bin, classes, "Driver")
             self.assertEqual(run.stdout.strip(), "JVM_SOCKET_OK")

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import _socket
-
-from java.net import UnknownHostException
+from _socket import gaierror as gaierror
+from _socket import socket as socket
 
 AF_INET: int = 2
 AF_INET6: int = 10
@@ -18,17 +18,3 @@ def inet_aton(ip: str) -> bytes:
 
 def inet_ntoa(packed: bytes) -> str:
     return _socket.inet_ntoa(packed)
-
-
-class gaierror(UnknownHostException):
-    message: str
-
-    def __init__(self, message: str) -> None:
-        self.message = message
-
-    def getMessage(self) -> str:
-        return self.message
-
-
-class socket(_socket.socket):
-    pass

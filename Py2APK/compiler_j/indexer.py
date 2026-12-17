@@ -103,6 +103,7 @@ def _index_source(source: Path, found: dict[str, LocalType]) -> None:
             imports,
             found,
             static_fields=constants,
+            reexports=_module_reexports(tree),
         )
     if len(classes) == 1 and not has_module:
         _index_class(classes[0], package, imports, found)
@@ -132,6 +133,22 @@ def _indexed_module_name(source: Path) -> str:
     return "/".join(filter(None, (package, stem)))
 
 
+def _module_reexports(tree: ast.Module) -> dict[str, str]:
+    reexports: dict[str, str] = {}
+    skip = {"__future__", "typing", "collections.abc", "dataclasses", "json", "math"}
+    for statement in tree.body:
+        if not isinstance(statement, ast.ImportFrom):
+            continue
+        if statement.level or not statement.module or statement.module in skip:
+            continue
+        module_internal = statement.module.replace(".", "/")
+        for alias in statement.names:
+            if alias.name == "*":
+                continue
+            reexports[alias.asname or alias.name] = f"{module_internal}/{alias.name}"
+    return reexports
+
+
 def _index_functions(
     functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
     internal: str,
@@ -139,9 +156,10 @@ def _index_functions(
     found: dict[str, LocalType],
     *,
     static_fields: dict[str, str] | None = None,
+    reexports: dict[str, str] | None = None,
 ) -> None:
     found[internal] = _index_function_type(
-        functions, internal, imports, found, static_fields
+        functions, internal, imports, found, static_fields, reexports
     )
 
 
@@ -151,6 +169,7 @@ def _index_function_type(
     imports: dict[str, str],
     found: dict[str, LocalType],
     static_fields: dict[str, str] | None,
+    reexports: dict[str, str] | None = None,
 ) -> LocalType:
     methods: dict[str, _MethodSignature] = {}
     generators: dict[str, str] = {}
@@ -227,6 +246,7 @@ def _index_function_type(
         promises=promises,
         async_generators=async_generators,
         async_iter_returns=async_iter_returns,
+        reexports=dict(reexports or {}),
     )
 
 

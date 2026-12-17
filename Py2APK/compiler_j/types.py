@@ -43,6 +43,8 @@ class LocalType:
     async_generators: dict[str, str] = field(default_factory=dict)
     # Sync method name -> element type for AsyncIterator[T]/AsyncIterable[T].
     async_iter_returns: dict[str, str] = field(default_factory=dict)
+    # Re-exported module attribute name -> target internal class name.
+    reexports: dict[str, str] = field(default_factory=dict)
 
 
 _STRING = "Ljava/lang/String;"

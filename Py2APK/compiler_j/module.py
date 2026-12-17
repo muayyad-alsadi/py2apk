@@ -554,14 +554,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         filename = f"{node.name}.j"
         class_internal = "/".join(filter(None, (self.package, node.name)))
         sibling_module = self.source.with_name(f"{node.name}.py")
-        collides_project = any(
-            other != class_internal and other.endswith(f"/{node.name}")
-            for other in self.project
-        )
         if (
             filename == self.output.name
             or sibling_module.is_file()
-            or collides_project
+            or node.name in self.colliding_class_names
             or any(name == filename for name, _text in self.extra_classes)
         ):
             return class_internal.replace("/", "$") + ".j"
@@ -823,14 +819,20 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                     field_descriptor,
                 )
                 continue
-            qualified = f"{internal}/{alias.name}"
-            class_internal = (
-                qualified if qualified in self.project else alias.name
-            )
-            if class_internal not in self.project:
+            class_internal = self._imported_class_target(internal, alias.name)
+            if class_internal is None:
                 raise self.error(node, f"unsupported import {node.module}.{alias.name}")
             self.imports[local_name] = class_internal
         return True
+
+    def _imported_class_target(self, internal: str, name: str) -> str | None:
+        reexported = self._reexported_type(internal, name)
+        if reexported is not None:
+            return reexported
+        qualified = f"{internal}/{name}"
+        if qualified in self.project:
+            return qualified
+        return name if name in self.project else None
 
     def _java_class(self, internal: str) -> bool:
         if self.catalog.super_of(internal) is not None or self.catalog.is_interface(

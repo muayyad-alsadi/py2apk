@@ -33,6 +33,20 @@ from Py2APK.compiler_j.types import (
 from Py2APK.jar_index import JarCatalog
 
 
+def _colliding_short_names(project: dict[str, LocalType]) -> set[str]:
+    seen: set[str] = set()
+    colliding: set[str] = set()
+    for internal in project:
+        if "/" not in internal:
+            continue
+        short = internal.rsplit("/", 1)[-1]
+        if short in seen:
+            colliding.add(short)
+        else:
+            seen.add(short)
+    return colliding
+
+
 class _CompilerCore:
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {}
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {ast.Constant: "_constant"}
@@ -137,6 +151,7 @@ class _CompilerCore:
         self.lambda_body: bool = False
         self.lambda_serial: int = 0
         self.extra_classes: list[tuple[str, str]] = []
+        self.colliding_class_names: set[str] = _colliding_short_names(project)
         self.emitted_function_bases: set[str] = set()
         self.non_final_locals: set[str] = set()
         self.list_sink: str | None = None
@@ -494,6 +509,13 @@ class _CompilerCore:
         decoded = tuple(self._annotation(item) for item in parameters)
         return _function_type(decoded, self._annotation(result))
 
+    def _reexported_type(self, owner: str, name: str) -> str | None:
+        local = self.project.get(owner)
+        if local is None:
+            return None
+        target = local.reexports.get(name)
+        return target if target in self.project else None
+
     def _resolve_type_name(self, node: ast.expr) -> str:
         if isinstance(node, ast.Name):
             if node.id == self.class_name:
@@ -510,6 +532,9 @@ class _CompilerCore:
             candidate = f"{parent}/{node.attr}"
             if candidate in self.project:
                 return candidate
+            reexported = self._reexported_type(parent, node.attr)
+            if reexported is not None:
+                return reexported
             return f"{parent}${node.attr}"
         raise self.error(node, f"expected a type name, got {type(node).__name__}")
 
