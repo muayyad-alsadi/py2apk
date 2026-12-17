@@ -17,6 +17,24 @@ _APPLICATION_ATTRS = (
 )
 _COMPONENT_TAGS = frozenset({"activity", "service", "receiver", "provider"})
 _SEGMENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*", re.ASCII)
+# One limit for the manifest and for proguard-rules.pro. Both are small text.
+MAX_INPUT_BYTES = 1024 * 1024
+
+
+def _read_limited(path: Path, what: str) -> bytes:
+    """Read a regular file, not a symlink, of at most MAX_INPUT_BYTES."""
+    if path.is_symlink():
+        raise ValueError(f"{path}: {what} must not be a symlink")
+    if not path.is_file():
+        raise ValueError(f"{path}: {what} is not a file")
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MAX_INPUT_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"{path}: cannot read {what}: {exc}") from exc
+    if len(data) > MAX_INPUT_BYTES:
+        raise ValueError(f"{path}: {what} is larger than {MAX_INPUT_BYTES} bytes")
+    return data
 
 
 def _android_attr(name: str) -> str:
@@ -115,25 +133,23 @@ def _resolve_class_name(
 
 
 def _parse_manifest_root(manifest_path: Path) -> stdlib_et.Element:
-    if not manifest_path.is_file():
+    if not manifest_path.exists() and not manifest_path.is_symlink():
         raise ValueError(f"{manifest_path}: missing AndroidManifest.xml")
+    data = _read_limited(manifest_path, "AndroidManifest.xml")
     try:
-        with manifest_path.open("rb") as handle:
-            tree = ET.parse(handle)
+        root = ET.fromstring(data)
     except ET.ParseError as exc:
         line, col = exc.position
         loc = f":{line}:{col}" if line is not None and col is not None else ""
         raise ValueError(f"{manifest_path}{loc}: malformed XML: {exc}") from exc
     except DefusedXmlException as exc:
         raise ValueError(f"{manifest_path}: unsafe XML: {exc}") from exc
-    except OSError as exc:
-        raise ValueError(f"{manifest_path}: cannot read manifest: {exc}") from exc
+    except LookupError as exc:
+        raise ValueError(f"{manifest_path}: unknown XML encoding: {exc}") from exc
 
-    root = tree.getroot()
-    if root is None or root.tag != "manifest":
-        actual = root.tag if root is not None else "<empty>"
+    if root.tag != "manifest":
         raise ValueError(
-            f"{manifest_path}: expected <manifest> root element, got <{actual}>"
+            f"{manifest_path}: expected <manifest> root element, got <{root.tag}>"
         )
     return root
 
@@ -202,15 +218,7 @@ def _read_override_bytes(project_root: Path) -> bytes:
     override_path = project_root / "proguard-rules.pro"
     if not override_path.exists() and not override_path.is_symlink():
         return b""
-    if not override_path.is_file():
-        raise ValueError(f"{override_path}: proguard-rules.pro is not a file")
-    try:
-        with override_path.open("rb") as handle:
-            return handle.read()
-    except OSError as exc:
-        raise ValueError(
-            f"{override_path}: cannot read proguard-rules.pro: {exc}"
-        ) from exc
+    return _read_limited(override_path, "proguard-rules.pro")
 
 
 def write_r8_config(project_root: Path) -> Path:
@@ -218,12 +226,17 @@ def write_r8_config(project_root: Path) -> Path:
     content = _render_keep_rules(classes) + _read_override_bytes(project_root)
 
     out_dir = project_root / ".py2apk"
+    if out_dir.is_symlink():
+        raise ValueError(f"{out_dir}: .py2apk must not be a symlink")
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "r8.pro"
+    if out_path.is_symlink():
+        raise ValueError(f"{out_path}: r8.pro must not be a symlink")
 
     if out_path.is_file():
+        # Read one byte past the new content: a larger old file differs.
         with out_path.open("rb") as handle:
-            if handle.read() == content:
+            if handle.read(len(content) + 1) == content:
                 return out_path
 
     tmp_path: Path | None = None

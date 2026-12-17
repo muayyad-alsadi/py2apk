@@ -5,7 +5,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from Py2APK.r8_rules import manifest_component_classes, write_r8_config
+from Py2APK.r8_rules import (
+    MAX_INPUT_BYTES,
+    manifest_component_classes,
+    write_r8_config,
+)
 
 ANDROID_XMLNS = 'xmlns:android="http://schemas.android.com/apk/res/android"'
 
@@ -298,84 +302,146 @@ class TestManifestComponentClasses(unittest.TestCase):
             self.assertIn("resources", msg)
 
 
-class TestWriteR8Config(unittest.TestCase):
-    def test_writes_rules_and_creates_parent_dir(self) -> None:
+_DEMO_MANIFEST = f"""<manifest {ANDROID_XMLNS} package="com.demo">
+    <application>
+        <activity android:name=".MainActivity" />
+    </application>
+</manifest>
+"""
+_DEMO_RULES = b"-keep class com.demo.MainActivity { *; }\n"
+
+
+class TestInputGuards(unittest.TestCase):
+    def test_unknown_encoding_raises_value_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_manifest(
+            manifest_path = _write_manifest(
                 root,
-                f"""<manifest {ANDROID_XMLNS} package="com.demo">
+                '<?xml version="1.0" encoding="no-such-encoding"?><manifest />',
+            )
+            with self.assertRaises(ValueError) as ctx:
+                manifest_component_classes(root)
+            self.assertIn(str(manifest_path), str(ctx.exception))
+
+    def test_symlinked_manifest_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as out:
+            root = Path(tmp)
+            target = _write_manifest(Path(out), "<manifest package='new' />")
+            (root / "AndroidManifest.xml").symlink_to(target)
+            with self.assertRaises(ValueError) as ctx:
+                manifest_component_classes(root)
+            self.assertIn("symlink", str(ctx.exception))
+
+    def test_oversized_manifest_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            padding = " " * (MAX_INPUT_BYTES + 1)
+            _write_manifest(root, f"<manifest package='new'>{padding}</manifest>")
+            with self.assertRaises(ValueError) as ctx:
+                manifest_component_classes(root)
+            self.assertIn("larger than", str(ctx.exception))
+
+
+class TestWriteR8Config(unittest.TestCase):
+    def _project(self, manifest: str, override: bytes | None = None) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        _write_manifest(root, manifest)
+        if override is not None:
+            (root / "proguard-rules.pro").write_bytes(override)
+        return root
+
+    def test_writes_rules_and_creates_parent_dir(self) -> None:
+        root = self._project(
+            f"""<manifest {ANDROID_XMLNS} package="com.demo">
     <application android:name=".App">
         <activity android:name=".MainActivity" />
     </application>
 </manifest>
-""",
-            )
-            out_path = write_r8_config(root)
-            self.assertEqual(out_path, root / ".py2apk" / "r8.pro")
-            self.assertEqual(
-                out_path.read_bytes(),
-                b"-keep class com.demo.App { *; }\n"
-                b"-keep class com.demo.MainActivity { *; }\n",
-            )
+"""
+        )
+        out_path = write_r8_config(root)
+        self.assertEqual(out_path, root / ".py2apk" / "r8.pro")
+        self.assertEqual(
+            out_path.read_bytes(),
+            b"-keep class com.demo.App { *; }\n"
+            b"-keep class com.demo.MainActivity { *; }\n",
+        )
 
     def test_appends_override_bytes_verbatim(self) -> None:
-        override_bytes = b"# user rules\r\n-dontwarn com.example.**\r\n-keep class Foo"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_manifest(
-                root,
-                f"""<manifest {ANDROID_XMLNS} package="com.demo">
-    <application>
-        <activity android:name=".MainActivity" />
-    </application>
-</manifest>
-""",
-            )
-            (root / "proguard-rules.pro").write_bytes(override_bytes)
-            out_path = write_r8_config(root)
-            expected = (
-                b"-keep class com.demo.MainActivity { *; }\n" + override_bytes
-            )
-            self.assertEqual(out_path.read_bytes(), expected)
+        override = b"# user rules\r\n-dontwarn com.example.**\r\n-keep class Foo"
+        root = self._project(_DEMO_MANIFEST, override)
+        self.assertEqual(write_r8_config(root).read_bytes(), _DEMO_RULES + override)
 
     def test_empty_generated_rules_with_override_equals_override(self) -> None:
-        override_bytes = b"# only user rules\r\n-keep class Custom"
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_manifest(root, "<manifest package='new' />")
-            (root / "proguard-rules.pro").write_bytes(override_bytes)
-            out_path = write_r8_config(root)
-            self.assertEqual(out_path.read_bytes(), override_bytes)
+        override = b"# only user rules\r\n-keep class Custom"
+        root = self._project("<manifest package='new' />", override)
+        self.assertEqual(write_r8_config(root).read_bytes(), override)
 
     def test_non_file_override_raises_value_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_manifest(root, "<manifest package='new' />")
-            (root / "proguard-rules.pro").mkdir()
+        root = self._project("<manifest package='new' />")
+        (root / "proguard-rules.pro").mkdir()
+        with self.assertRaises(ValueError) as ctx:
+            write_r8_config(root)
+        self.assertIn("proguard-rules.pro", str(ctx.exception))
+
+    def test_symlinked_override_is_rejected(self) -> None:
+        root = self._project("<manifest package='new' />")
+        with tempfile.TemporaryDirectory() as out:
+            secret = Path(out) / "secret.txt"
+            secret.write_bytes(b"secret")
+            (root / "proguard-rules.pro").symlink_to(secret)
             with self.assertRaises(ValueError) as ctx:
                 write_r8_config(root)
-            self.assertIn("proguard-rules.pro", str(ctx.exception))
+        self.assertIn("symlink", str(ctx.exception))
+        self.assertFalse((root / ".py2apk" / "r8.pro").exists())
+
+    def test_oversized_override_is_rejected(self) -> None:
+        root = self._project(
+            "<manifest package='new' />", b"#" * (MAX_INPUT_BYTES + 1)
+        )
+        with self.assertRaises(ValueError) as ctx:
+            write_r8_config(root)
+        self.assertIn("larger than", str(ctx.exception))
+
+    def test_symlinked_out_dir_is_rejected(self) -> None:
+        root = self._project(_DEMO_MANIFEST)
+        with tempfile.TemporaryDirectory() as out:
+            (root / ".py2apk").symlink_to(out, target_is_directory=True)
+            with self.assertRaises(ValueError) as ctx:
+                write_r8_config(root)
+            self.assertIn("symlink", str(ctx.exception))
+            self.assertEqual(list(Path(out).iterdir()), [])
+
+    def test_symlinked_output_file_is_rejected(self) -> None:
+        root = self._project(_DEMO_MANIFEST)
+        (root / ".py2apk").mkdir()
+        with tempfile.TemporaryDirectory() as out:
+            target = Path(out) / "victim"
+            target.write_bytes(b"keep me")
+            (root / ".py2apk" / "r8.pro").symlink_to(target)
+            with self.assertRaises(ValueError) as ctx:
+                write_r8_config(root)
+            self.assertIn("symlink", str(ctx.exception))
+            self.assertEqual(target.read_bytes(), b"keep me")
+
+    def test_oversized_existing_output_is_replaced(self) -> None:
+        root = self._project(_DEMO_MANIFEST)
+        (root / ".py2apk").mkdir()
+        old = root / ".py2apk" / "r8.pro"
+        old.write_bytes(_DEMO_RULES + b"x" * (MAX_INPUT_BYTES + 1))
+        self.assertEqual(write_r8_config(root).read_bytes(), _DEMO_RULES)
 
     def test_idempotent_skips_rewrite_when_bytes_match(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _write_manifest(
-                root,
-                f"""<manifest {ANDROID_XMLNS} package="com.demo">
-    <application>
-        <activity android:name=".MainActivity" />
-    </application>
-</manifest>
-""",
-            )
-            first_path = write_r8_config(root)
-            first_bytes = first_path.read_bytes()
-            with mock.patch.object(Path, "replace") as mock_replace:
-                second_path = write_r8_config(root)
-            self.assertEqual(second_path, first_path)
-            self.assertEqual(second_path.read_bytes(), first_bytes)
-            mock_replace.assert_not_called()
+        root = self._project(_DEMO_MANIFEST)
+        first_path = write_r8_config(root)
+        first_bytes = first_path.read_bytes()
+        with mock.patch.object(Path, "replace") as mock_replace:
+            second_path = write_r8_config(root)
+        self.assertEqual(second_path, first_path)
+        self.assertEqual(second_path.read_bytes(), first_bytes)
+        mock_replace.assert_not_called()
 
 
 if __name__ == "__main__":

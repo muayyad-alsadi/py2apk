@@ -105,6 +105,10 @@ sorted `-keep class <name> { *; }` rules to `.py2apk/r8.pro`.
 direct component `android:name` values, and `<activity-alias>`
 `android:targetActivity` values. `write_r8_config` writes the generated rules
 and appends an optional root `proguard-rules.pro` file verbatim.
+The manifest and `proguard-rules.pro` must be regular files, not symlinks,
+of at most `MAX_INPUT_BYTES` (1 MiB). `.py2apk` and `.py2apk/r8.pro` must not
+be symlinks. An unknown XML encoding is a `ValueError`. An existing `r8.pro`
+that differs, even a larger one, is replaced.
 `py2apk build` does not call `write_r8_config` yet.
 
 ## Typecheck stubs
