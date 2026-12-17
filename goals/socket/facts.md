@@ -41,3 +41,6 @@ extension is replaced by a packaged module that calls `java.net`.
 - After adding files, `touch Py2APK/stdlib`.
 - `ssl`, `http.client`, and `requests` are later goals. `_ssl` will
   hook `javax.net.ssl` the same way.
+
+## Git Pin Points
+- goal claimed: `26ffa54`

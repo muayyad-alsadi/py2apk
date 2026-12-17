@@ -1332,3 +1332,248 @@ class ModuleConstantsTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(run.stdout.strip(), "JVM_CONST_OK")
+
+
+class SocketLoweringTests(unittest.TestCase):
+    def test_compiles_socket_and_caches_stdlib_jasmin(self) -> None:
+        from Py2APK.module_resolve import resolve_module, stdlib_root
+        from Py2APK.stdlib_cache import ensure_stdlib_jasmin
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            resolved = resolve_module("socket", root)
+            self.assertEqual(resolved, stdlib_root() / "socket.py")
+            cache_dir = root / "stdlib_j"
+            built = ensure_stdlib_jasmin(cache=cache_dir)
+            raw_j = (built / "_socket.j").read_text(encoding="utf-8")
+            self.assertIn(
+                "invokestatic java/net/InetAddress/getByName(Ljava/lang/String;)Ljava/net/InetAddress;",
+                raw_j,
+            )
+            self.assertIn(
+                "invokestatic java/net/InetAddress/getByAddress([B)Ljava/net/InetAddress;",
+                raw_j,
+            )
+            wrapper_j = (built / "socket.j").read_text(encoding="utf-8")
+            self.assertIn('.field public static final "AF_INET" I', wrapper_j)
+            self.assertIn("putstatic socket/AF_INET I", wrapper_j)
+            self.assertIn(
+                "invokestatic _socket/inet_aton(Ljava/lang/String;)[B",
+                wrapper_j,
+            )
+            project = root / "app"
+            src = project / "src"
+            src.mkdir(parents=True)
+            _ = (project / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _ = (src / "Client.py").write_text(
+                "\n".join(
+                    (
+                        "import socket",
+                        "from socket import AF_INET, SOCK_STREAM, gaierror, inet_aton, inet_ntoa",
+                        "from socket import socket as Sock",
+                        "",
+                        "def probe(ip: str) -> str:",
+                        "    packed = socket.inet_aton(ip)",
+                        "    same = inet_aton(ip)",
+                        "    family = socket.AF_INET + AF_INET + SOCK_STREAM",
+                        "    s1 = socket.socket()",
+                        "    s1.settimeout(family)",
+                        "    s1.close()",
+                        "    s2 = Sock()",
+                        "    s2.close()",
+                        '    err = socket.gaierror("bad")',
+                        '    err2 = gaierror("worse")',
+                        "    if len(same) == len(packed):",
+                        "        return inet_ntoa(packed) + err.getMessage() + err2.getMessage()",
+                        '    return ""',
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _alias_catalog(project / "jars.db")
+            self.assertEqual(compile_project(project), 0)
+            client_j = (project / ".py2apk" / "j" / "Client.j").read_text(encoding="utf-8")
+            self.assertIn("getstatic socket/AF_INET I", client_j)
+            self.assertIn("getstatic socket/SOCK_STREAM I", client_j)
+            self.assertIn("invokestatic socket/inet_aton(Ljava/lang/String;)[B", client_j)
+            self.assertIn("invokestatic socket/inet_ntoa([B)Ljava/lang/String;", client_j)
+            self.assertIn("new socket/socket", client_j)
+            self.assertIn("new socket/gaierror", client_j)
+
+    def test_rejects_unsupported_socket_apis(self) -> None:
+        from Py2APK.compiler_j import compile_py2j, index_project_types
+        from Py2APK.jar_index import JarCatalog
+        from Py2APK.module_resolve import stdlib_root
+
+        cases = (
+            (
+                "from_import_bind",
+                "from socket import bind\n\ndef run() -> None:\n    pass\n",
+                "unsupported import socket.bind",
+            ),
+            (
+                "method_bind",
+                'import socket\n\ndef run() -> None:\n    s = socket.socket()\n    s.bind("127.0.0.1", 80)\n',
+                "unknown method signature",
+            ),
+            (
+                "method_listen",
+                "import socket\n\ndef run() -> None:\n    s = socket.socket()\n    s.listen(1)\n",
+                "unknown method signature",
+            ),
+            (
+                "method_makefile",
+                "import socket\n\ndef run() -> None:\n    s = socket.socket()\n    s.makefile()\n",
+                "unknown method signature",
+            ),
+        )
+        stdlib_files = [stdlib_root() / "_socket.py", stdlib_root() / "socket.py"]
+        for label, source, expected in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                src = root / "src"
+                src.mkdir()
+                host = src / "Host.py"
+                _ = host.write_text(source, encoding="utf-8")
+                db = root / "jars.db"
+                _alias_catalog(db)
+                project = index_project_types(src, stdlib_files)
+                catalog = JarCatalog(db)
+                try:
+                    with self.assertRaises(JasminCompilerError) as raised:
+                        _ = compile_py2j(host, root / "Host.j", catalog, project)
+                    self.assertIn(expected, str(raised.exception))
+                finally:
+                    catalog.close()
+
+    def test_jvm_round_trip_socket_loopback(self) -> None:
+        import shutil
+        import subprocess
+
+        cache_root = Path.home() / ".cache/py2apk"
+        jasmin_jar = next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
+        javac_bin = shutil.which("javac")
+        java_bin = shutil.which("java")
+        if jasmin_jar is None or javac_bin is None or java_bin is None:
+            self.skipTest("jasmin, javac, or java not available")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "src"
+            classes = root / "classes"
+            src.mkdir()
+            classes.mkdir()
+            _ = (src / "echo_client.py").write_text(
+                "\n".join(
+                    (
+                        "import socket",
+                        "",
+                        "def round_trip_ip(ip: str) -> str:",
+                        "    return socket.inet_ntoa(socket.inet_aton(ip))",
+                        "",
+                        "def constants_sum() -> int:",
+                        "    return socket.AF_INET + socket.AF_INET6 + socket.SOCK_STREAM + socket.SOCK_DGRAM",
+                        "",
+                        "def make_error(msg: str) -> socket.gaierror:",
+                        "    return socket.gaierror(msg)",
+                        "",
+                        "def exchange(host: str, port: int) -> bytes:",
+                        "    s = socket.socket()",
+                        "    s.settimeout(5)",
+                        "    s.connect(host, port)",
+                        '    sent = s.send(b"ping")',
+                        "    if sent != 4:",
+                        "        s.close()",
+                        '        return b""',
+                        "    reply = s.recv(16)",
+                        "    s.close()",
+                        "    return reply",
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _alias_catalog(root / "jars.db")
+            self.assertEqual(compile_project(root), 0)
+            out = root / ".py2apk" / "j"
+            for j_path in sorted(out.rglob("*.j")):
+                assembled = subprocess.run(  # noqa: S603
+                    [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(assembled.stderr, "", assembled.stderr)
+            driver = root / "Driver.java"
+            _ = driver.write_text(
+                "\n".join(
+                    (
+                        "import java.io.InputStream;",
+                        "import java.io.OutputStream;",
+                        "import java.net.InetAddress;",
+                        "import java.net.ServerSocket;",
+                        "import java.net.Socket;",
+                        "import java.net.UnknownHostException;",
+                        "import java.nio.charset.StandardCharsets;",
+                        "",
+                        "public class Driver {",
+                        "    public static void main(String[] args) throws Exception {",
+                        '        if (!echo_client.round_trip_ip("127.0.0.1").equals("127.0.0.1")) {',
+                        '            throw new AssertionError("ip");',
+                        "        }",
+                        "        if (echo_client.constants_sum() != 15) {",
+                        '            throw new AssertionError("consts");',
+                        "        }",
+                        '        UnknownHostException err = echo_client.make_error("no host");',
+                        '        if (!"no host".equals(err.getMessage())) {',
+                        '            throw new AssertionError("gaierror: " + err.getMessage());',
+                        "        }",
+                        '        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {',
+                        "            int port = server.getLocalPort();",
+                        "            Thread worker = new Thread(() -> {",
+                        "                try (Socket client = server.accept()) {",
+                        "                    InputStream in = client.getInputStream();",
+                        "                    byte[] buf = new byte[4];",
+                        "                    int got = 0;",
+                        "                    while (got < 4) {",
+                        "                        int n = in.read(buf, got, 4 - got);",
+                        "                        if (n < 0) break;",
+                        "                        got += n;",
+                        "                    }",
+                        '                    String req = new String(buf, 0, got, StandardCharsets.UTF_8);',
+                        '                    if ("ping".equals(req)) {',
+                        "                        OutputStream out = client.getOutputStream();",
+                        '                        out.write("pong".getBytes(StandardCharsets.UTF_8));',
+                        "                        out.flush();",
+                        "                    }",
+                        "                } catch (Exception ignored) {",
+                        "                }",
+                        "            });",
+                        "            worker.start();",
+                        '            byte[] reply = echo_client.exchange("127.0.0.1", port);',
+                        "            worker.join(5000);",
+                        '            String text = new String(reply, StandardCharsets.UTF_8);',
+                        '            if (!"pong".equals(text)) {',
+                        '                throw new AssertionError("reply=" + text);',
+                        "            }",
+                        "        }",
+                        '        System.out.println("JVM_SOCKET_OK");',
+                        "    }",
+                        "}",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(driver), "-d", str(classes)],
+                check=True,
+            )
+            run = subprocess.run(  # noqa: S603
+                [java_bin, "-Xverify:all", "-cp", str(classes), "Driver"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.stdout.strip(), "JVM_SOCKET_OK")
