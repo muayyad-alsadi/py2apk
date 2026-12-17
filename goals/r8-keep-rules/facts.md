@@ -126,4 +126,4 @@ through reflection, so those classes must be kept explicitly.
 ## Git Pin Points
 - goal claimed: `35e776e`
 - goal first verification passed: `2619b9e`
-- goal last verification passed: `ff6e306`
+- goal last verification passed: `5d99f82`

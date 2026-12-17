@@ -7,17 +7,17 @@
   "spec_hash": "fc41b849b98075ec5904451ff336f5f8f79963cd07b0dde333653d7948657678",
   "subject": {
     "algorithm": "sha256",
-    "hash": "1f7908211f97950175df157e7bfccc7c85a045acdf08d82fa227c2309a56acd2",
+    "hash": "c282cf771ffd17601cdc2a47798770fcc6c57866ab825286c03115a3422f9dac",
     "paths": [
       {
         "path": "Py2APK/r8_rules.py",
         "kind": "file",
-        "hash": "2b7eb0b41b9ce07b7e16d114a56e5b79fddb65bbf46d77e767eab15b7bb2977b"
+        "hash": "ccc6aebcca25045e644d1ef75e79f2e41c3371d115209c48a6200c21b4edc1ac"
       },
       {
         "path": "docs/interals.md",
         "kind": "file",
-        "hash": "d25df9b20249a3d8d18bd12b719a4f2bcf536f51d4599e526e299c36325ecb1b"
+        "hash": "23123fb454c13e12a35803880457017b59bd91c39f3ecb6bfc4679c0f11f14d4"
       },
       {
         "path": "go.mod",
@@ -42,7 +42,7 @@
       {
         "path": "tests/test_r8_rules.py",
         "kind": "file",
-        "hash": "42c5bf40cf1fa4f80de71190c964b92c8104c9bb377a0bfc24555abd3d4e6b1e"
+        "hash": "3b6b453b5034a15af9e2cb9c3fe1180d5ce62afcefb6fcb39429e9ceda1a7903"
       }
     ]
   },
@@ -53,6 +53,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "b42cb157694a8f29f2bc6ab5142a073a428fd583fb4de9a4edab558ba6ce015a",
-  "verified_at": "2026-12-17T21:25:12Z"
+  "previous": "14442d19dee7b8b6b725835f9bd4c4d91a9565cd465240a889b9858561fcc06f",
+  "verified_at": "2026-12-17T21:27:01Z"
 }
