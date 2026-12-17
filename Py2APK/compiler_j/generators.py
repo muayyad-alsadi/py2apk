@@ -145,6 +145,16 @@ def _indexed_generator(
     return _descriptor(synthetic), serial
 
 
+def _uses_super(node: ast.AST) -> bool:
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Call):
+            continue
+        func = child.func
+        if isinstance(func, ast.Name) and func.id == "super":
+            return True
+    return False
+
+
 def _loaded_names(node: ast.AST, bound: set[str]) -> list[str]:
     if isinstance(node, ast.Lambda):
         inner = set(bound)
@@ -183,6 +193,8 @@ def _emit_generator_wrapper(
         ]
     else:
         loaded = set(_loaded_names(node, set()))
+        if _uses_super(node):
+            loaded.add("self")
         captures = [
             (argument.arg, self.locals[argument.arg][1])
             for argument in node.args.args
@@ -420,6 +432,9 @@ class _AsyncGeneratorSupportMixin(_CompilerBase):
                 f"{fail}:",
                 "    astore_3",
                 "    aload_0",
+                "    iconst_m1",
+                f"    putfield {internal}/$state I",
+                "    aload_0",
                 f"    getfield {internal}/$promise Lpy2apk/Promise;",
                 "    astore_1",
                 "    aload_0",
@@ -436,14 +451,37 @@ class _AsyncGeneratorSupportMixin(_CompilerBase):
         return "\n".join(lines) + "\n"
 
 
+def _compile_generator_family(
+    self: _GeneratorsMixin,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    names: dict[str, str],
+    elements: dict[str, str],
+    suffix: str,
+    *,
+    all_args: bool,
+    build_class: Callable[[str, str, list[tuple[str, str]]], str],
+) -> None:
+    internal = names[node.name]
+    element = elements[internal]
+    _compile_wrapped_generator_method(
+        self,
+        node,
+        internal,
+        element,
+        suffix,
+        all_args=all_args,
+        build_class=lambda captures: build_class(internal, element, captures),
+    )
+
+
 def _compile_context_generator(
     self: _GeneratorsMixin, node: ast.FunctionDef | ast.AsyncFunctionDef
 ) -> None:
-    internal = self.context_names[node.name]
-    element = self.context_elements[internal]
     before, yielded, after = self._split_context_body(node)
 
-    def build_class(captures: list[tuple[str, str]]) -> str:
+    def build_class(
+        internal: str, element: str, captures: list[tuple[str, str]]
+    ) -> str:
         enter_body, enter_limit = self._context_body(
             internal, captures, before, yielded, element, 1
         )
@@ -460,19 +498,25 @@ def _compile_context_generator(
             exit_limit,
         )
 
-    _compile_wrapped_generator_method(
-        self, node, internal, element, "cm", all_args=True, build_class=build_class
+    _compile_generator_family(
+        self,
+        node,
+        self.context_names,
+        self.context_elements,
+        "cm",
+        all_args=True,
+        build_class=build_class,
     )
 
 
 def _compile_sync_generator(
     self: _GeneratorsMixin, node: ast.FunctionDef | ast.AsyncFunctionDef
 ) -> None:
-    internal = self.generator_names[node.name]
-    element = self.generator_elements[internal]
     self._reject_bad_yields(node)
 
-    def build_class(captures: list[tuple[str, str]]) -> str:
+    def build_class(
+        internal: str, element: str, captures: list[tuple[str, str]]
+    ) -> str:
         body, limit, fields = self._compile_generator_body(
             node, internal, element, captures, in_async=False
         )
@@ -480,11 +524,11 @@ def _compile_sync_generator(
             internal, element, captures, fields, body, limit
         )
 
-    _compile_wrapped_generator_method(
+    _compile_generator_family(
         self,
         node,
-        internal,
-        element,
+        self.generator_names,
+        self.generator_elements,
         "gen",
         all_args=False,
         build_class=build_class,
@@ -864,7 +908,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         ):
             raise self.error(node, "yield is only supported in a generator method")
         element = self.generator_element
-        actual = self._expression(node.value)
+        actual = self._expression_expected(node.value, element)
         if actual != element:
             if (
                 actual.startswith(("L", "["))

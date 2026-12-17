@@ -726,17 +726,22 @@ class WeatherCallback(Callback):
 
 `from py2apk import Promise, rejected, resolved, submit` gives the async
 runtime helpers. A `Promise` holds a result or a `Throwable`. `complete`
-and `fail` settle it once; a later settlement call is a no-op. `get`
-blocks until settlement, then returns the result or rethrows the stored
-throwable. `is_done` reads an `AtomicBoolean`, so it stays correct while
-waiters acquire and release the semaphore. `resolved(value)` and
-`rejected(error)` return already-settled promises.
+and `fail` settle it once; a later settlement call is a no-op. They store
+the value or error before setting the published `AtomicBoolean` and
+releasing the semaphore. `fail(None)` raises `NullPointerException`
+instead of resolving to `None`. `get` blocks with
+`Semaphore.acquireUninterruptibly()`, keeps an interrupt status, then
+returns the result or rethrows the stored throwable. `is_done` reads the
+published `AtomicBoolean`, so it stays correct while waiters acquire and
+release the semaphore. `resolved(value)` and `rejected(error)` return
+already-settled promises.
 
 `submit(task: Runnable)` schedules work on one shared cached daemon
 thread pool. The pool starts lazily on first use, reuses the same
 instance, and does not block JVM exit. A task that waits on another
 submitted task does not deadlock because the pool can grow with active
-waiters. The `async def` and `await` lowering below builds on this runtime.
+waiters; the pool has no thread cap. The `async def` and `await` lowering
+below builds on this runtime.
 
 Java method parameters of type `Object` accept primitive arguments. The
 compiler boxes them with the wrapper `valueOf` call, so calls such as
@@ -752,7 +757,9 @@ synthetic `Runnable` task class, submits it to the shared daemon
 executor, and returns the promise. The task body is a private method, so
 `return`, `try`/`except`/`finally`, and field updates keep normal JVM
 flow. A thrown `Throwable` calls `fail`, and a normal return boxes any
-primitive result and calls `complete`.
+primitive result and calls `complete`. A `super().method(...)` call in a
+synthetic task or generator body goes through a package-private bridge
+on the owner class, so `invokespecial` runs from the right class.
 
 ```python
 from py2apk import Promise
@@ -807,8 +814,11 @@ and submits one state-machine step to the shared daemon executor. A
 concurrent `__anext__` call fails its promise with
 `java.lang.IllegalStateException` and the message `asynchronous
 generator is already running`. The step method is private and throws
-`java.util.NoSuchElementException` when exhausted. The guard clears
-before settlement, and yielded primitives are boxed for the promise.
+`java.util.NoSuchElementException` when exhausted. An uncaught exception
+in the generator sets `$state = -1` before failing the promise, so a
+later `__anext__` throws `java.util.NoSuchElementException` instead of
+running the body again. The guard clears before settlement, and yielded
+primitives are boxed for the promise.
 
 Return annotations `-> T`, `-> AsyncIterator[T]`, and
 `-> AsyncIterable[T]` set the yielded element type. `-> None` with a
@@ -823,18 +833,23 @@ parameters and locals.
 `java.util.NoSuchElementException` for exhaustion, and supports `break`,
 `continue`, and `else` like a synchronous `for`. It accepts synthetic
 async generators, user classes that define `__aiter__` and an `async
-def __anext__`, and values typed with `AsyncIterator[T]` or
-`AsyncIterable[T]`. A user class gets the two async interfaces and a
-concrete-return `__aiter__` bridge when needed. Annotated `async for`
-targets support a name or a tuple unpack.
+def __anext__`, separate user iterable and iterator classes, iterator-only
+classes, and values typed with `AsyncIterator[T]` or
+`AsyncIterable[T]`. A user class gets the async interfaces it needs, an
+implicit `__aiter__` returning `this` when it only defines
+`__anext__`, and a concrete-return `__aiter__` bridge when needed.
+Annotated `async for` targets support a name or a tuple unpack.
 
-One-argument `anext(it)` inside an async definition returns the
-iterator's typed `Promise`, so `await anext(it)` and
-`p = anext(it); await p` restore `T`. The default-value form, keyword
-arguments, calls outside async definitions, and non-async iterators are
-rejected. `async for` over arrays, lists, strings, synchronous
-generators, or objects without `__aiter__`/`__anext__` is rejected.
-`async with`, `asynccontextmanager`, and `aclosing` remain rejected.
+`anext(it)` and `anext(it, default)` return the iterator's typed
+`Promise`, so `await anext(...)` and `p = anext(...); await p` restore
+`T`. The default value resolves when `__anext__` fails with
+`NoSuchElementException`. `anext` works inside and outside async
+definitions and calls `__anext__` directly without calling `__aiter__`
+on each step. Keyword arguments, `AsyncIterable[T]` annotations, and
+non-async iterators are rejected. `async for` over arrays, lists,
+strings, synchronous generators, or objects without a usable async
+iterator is rejected. `async with`, `asynccontextmanager`, and `aclosing`
+remain rejected.
 
 ## Function values
 

@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-import io
 import sqlite3
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 
 from _compile_helpers import (
-    _alias_catalog,
+    _compile_and_assemble,
     _compiled_with_stdlib,
-    _promise_catalog,
 )
 from test_print_call_and_bytes_text import _find_jvm_tools
 
-from Py2APK.cli_compile import _needs_runtime, compile_project
+from Py2APK.cli_compile import _needs_runtime
 from Py2APK.stdlib_cache import ensure_stdlib_jasmin
 
 _REQUIRED_STDLIB_LIST = {
@@ -34,6 +31,9 @@ _RUNTIME_CLASSES_IN_CATALOG = {
     "java/lang/Object",
     "java/lang/Thread",
     "java/lang/Runnable",
+    "java/lang/NullPointerException",
+    "java/lang/RuntimeException",
+    "java/util/NoSuchElementException",
     "java/util/concurrent/ThreadFactory",
     "java/util/concurrent/Executor",
     "java/util/concurrent/ExecutorService",
@@ -46,7 +46,10 @@ _RUNTIME_CLASSES_IN_CATALOG = {
 _RUNTIME_METHODS_IN_CATALOG = {
     ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+    ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+    ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
     (
         "java/util/concurrent/atomic/AtomicBoolean",
         "<init>",
@@ -125,34 +128,6 @@ _BOX_NEEDLES = (
     "invokestatic java/lang/Boolean/valueOf(Z)Ljava/lang/Boolean;",
     "invokestatic py2apk/rejected(Ljava/lang/Throwable;)Lpy2apk/Promise;",
 )
-
-
-def _compile_and_assemble(
-    root: Path, source: str, jasmin_jar: Path, java_bin: str
-) -> Path:
-    source_root = root / "src"
-    classes = root / "classes"
-    source_root.mkdir()
-    classes.mkdir()
-    _ = (source_root / "Main.py").write_text(source, encoding="utf-8")
-    _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
-    database = root / "jars.db"
-    _alias_catalog(database)
-    _promise_catalog(database)
-    with redirect_stdout(io.StringIO()):
-        status = compile_project(root)
-    if status != 0:
-        raise AssertionError("compile_project failed")
-    for j_path in sorted((root / ".py2apk" / "j").rglob("*.j")):
-        assembled = subprocess.run(  # noqa: S603
-            [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if assembled.returncode != 0 or assembled.stderr:
-            raise AssertionError(f"jasmin failed for {j_path}: {assembled.stderr}")
-    return classes
 
 
 _MAIN_SOURCE = """\
@@ -273,9 +248,14 @@ class AsyncRuntimeCompileTests(unittest.TestCase):
             self.assertIn(".method public get()Ljava/lang/Object;", promise)
             self.assertIn(".method public is_done()Z", promise)
             self.assertIn(
+                "invokevirtual java/util/concurrent/Semaphore/acquireUninterruptibly()V",
+                promise,
+            )
+            self.assertIn(
                 "invokevirtual java/util/concurrent/atomic/AtomicBoolean/get()Z",
                 promise,
             )
+            self.assertIn('"published" Ljava/util/concurrent/atomic/AtomicBoolean;', promise)
             self.assertNotIn("availablePermits", promise)
 
             module = (cache / "py2apk.j").read_text(encoding="utf-8")
@@ -407,7 +387,7 @@ class AsyncRuntimeJvmTests(unittest.TestCase):
         jasmin_jar, _javac_bin, java_bin = tools
         with tempfile.TemporaryDirectory() as temporary:
             classes = _compile_and_assemble(
-                Path(temporary), _MAIN_SOURCE, jasmin_jar, java_bin
+                Path(temporary), {"Main.py": _MAIN_SOURCE}, jasmin_jar, java_bin
             )
             result = subprocess.run(  # noqa: S603
                 [java_bin, "-Xverify:all", "-cp", str(classes), "Main"],
@@ -435,6 +415,62 @@ class AsyncRuntimeJvmTests(unittest.TestCase):
                     "worker",
                     "done",
                 ],
+            )
+
+    def test_jvm_round_trip_interrupted_and_null_failures(self) -> None:
+        source = """\\
+from py2apk import Promise, rejected, resolved, submit
+from java.lang import NullPointerException, Runnable, Thread
+
+class InterruptedReader(Runnable):
+    done: Promise
+
+    def __init__(self, done: Promise) -> None:
+        self.done = done
+
+    def run(self) -> None:
+        Thread.currentThread().interrupt()
+        ready = resolved("ready")
+        print(ready.get())
+        print(Thread.currentThread().isInterrupted())
+        self.done.complete(None)
+
+def main(args: list[str]) -> None:
+    done = Promise()
+    submit(InterruptedReader(done))
+    done.get()
+    try:
+        rejected(None)
+        print("missed")
+    except NullPointerException:
+        print("rejected-null")
+    failed = Promise()
+    try:
+        failed.fail(None)
+        print("missed")
+    except NullPointerException:
+        print("fail-null")
+    print("done")
+"""
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, _javac_bin, java_bin = tools
+        with tempfile.TemporaryDirectory() as temporary:
+            classes = _compile_and_assemble(
+                Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+            )
+            result = subprocess.run(  # noqa: S603
+                [java_bin, "-Xverify:all", "-cp", str(classes), "Main"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout.splitlines(),
+                ["ready", "true", "rejected-null", "fail-null", "done"],
             )
 
 

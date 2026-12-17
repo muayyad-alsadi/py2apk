@@ -32,6 +32,7 @@ from Py2APK.compiler_j.types import (
     _list_element,
     _MethodSignature,
     _parse_function_type,
+    _return_opcode,
     _static_matches,
     math_method,
 )
@@ -1059,28 +1060,7 @@ class _CallsMixin(_CompilerBase):
         if not isinstance(node.func, ast.Attribute):
             return self._builtin_call(node)
         if self._is_super_call(node.func.value):
-            signature = self._find_method(
-                self.super_internal,
-                node.func.attr,
-                self._argument_types(node),
-                static=False,
-                call=node,
-            )
-            if signature is None:
-                raise self.error(
-                    node, f"unknown super call {self.super_internal}.{node.func.attr}"
-                )
-            if self.lambda_body:
-                self._load_local("self")
-            else:
-                self._instruction("aload_0")
-            self._emit_arguments(
-                node, signature.parameters, _ordered_exprs(self, node, signature)
-            )
-            self._instruction(
-                f"invokespecial {signature.owner or self.super_internal}/{node.func.attr}{signature.descriptor}"
-            )
-            return signature.result
+            return _lower_super_call(self, node, node.func.attr)
         receiver_type = self._expression(node.func.value)
         if receiver_type == "[B":
             return _lower_bytes_call(self, node)
@@ -1501,6 +1481,68 @@ class _CallsMixin(_CompilerBase):
             raise self.error(
                 argument, f"argument has type {actual}, expected {wanted}"
             )
+
+
+def _super_bridge(
+    compiler: _CallsMixin, name: str, signature: _MethodSignature
+) -> str:
+    target = signature.owner or compiler.super_internal
+    key = (name, signature.parameters, signature.result, target)
+    existing = compiler.super_bridges.get(key)
+    if existing is not None:
+        return existing
+    bridge = f"$super${name}${len(compiler.super_bridges) + 1}"
+    compiler.super_bridges[key] = bridge
+    compiler.lines.append(f".method public {bridge}{signature.descriptor}")
+    compiler.lines.append("    .limit stack 32")
+    locals_count = 1
+    for descriptor in signature.parameters:
+        locals_count += 2 if descriptor in {"D", "J"} else 1
+    compiler.lines.append(f"    .limit locals {max(locals_count, 1)}")
+    compiler.lines.append("    aload_0")
+    slot = 1
+    for descriptor in signature.parameters:
+        compiler.lines.append(f"    {compiler._load_opcode(descriptor)} {slot}")
+        slot += 2 if descriptor in {"D", "J"} else 1
+    compiler.lines.append(f"    invokespecial {target}/{name}{signature.descriptor}")
+    compiler.lines.append(f"    {_return_opcode(signature.result)}")
+    compiler.lines.append(".end method")
+    compiler.lines.append("")
+    return bridge
+
+
+def _lower_super_call(
+    compiler: _CallsMixin, node: ast.Call, name: str
+) -> str:
+    signature = compiler._find_method(
+        compiler.super_internal,
+        name,
+        compiler._argument_types(node),
+        static=False,
+        call=node,
+    )
+    if signature is None:
+        raise compiler.error(
+            node, f"unknown super call {compiler.super_internal}.{name}"
+        )
+    if compiler.lambda_body:
+        compiler._load_local("self")
+        compiler._emit_arguments(
+            node, signature.parameters, _ordered_exprs(compiler, node, signature)
+        )
+        bridge = _super_bridge(compiler, name, signature)
+        compiler._instruction(
+            f"invokevirtual {compiler.class_internal}/{bridge}{signature.descriptor}"
+        )
+    else:
+        compiler._instruction("aload_0")
+        compiler._emit_arguments(
+            node, signature.parameters, _ordered_exprs(compiler, node, signature)
+        )
+        compiler._instruction(
+            f"invokespecial {signature.owner or compiler.super_internal}/{name}{signature.descriptor}"
+        )
+    return signature.result
 
 
 def _local_function_signature(

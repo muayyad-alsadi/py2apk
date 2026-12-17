@@ -59,10 +59,12 @@ and `async-await-trivial`.
       emit a concrete-return `__aiter__` bridge when needed, and update
       `_compatible`/`_related` plus indexer metadata so interface
       parameters and cross-file calls accept them.
-- [x] Add 1-arg `anext(it)` builtin lowering in `calls.py`/`async_await.py`
-      returning a typed `Promise` for `await anext(gen)` and tracking
-      promise metadata for `p = anext(gen)`. Reject 2-arg default form,
-      keywords, non-async iterators, and calls outside async definitions.
+- [x] Add `anext(it)` and `anext(it, default)` builtin lowering in
+      `calls.py`/`async_await.py` returning a typed `Promise` for
+      `await anext(gen)` and tracking promise metadata for
+      `p = anext(gen)`. The default resolves on `NoSuchElementException`,
+      calls work outside async definitions, and keywords, non-async
+      iterators, and `AsyncIterable[T]` stay rejected.
 - [x] Verify `async with`, `asynccontextmanager`, and `aclosing` remain
       rejected with clear errors.
 

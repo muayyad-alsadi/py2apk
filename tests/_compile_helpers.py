@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import io
 import sqlite3
 import subprocess
 import tempfile
 import unittest
 from collections.abc import Iterable, Iterator
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 
+from Py2APK.cli_compile import compile_project
 from Py2APK.compiler_j import (
     JasminCompilerError,
     compile_py2j,
@@ -161,6 +164,40 @@ def _assert_checkcast_before_unbox(test: unittest.TestCase, text: str) -> None:
     )
 
 
+def _compile_and_assemble(
+    root: Path,
+    files: dict[str, str],
+    jasmin_jar: Path,
+    java_bin: str,
+) -> Path:
+    source_root = root / "src"
+    classes = root / "classes"
+    source_root.mkdir()
+    classes.mkdir()
+    for name, text in files.items():
+        path = source_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _ = path.write_text(text, encoding="utf-8")
+    _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+    database = root / "jars.db"
+    _alias_catalog(database)
+    _promise_catalog(database)
+    with redirect_stdout(io.StringIO()):
+        status = compile_project(root)
+    if status != 0:
+        raise AssertionError("compile_project failed")
+    for j_path in sorted((root / ".py2apk" / "j").rglob("*.j")):
+        assembled = subprocess.run(  # noqa: S603
+            [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if assembled.returncode != 0 or assembled.stderr:
+            raise AssertionError(f"jasmin failed for {j_path}: {assembled.stderr}")
+    return classes
+
+
 def _run_jvm_case(
     test: unittest.TestCase,
     source: str,
@@ -168,7 +205,6 @@ def _run_jvm_case(
     *,
     timeout: int = 20,
 ) -> None:
-    from test_async_await import _compile_and_assemble
     from test_print_call_and_bytes_text import _find_jvm_tools
 
     tools = _find_jvm_tools()
@@ -355,11 +391,23 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
         ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
         ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+        ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
         ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+        ("java/lang/Thread", "currentThread", "", "Ljava/lang/Thread;", 1, "invokestatic"),
+        ("java/lang/Thread", "interrupt", "", "V", 0, "invokevirtual"),
+        ("java/lang/Thread", "isInterrupted", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
         ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+        ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
         ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+    )
+    _ = connection.executemany(
+        "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+        (
+            ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+        ),
     )
     _ = connection.executemany(
         "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
@@ -583,6 +631,7 @@ _PROMISE_CLASSES = (
     ("java/lang/Throwable", "java/lang/Object", 0),
     ("java/lang/Exception", "java/lang/Throwable", 0),
     ("java/lang/RuntimeException", "java/lang/Exception", 0),
+    ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
     ("java/util/NoSuchElementException", "java/lang/RuntimeException", 0),
     ("java/lang/IllegalStateException", "java/lang/RuntimeException", 0),
     ("java/lang/Integer", "java/lang/Object", 0),
@@ -634,6 +683,7 @@ _PROMISE_METHODS = (
     ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
     ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
     ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),

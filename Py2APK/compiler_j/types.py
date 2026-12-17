@@ -41,6 +41,8 @@ class LocalType:
     promises: dict[str, str] = field(default_factory=dict)
     # Synthetic ``Class$agen$N`` internal name -> yielded JVM element type.
     async_generators: dict[str, str] = field(default_factory=dict)
+    # Sync method name -> element type for AsyncIterator[T]/AsyncIterable[T].
+    async_iter_returns: dict[str, str] = field(default_factory=dict)
 
 
 _STRING = "Ljava/lang/String;"
@@ -133,6 +135,7 @@ _BUILTIN_TYPES = {
     "bool": "Z",
     "float": "F",
     "double": "D",
+    "long": "J",
     "str": _STRING,
     "bytes": "[B",
     "None": "V",

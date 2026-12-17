@@ -11,25 +11,19 @@ from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
     _ARRAY_LOAD,
-    _ASYNC_ITERATOR_DESCRIPTOR,
     _BOX_METHODS,
     _BUILTIN_TYPES,
     _JAVA_ITERATOR,
-    _PY2APK_ASYNC_ITERABLE,
-    _PY2APK_ASYNC_ITERATOR,
-    _PY2APK_PROMISE,
     _STRING,
     _STRING_BUILDER,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
-    _async_interface_ref,
     _callable_parts,
     _descriptor,
     _function_type,
     _internal_name,
     _is_function_type,
-    _is_promise_ref,
     _list_element,
     _listed_element,
     _literal_int,
@@ -39,11 +33,21 @@ from Py2APK.compiler_j.types import (
 from Py2APK.jar_index import JarCatalog
 
 
-class _CompilerBase:
+class _CompilerCore:
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {}
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {ast.Constant: "_constant"}
     TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {}
     UNARY_HANDLERS: ClassVar[dict[type[Any], tuple[str, str]]] = {}
+    promises: dict[str, str]
+    promise_elements: dict[str, str]
+    async_elements: dict[str, str]
+    async_generator_names: dict[str, str]
+    async_generator_defs: dict[str, str]
+    async_generator_elements: dict[str, str]
+    async_iter_returns: dict[str, str]
+    in_async: bool
+    async_serial: int
+    discard_expression: bool
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -141,10 +145,8 @@ class _CompilerBase:
         self.list_elements: dict[str, str] = {}
         self.preview_locals: dict[str, str] = {}
         self.generator_elements: dict[str, str] = {}
-        self.async_generator_elements: dict[str, str] = {}
         for local in project.values():
             self.generator_elements.update(local.generators)
-            self.async_generator_elements.update(local.async_generators)
         self.generator_names: dict[str, str] = {}
         self.context_names: dict[str, str] = {}
         self.context_elements: dict[str, str] = {}
@@ -160,17 +162,11 @@ class _CompilerBase:
         self.handlers: list[str] = []
         self._keyword_call: ast.Call | None = None
         self._keyword_failures: list[str] = []
-        self._init_async_state()
+        self.super_bridges: dict[tuple[str, tuple[str, ...], str, str], str] = {}
+        self._init_async_state(project)
 
-    def _init_async_state(self) -> None:
-        self.promises: dict[str, str] = {}
-        self.in_async: bool = False
-        self.promise_elements: dict[str, str] = {}
-        self.async_elements: dict[str, str] = {}
-        self.async_serial: int = 0
-        self.async_generator_names: dict[str, str] = {}
-        self.async_generator_defs: dict[str, str] = {}
-        self.discard_expression: bool = False
+    def _init_async_state(self, project: dict[str, LocalType]) -> None:
+        raise NotImplementedError(project)
 
     def _init_imports(self) -> None:
         self.imports: dict[str, str] = {}
@@ -202,58 +198,30 @@ class _CompilerBase:
         self.for_serial += 1
         return f"py2apk_for_{role}_{self.for_serial}"
 
-    @staticmethod
-    def _descriptor_in(descriptor: str, mapping: dict[str, str]) -> bool:
+    def _is_generator_type(self, descriptor: str) -> bool:
         return (
             descriptor.startswith("L")
             and descriptor.endswith(";")
-            and _internal_name(descriptor) in mapping
+            and _internal_name(descriptor) in self.generator_elements
         )
 
-    def _is_generator_type(self, descriptor: str) -> bool:
-        return self._descriptor_in(descriptor, self.generator_elements)
-
-    def _is_async_generator_type(self, descriptor: str) -> bool:
-        return self._descriptor_in(descriptor, self.async_generator_elements)
+    def _async_iterator_element(self, owner: str) -> str | None:
+        raise NotImplementedError(owner)
 
     def _async_protocol(self, owner: str) -> tuple[str, str] | None:
-        if owner == self.class_internal:
-            methods = self.methods
-            promises = self.promises
-        else:
-            local = self.project.get(owner)
-            if local is None:
-                return None
-            methods = local.methods
-            promises = local.promises
-        next_method = methods.get("__anext__")
-        iter_method = methods.get("__aiter__")
-        if next_method is None or iter_method is None:
-            return None
-        if next_method.parameters or iter_method.parameters:
-            return None
-        if next_method.result != _descriptor(_PY2APK_PROMISE):
-            return None
-        element = promises.get("__anext__")
-        if element is None:
-            return None
-        return element, iter_method.result
+        raise NotImplementedError(owner)
 
-    def _async_protocol_ok(self, owner: str) -> bool:
-        if owner in self.async_generator_elements:
-            return True
-        info = self._async_protocol(owner)
-        if info is None:
-            return False
-        aiter_result = info[1]
-        if aiter_result == _ASYNC_ITERATOR_DESCRIPTOR:
-            return True
-        if not (aiter_result.startswith("L") and aiter_result.endswith(";")):
-            return False
-        target = _internal_name(aiter_result)
-        if target == owner:
-            return True
-        return self._async_protocol(target) is not None
+    def _async_related(self, actual: str, wanted: str) -> bool:
+        _ = (actual, wanted)
+        return False
+
+    def _named_async_annotation(self, node: ast.Subscript) -> str | None:
+        _ = node
+        return None
+
+    def _raw_async_annotation(self, node: ast.expr) -> bool:
+        _ = node
+        return False
 
     def _sequence_element(self, descriptor: str) -> str | None:
         listed = _list_element(descriptor)
@@ -438,12 +406,6 @@ class _CompilerBase:
     def _note_parameter_annotations(self, arguments: list[ast.arg]) -> None:
         _ = arguments
 
-    def _async_annotation_element(
-        self, annotation: ast.expr | None
-    ) -> str | None:
-        _ = annotation
-        return None
-
     def _set_mapped_element(
         self,
         mapping: dict[str, str],
@@ -465,8 +427,8 @@ class _CompilerBase:
     def _related(self, actual: str, wanted: str, seen: set[str]) -> bool:
         if actual == wanted or actual in seen:
             return actual == wanted
-        if wanted in {_PY2APK_ASYNC_ITERATOR, _PY2APK_ASYNC_ITERABLE}:
-            return self._async_protocol_ok(actual)
+        if self._async_related(actual, wanted):
+            return True
         seen.add(actual)
         local = self.project.get(actual)
         base = local.base if local is not None else None
@@ -493,7 +455,7 @@ class _CompilerBase:
                     node, f"invalid string annotation {node.value!r}"
                 ) from exc
             return self._annotation(parsed)
-        if _async_interface_ref(node, self.imports) is not None:
+        if self._raw_async_annotation(node):
             raise self.error(
                 node, "AsyncIterator and AsyncIterable require a type argument"
             )
@@ -510,17 +472,9 @@ class _CompilerBase:
     def _named_subscript_annotation(self, node: ast.expr) -> str | None:
         if not isinstance(node, ast.Subscript):
             return None
-        if _is_promise_ref(node.value, self.imports):
-            if isinstance(node.slice, ast.Tuple):
-                raise self.error(node, "Promise accepts one type argument")
-            _ = self._annotation(node.slice)
-            return _descriptor(_PY2APK_PROMISE)
-        interface = _async_interface_ref(node.value, self.imports)
-        if interface is not None:
-            if isinstance(node.slice, ast.Tuple):
-                raise self.error(node, "async iterator annotations accept one type argument")
-            _ = self._annotation(node.slice)
-            return _descriptor(interface)
+        special = self._named_async_annotation(node)
+        if special is not None:
+            return special
         if not isinstance(node.value, ast.Name):
             return None
         if self.imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
@@ -936,3 +890,7 @@ class _CompilerBase:
         raise NotImplementedError(
             (node, element, key_local, key_descriptor, key_result, reverse_local)
         )
+
+
+class _CompilerBase(_CompilerCore):
+    """Shared compiler base exposed to the family mixins."""

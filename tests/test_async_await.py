@@ -14,6 +14,7 @@ from _compile_helpers import (
     _assert_checkcast_before_unbox,
     _assert_positive_compile_cases,
     _assert_rejected_compile_cases,
+    _compile_and_assemble,
     _compiled_host_output,
     _compiled_with_stdlib_outputs,
     _promise_catalog,
@@ -280,6 +281,7 @@ _REJECTED_CASES = {
 _MAIN_SOURCE = """\
 from py2apk import Error, Promise, rejected, resolved
 from java.lang import Runnable, Thread
+from math import sqrt
 from java.util.concurrent import FutureTask
 
 
@@ -298,6 +300,26 @@ class Counter:
         await ping()
         self.base = self.base + delta
         return self.base
+
+
+class BaseGreeter:
+    def greet(self, name: str) -> str:
+        return "hi " + name
+
+
+class AsyncGreeter(BaseGreeter):
+    async def greet_async(self, name: str) -> str:
+        return super().greet(name)
+
+
+class Wide:
+    ratio: double
+    stamp: long
+
+    async def store(self, ratio: double, stamp: long) -> double:
+        self.ratio = ratio
+        self.stamp = stamp
+        return self.ratio
 
 
 async def ping() -> int:
@@ -409,6 +431,9 @@ def main(args: list[str]) -> None:
     values = [1, 2]
     values.append(3)
     print(values[0])
+    print(AsyncGreeter().greet_async("x").get())
+    wide = Wide()
+    print(wide.store(sqrt(4.0), 3).get())
 """
 
 _DRIVER_SOURCE = """\
@@ -421,42 +446,6 @@ public class Driver {
     }
 }
 """
-
-
-def _compile_and_assemble(
-    root: Path,
-    files: dict[str, str],
-    jasmin_jar: Path,
-    java_bin: str,
-) -> Path:
-    source_root = root / "src"
-    classes = root / "classes"
-    source_root.mkdir()
-    classes.mkdir()
-    for name, text in files.items():
-        path = source_root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _ = path.write_text(text, encoding="utf-8")
-    _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
-    database = root / "jars.db"
-    _alias_catalog(database)
-    _promise_catalog(database)
-    with redirect_stdout(io.StringIO()):
-        status = compile_project(root)
-    if status != 0:
-        raise AssertionError("compile_project failed")
-    for j_path in sorted((root / ".py2apk" / "j").rglob("*.j")):
-        assembled = subprocess.run(  # noqa: S603
-            [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if assembled.returncode != 0 or assembled.stderr:
-            raise AssertionError(
-                f"jasmin failed for {j_path}: {assembled.stderr}"
-            )
-    return classes
 
 
 class AsyncAwaitCompileTests(unittest.TestCase):
@@ -606,6 +595,8 @@ class AsyncAwaitJvmTests(unittest.TestCase):
                     "11",
                     "5",
                     "1",
+                    "hi x",
+                    "2.0",
                 ],
             )
             driver = root / "Driver.java"

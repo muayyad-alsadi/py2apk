@@ -8,6 +8,7 @@ from _compile_helpers import (
     _assert_checkcast_before_unbox,
     _assert_positive_compile_cases,
     _assert_rejected_compile_cases,
+    _compile_outputs,
     _compiled_host_output,
     _compiled_with_stdlib_outputs,
     _run_jvm_case,
@@ -146,6 +147,74 @@ async def local_use() -> int:
         total = total + item
     return total
 """,
+    "anext_default": """\
+from collections.abc import AsyncIterator
+
+async def numbers() -> AsyncIterator[int]:
+    yield 1
+
+async def first() -> int:
+    gen = numbers()
+    return await anext(gen, 9)
+""",
+    "anext_outside_async": """\
+from collections.abc import AsyncIterator
+
+async def numbers() -> AsyncIterator[int]:
+    yield 1
+
+def first_value() -> None:
+    pending = anext(numbers())
+    print(pending.get())
+""",
+    "iterator_only_class": """\
+class OnlyIter:
+    def __init__(self) -> None:
+        pass
+
+    async def __anext__(self) -> int:
+        return 1
+
+async def use() -> int:
+    total = 0
+    async for item in OnlyIter():
+        total = total + item
+    return total
+""",
+    "separate_iterable_iterator": """\
+class SplitIter:
+    async def __anext__(self) -> int:
+        return 1
+
+class SplitSource:
+    def __aiter__(self) -> SplitIter:
+        return SplitIter()
+
+async def use() -> int:
+    total = 0
+    async for item in SplitSource():
+        total = total + item
+    return total
+""",
+    "yield_await_future": """\
+from collections.abc import AsyncIterator
+from java.lang import Runnable
+from java.util.concurrent import FutureTask
+
+class Noop(Runnable):
+    def run(self) -> None:
+        pass
+
+async def gen(task: FutureTask) -> AsyncIterator[int]:
+    yield await task
+""",
+    "yield_await_rejected": """\
+from collections.abc import AsyncIterator
+from py2apk import Error, rejected
+
+async def gen() -> AsyncIterator[int]:
+    yield await rejected(Error())
+""",
 }
 
 _REJECTED_CASES = {
@@ -184,15 +253,6 @@ _REJECTED_CASES = {
         "        pass\n",
         "expected an async iterator or async iterable",
     ),
-    "async_for_missing_aiter": (
-        "class Bad:\n    value: int\n\n"
-        "    async def __anext__(self) -> int:\n"
-        "        return 1\n\n"
-        "async def f(source: Bad) -> None:\n"
-        "    async for item in source:\n"
-        "        pass\n",
-        "expected an async iterator or async iterable",
-    ),
     "async_for_missing_anext": (
         "from collections.abc import AsyncIterator\n\n"
         "class Bad:\n"
@@ -201,7 +261,7 @@ _REJECTED_CASES = {
         "async def f(source: Bad) -> None:\n"
         "    async for item in source:\n"
         "        pass\n",
-        "expected an async iterator or async iterable",
+        "does not match",
     ),
     "raw_async_iterator": (
         "from collections.abc import AsyncIterator\n\n"
@@ -233,21 +293,16 @@ _REJECTED_CASES = {
         "    pass\n",
         "unknown type 'Missing'",
     ),
-    "anext_default": (
-        "async def f(value: int) -> None:\n"
-        "    pending = anext(value, 1)\n",
-        "anext() default values are unsupported",
-    ),
     "anext_keyword": (
         "async def f(value: int) -> None:\n"
         "    pending = anext(value, default=1)\n",
         "anext() does not accept keyword arguments",
     ),
-    "anext_outside_async": (
-        "from py2apk import Promise\n\n"
-        "def f(value: Promise[int]) -> None:\n"
-        "    pending = anext(value)\n",
-        "anext() is only supported inside async def",
+    "anext_async_iterable": (
+        "from collections.abc import AsyncIterable\n\n"
+        "async def f(source: AsyncIterable[int]) -> None:\n"
+        "    pending = anext(source)\n",
+        "anext() requires an async iterator",
     ),
     "anext_non_async": (
         "async def f(value: int) -> None:\n"
@@ -295,7 +350,7 @@ _REJECTED_CASES = {
 
 _MAIN_SOURCE = """\
 from collections.abc import AsyncIterator, AsyncIterable
-from py2apk import Promise
+from py2apk import Error, Promise
 from java.lang import IllegalStateException
 from java.util import NoSuchElementException
 
@@ -329,6 +384,60 @@ class UserIter:
         value = self.current
         self.current = value - 1
         return value
+
+
+class SplitIter:
+    current: int
+
+    def __init__(self, current: int) -> None:
+        self.current = current
+
+    async def __anext__(self) -> int:
+        if self.current <= 0:
+            raise NoSuchElementException()
+        value = self.current
+        self.current = value - 1
+        return value
+
+
+class SplitSource:
+    start: int
+
+    def __init__(self, start: int) -> None:
+        self.start = start
+
+    def __aiter__(self) -> SplitIter:
+        return SplitIter(self.start)
+
+
+class StatefulIter:
+    current: int
+    resets: int
+
+    def __init__(self, current: int) -> None:
+        self.current = current
+        self.resets = 0
+
+    def __aiter__(self) -> StatefulIter:
+        self.resets = self.resets + 1
+        return self
+
+    async def __anext__(self) -> int:
+        if self.current <= 0:
+            raise NoSuchElementException()
+        value = self.current
+        self.current = value - 1
+        return value
+
+
+class StreamBase:
+    def item(self) -> int:
+        return 8
+
+
+class StreamChild(StreamBase):
+    async def stream(self) -> AsyncIterator[int]:
+        yield super().item()
 
 
 async def numbers() -> AsyncIterator[int]:
@@ -425,6 +534,65 @@ async def consume_iterable(source: AsyncIterable[int]) -> int:
     return total
 
 
+async def failing_stream() -> AsyncIterator[int]:
+    yield 1
+    raise Error()
+
+
+async def error_after_failure() -> int:
+    gen = failing_stream()
+    first = await anext(gen)
+    try:
+        await anext(gen)
+        return -1
+    except Error:
+        pass
+    try:
+        await anext(gen)
+        return -2
+    except NoSuchElementException:
+        return first
+
+
+async def default_exhausted() -> int:
+    gen = numbers()
+    await anext(gen)
+    await anext(gen)
+    await anext(gen)
+    return await anext(gen, 99)
+
+
+async def default_pending() -> int:
+    gen = numbers()
+    await anext(gen)
+    await anext(gen)
+    await anext(gen)
+    pending: Promise[int] = anext(gen, 77)
+    return await pending
+
+
+async def stateful_anext() -> int:
+    it = StatefulIter(2)
+    first = await anext(it)
+    second = await anext(it)
+    print(it.resets)
+    return first + second
+
+
+async def consume_split() -> int:
+    total = 0
+    async for item in SplitSource(3):
+        total = total + item
+    return total
+
+
+async def super_generator() -> int:
+    total = 0
+    async for item in StreamChild().stream():
+        total = total + item
+    return total
+
+
 async def concurrent() -> int:
     gate = Promise()
     counter = Counter(10)
@@ -472,6 +640,15 @@ def main(args: list[str]) -> None:
     print(concurrent().get())
     print(sync_total())
     print(sync_count().next())
+    print(default_exhausted().get())
+    print(default_pending().get())
+    print(error_after_failure().get())
+    print(stateful_anext().get())
+    print(consume_split().get())
+    print(super_generator().get())
+    pending = anext(numbers())
+    print(pending.get())
+    print(anext(numbers(), 42).get())
 """
 
 
@@ -618,6 +795,77 @@ async def consume(source: AsyncIterator[int], other: AsyncIterable[int]) -> int:
         ):
             self.assertIn(needle, combined)
 
+    def test_same_file_class_async_generator_without_preindex(self) -> None:
+        source = """\
+from collections.abc import AsyncIterator
+
+async def consume() -> int:
+    total = 0
+    async for item in Later().stream():
+        total = total + item
+    return total
+
+class Later:
+    async def stream(self) -> AsyncIterator[int]:
+        yield 4
+"""
+        outputs = _compile_outputs(source, "Host", promise=True)
+        combined = "\n".join(outputs.values())
+        self.assertIn("Later$agen$1", combined)
+        self.assertIn(
+            "invokeinterface py2apk/AsyncIterator/__anext__()Lpy2apk/Promise; 1",
+            combined,
+        )
+
+    def test_lowers_anext_default_and_direct_anext(self) -> None:
+        source = """\
+from collections.abc import AsyncIterator
+
+class Stateful:
+    resets: int
+
+    def __init__(self) -> None:
+        self.resets = 0
+
+    def __aiter__(self) -> Stateful:
+        self.resets = self.resets + 1
+        return self
+
+    async def __anext__(self) -> int:
+        return 1
+
+async def use() -> int:
+    it = Stateful()
+    a = await anext(it)
+    b = await anext(it, 4)
+    pending = anext(it)
+    return a + b + await pending
+"""
+        outputs = _compiled_with_stdlib_outputs(source, promise=True)
+        text = "\n".join(outputs.values())
+        self.assertIn("py2apk/anext_default", text)
+        self.assertNotIn(
+            "invokeinterface py2apk/AsyncIterable/__aiter__"
+            "()Lpy2apk/AsyncIterator; 1",
+            text,
+        )
+
+    def test_lowers_yield_await_future_and_rejected(self) -> None:
+        future_source = _POSITIVE_CASES["yield_await_future"]
+        future = "\n".join(
+            _compiled_with_stdlib_outputs(future_source, promise=True).values()
+        )
+        self.assertIn(
+            "invokeinterface java/util/concurrent/Future/get()Ljava/lang/Object; 1",
+            future,
+        )
+        self.assertIn("checkcast java/lang/Integer", future)
+        rejected_source = _POSITIVE_CASES["yield_await_rejected"]
+        rejected = "\n".join(
+            _compiled_with_stdlib_outputs(rejected_source, promise=True).values()
+        )
+        self.assertIn("checkcast java/lang/Integer", rejected)
+
     def test_sync_generator_exception_regression(self) -> None:
         source = _SYNC_GENERATOR_SOURCE
         outputs = _compiled_with_stdlib_outputs(source, promise=True)
@@ -650,6 +898,15 @@ class AsyncGeneratorJvmTests(unittest.TestCase):
                 "12",
                 "5",
                 "3",
+                "1",
+                "99",
+                "77",
+                "1",
+                "0",
+                "3",
+                "6",
+                "8",
+                "1",
                 "1",
             ],
         )

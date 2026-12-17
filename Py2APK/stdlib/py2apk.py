@@ -10,7 +10,15 @@ is the only writer.
 from collections.abc import Iterator
 from typing import cast
 
-from java.lang import Exception, Object, Runnable, StringBuilder, Throwable  # noqa: A004
+from java.lang import (
+    Exception,  # noqa: A004
+    NullPointerException,
+    Object,
+    Runnable,
+    StringBuilder,
+    Throwable,
+)
+from java.util import NoSuchElementException
 from java.util.concurrent import ExecutorService, Semaphore
 from java.util.concurrent.atomic import AtomicBoolean
 
@@ -24,32 +32,69 @@ class Promise:
     error: Throwable
     sem: Semaphore
     settled: AtomicBoolean
+    published: AtomicBoolean
 
     def __init__(self) -> None:
         self.value = cast(Object, None)
         self.error = cast(Throwable, None)
         self.sem = Semaphore(0)
         self.settled = AtomicBoolean(False)
+        self.published = AtomicBoolean(False)
+
+    def _claim(self) -> bool:
+        return self.settled.compareAndSet(False, True)
+
+    def _publish(self) -> None:
+        self.published.set(True)
+        self.sem.release()
 
     def complete(self, value: Object) -> None:
-        if self.settled.compareAndSet(False, True):
-            self.value = value
-            self.sem.release()
+        if not self._claim():
+            return
+        self.value = value
+        self._publish()
 
     def fail(self, error: Throwable) -> None:
-        if self.settled.compareAndSet(False, True):
-            self.error = error
-            self.sem.release()
+        if error is None:
+            raise NullPointerException(
+                "Promise.fail requires a non-null Throwable"
+            )
+        if not self._claim():
+            return
+        self.error = error
+        self._publish()
 
     def get(self) -> Object:
-        self.sem.acquire()
+        self.sem.acquireUninterruptibly()
         self.sem.release()
         if self.error is not None:
             raise self.error
         return self.value
 
     def is_done(self) -> bool:
-        return self.settled.get()
+        return self.published.get()
+
+
+class _AnextDefaultTask(Runnable):
+    source: Promise
+    default: Object
+    target: Promise
+
+    def __init__(self, source: Promise, default: Object, target: Promise) -> None:
+        self.source = source
+        self.default = default
+        self.target = target
+
+    def run(self) -> None:
+        try:
+            value = self.source.get()
+        except NoSuchElementException:
+            self.target.complete(self.default)
+            return
+        except Throwable as error:
+            self.target.fail(error)
+            return
+        self.target.complete(value)
 
 
 def slice_start(length: int, bound: int, step: int, present: int) -> int:
@@ -116,6 +161,12 @@ def executor() -> ExecutorService:
 
 def submit(task: Runnable) -> None:
     executor().execute(task)
+
+
+def anext_default(source: Promise, value: Object) -> Promise:
+    result = Promise()
+    submit(_AnextDefaultTask(source, value, result))
+    return result
 
 
 def range(start: int, stop: int, step: int) -> Iterator[int]:

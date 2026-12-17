@@ -156,6 +156,7 @@ def _index_function_type(
     generators: dict[str, str] = {}
     promises: dict[str, str] = {}
     async_generators: dict[str, str] = {}
+    async_iter_returns: dict[str, str] = {}
     serial = 0
     async_serial = 0
     context_serial = 0
@@ -189,6 +190,11 @@ def _index_function_type(
                 )
             continue
         result = _callable_result(item, imports, internal, class_name)
+        sliced = _async_iterator_slice(item.returns, imports)
+        if sliced is not None:
+            async_iter_returns[item.name] = _type_from_expr(
+                sliced, imports, internal, class_name
+            )
         if _is_contextmanager_def(item, imports):
             context_serial += 1
             synthetic = f"{internal}$cm${context_serial}"
@@ -220,6 +226,7 @@ def _index_function_type(
         static_fields=dict(static_fields or {}),
         promises=promises,
         async_generators=async_generators,
+        async_iter_returns=async_iter_returns,
     )
 
 
@@ -235,6 +242,7 @@ class _ClassIndex:
     generators: dict[str, str] = field(default_factory=dict)
     promises: dict[str, str] = field(default_factory=dict)
     async_generators: dict[str, str] = field(default_factory=dict)
+    async_iter_returns: dict[str, str] = field(default_factory=dict)
     constructor: tuple[str, ...] = ()
     constructor_names: tuple[str, ...] = ()
     constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
@@ -288,6 +296,7 @@ def _index_class(
         is_dataclass=state.is_dataclass,
         promises=state.promises,
         async_generators=state.async_generators,
+        async_iter_returns=state.async_iter_returns,
     )
 
 
@@ -350,6 +359,11 @@ def _index_class_function(
         state.constructor = parameters
         state.constructor_names = parameter_names
         return
+    sliced = _async_iterator_slice(item.returns, state.imports)
+    if sliced is not None:
+        state.async_iter_returns[item.name] = _type_from_expr(
+            sliced, state.imports, state.internal, state.class_name
+        )
     if _is_contextmanager_def(item, state.imports):
         state.context_serial += 1
         synthetic = f"{state.internal}$cm${state.context_serial}"

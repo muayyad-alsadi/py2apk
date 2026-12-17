@@ -64,7 +64,208 @@ def _json_getter(descriptor: str) -> tuple[str, str, bool]:
     return "getBoolean", "Z", False
 
 
-class _ModuleMixin(_CompilerBase):
+class _ModuleBaseMixin(_CompilerBase):
+    def _method_signature(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
+        if node.decorator_list and not _is_contextmanager_def(node, self.imports):
+            raise self.error(node, "method decorators are unsupported")
+        if (
+            node.args.posonlyargs
+            or node.args.kwonlyargs
+            or node.args.vararg
+            or node.args.kwarg
+        ):
+            raise self.error(node, "only positional method parameters are supported")
+        if not node.args.args or node.args.args[0].arg != "self":
+            raise self.error(node, "instance methods must begin with self")
+        parameters: list[str] = []
+        for argument in node.args.args[1:]:
+            if argument.annotation is None:
+                raise self.error(
+                    argument, f"parameter {argument.arg!r} requires a type annotation"
+                )
+            parameters.append(self._annotation(argument.annotation))
+        if node.returns is None:
+            raise self.error(node, "methods require a return annotation")
+        names = tuple(argument.arg for argument in node.args.args[1:])
+        return _MethodSignature(
+            tuple(parameters),
+            self._annotation(node.returns),
+            parameter_names=names,
+        )
+
+    def _function_signature(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
+        if node.decorator_list and not _is_contextmanager_def(node, self.imports):
+            raise self.error(node, "function decorators are unsupported")
+        if (
+            node.args.posonlyargs
+            or node.args.kwonlyargs
+            or node.args.vararg
+            or node.args.kwarg
+        ):
+            raise self.error(node, "only positional function parameters are supported")
+        parameters: list[str] = []
+        for argument in node.args.args:
+            if argument.annotation is None:
+                raise self.error(
+                    argument, f"parameter {argument.arg!r} requires a type annotation"
+                )
+            parameters.append(self._annotation(argument.annotation))
+        if node.returns is None:
+            raise self.error(node, "functions require a return annotation")
+        names = tuple(argument.arg for argument in node.args.args)
+        return _MethodSignature(
+            tuple(parameters),
+            self._annotation(node.returns),
+            opcode="invokestatic",
+            owner=self.class_internal,
+            parameter_names=names,
+        )
+
+    def _constructor_signature(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
+        signature = self._method_signature(node)
+        if signature.result != "V":
+            raise self.error(node, "constructors must return None")
+        return signature
+
+    def _record_async_iter_return(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        if isinstance(node, ast.AsyncFunctionDef):
+            return
+        sliced = _async_iterator_slice(node.returns, self.imports)
+        if sliced is not None:
+            self.async_iter_returns[node.name] = self._annotation(sliced)
+
+    def _validate_async_definition(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        *,
+        method: bool,
+    ) -> None:
+        if node.decorator_list:
+            raise self.error(node, "decorated async def is unsupported")
+        if method and node.name == "__init__":
+            raise self.error(node, "async def __init__ is unsupported")
+        self._reject_bad_yields(node)
+        self._reject_nested_async(node)
+
+    def _reject_nested_async(self, node: ast.AST) -> None:
+        for child in ast.walk(node):
+            if child is not node and isinstance(child, ast.AsyncFunctionDef):
+                raise self.error(child, "nested async def is unsupported")
+
+    def _async_function_signature(
+        self, node: ast.AsyncFunctionDef
+    ) -> tuple[_MethodSignature, str]:
+        return self._promise_signature(self._function_signature(node))
+
+    def _async_method_signature(
+        self, node: ast.AsyncFunctionDef
+    ) -> tuple[_MethodSignature, str]:
+        return self._promise_signature(self._method_signature(node))
+
+    def _async_generator_element(self, node: ast.AsyncFunctionDef) -> str:
+        if node.returns is None:
+            raise self.error(node, "functions require a return annotation")
+        _ = self._annotation(node.returns)
+        sliced = _async_iterator_slice(node.returns, self.imports)
+        element = (
+            self._annotation(sliced)
+            if sliced is not None
+            else self._annotation(node.returns)
+        )
+        if element == "V":
+            raise self.error(node, "async generator requires an element type")
+        return element
+
+    def _async_generator_signature(
+        self, node: ast.AsyncFunctionDef, *, method: bool
+    ) -> tuple[_MethodSignature, str]:
+        base = (
+            self._method_signature(node)
+            if method
+            else self._function_signature(node)
+        )
+        return base, self._async_generator_element(node)
+
+    def _bind_async_generators(
+        self, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
+    ) -> None:
+        serial = 0
+        for function in functions:
+            if not isinstance(function, ast.AsyncFunctionDef) or not _has_yield(
+                function
+            ):
+                continue
+            element = self._async_generator_element(function)
+            serial += 1
+            synthetic = f"{self.class_internal}$agen${serial}"
+            self.async_generator_names[function.name] = synthetic
+            self.async_generator_defs[synthetic] = element
+            self.async_generator_elements[synthetic] = element
+            current = self.methods[function.name]
+            self.methods[function.name] = _MethodSignature(
+                current.parameters,
+                _descriptor(synthetic),
+                opcode=current.opcode,
+                owner=current.owner or self.class_internal,
+                parameter_names=current.parameter_names,
+            )
+
+    def _promise_signature(
+        self, base: _MethodSignature
+    ) -> tuple[_MethodSignature, str]:
+        return (
+            _MethodSignature(
+                base.parameters,
+                _descriptor(_PY2APK_PROMISE),
+                opcode=base.opcode,
+                owner=self.class_internal,
+                parameter_names=base.parameter_names,
+            ),
+            base.result,
+        )
+
+    def _compile_executor_intrinsic(
+        self, _node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        signature = self.methods["executor"]
+        self.method_result = signature.result
+        self.instructions = []
+        self._instruction(
+            "getstatic py2apk$ExecutorHolder/instance "
+            "Ljava/util/concurrent/ExecutorService;"
+        )
+        self._instruction("areturn")
+        self.lines.append(f".method public static executor{signature.descriptor}")
+        self.lines.append("    .limit stack 32")
+        self.lines.append("    .limit locals 0")
+        self.lines.extend(self.instructions)
+        self.lines.append(".end method")
+        self.lines.append("")
+        self.extra_classes.extend(
+            (
+                ("py2apk$DaemonFactory.j", _DAEMON_FACTORY_JASMIN),
+                ("py2apk$ExecutorHolder.j", _EXECUTOR_HOLDER_JASMIN),
+                (
+                    "AsyncIterator.j",
+                    _async_interface_class("AsyncIterator", "__anext__()Lpy2apk/Promise;"),
+                ),
+                (
+                    "AsyncIterable.j",
+                    _async_interface_class("AsyncIterable", "__aiter__()Lpy2apk/AsyncIterator;"),
+                ),
+            )
+        )
+
+
+class _ModuleCoreMixin(_ModuleBaseMixin):
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Assign: "_assign_statement",
         ast.AnnAssign: "_ann_assign",
@@ -282,8 +483,27 @@ class _ModuleMixin(_CompilerBase):
             return self._take_text()
         if not classes and not has_module:
             raise JasminCompilerError(f"{self.source}: expected a class or a function")
-
         saved_package = self.package
+        _, is_multi_stdlib = self._prepare_emitted_classes(
+            classes, constants, has_module, saved_package
+        )
+        primary = self._compile_module_text(functions, constants, has_module)
+        if has_module:
+            self.package = self.class_internal
+        elif is_multi_stdlib:
+            self.package = _indexed_module_name(self.source)
+        primary = self._emit_extra_classes(classes, primary)
+        self.package = saved_package
+        return primary
+
+    def _prepare_emitted_classes(
+        self,
+        classes: list[ast.ClassDef],
+        constants: list[tuple[str, str, ast.Constant]],
+        has_module: bool,
+        saved_package: str,
+    ) -> tuple[str, bool]:
+        is_multi_stdlib = len(classes) != 1 and _in_stdlib(self.source)
         class_package = saved_package
         if has_module:
             module_stem = (
@@ -294,7 +514,7 @@ class _ModuleMixin(_CompilerBase):
             class_package = "/".join(filter(None, (saved_package, module_stem)))
             for name, descriptor, _literal in constants:
                 self.imported_constants[name] = (class_package, name, descriptor)
-        elif len(classes) != 1 and _in_stdlib(self.source):
+        elif is_multi_stdlib:
             class_package = _indexed_module_name(self.source)
         for node in classes:
             self.imports.setdefault(
@@ -305,31 +525,39 @@ class _ModuleMixin(_CompilerBase):
             _index_class(node, class_package, self.imports, local_classes)
         for internal, local_type in local_classes.items():
             self.project.setdefault(internal, local_type)
-        primary = ""
-        if has_module:
-            self._compile_module(functions, constants)
-            primary = self._take_text()
-        if has_module:
-            self.package = self.class_internal
-        elif len(classes) != 1 and _in_stdlib(self.source):
-            self.package = _indexed_module_name(self.source)
+            self.generator_elements.update(local_type.generators)
+            self.async_generator_elements.update(local_type.async_generators)
+        return class_package, is_multi_stdlib
+
+    def _compile_module_text(
+        self,
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
+        constants: list[tuple[str, str, ast.Constant]],
+        has_module: bool,
+    ) -> str:
+        if not has_module:
+            return ""
+        self._compile_module(functions, constants)
+        return self._take_text()
+
+    def _emit_extra_classes(self, classes: list[ast.ClassDef], primary: str) -> str:
         for node in classes:
             self._compile_class(node)
             text = self._take_text()
             if not primary:
                 primary = text
                 continue
-            filename = f"{node.name}.j"
-            if filename == self.output.name or any(
-                name == filename for name, _text in self.extra_classes
-            ):
-                class_internal = "/".join(
-                    filter(None, (self.package, node.name))
-                )
-                filename = class_internal.replace("/", "$") + ".j"
-            self.extra_classes.append((filename, text))
-        self.package = saved_package
+            self.extra_classes.append((self._class_output_filename(node), text))
         return primary
+
+    def _class_output_filename(self, node: ast.ClassDef) -> str:
+        filename = f"{node.name}.j"
+        if filename == self.output.name or any(
+            name == filename for name, _text in self.extra_classes
+        ):
+            class_internal = "/".join(filter(None, (self.package, node.name)))
+            return class_internal.replace("/", "$") + ".j"
+        return filename
 
     def _take_text(self) -> str:
         text = "\n".join(self.lines)
@@ -383,6 +611,7 @@ class _ModuleMixin(_CompilerBase):
                     self.promises[function.name] = element
             else:
                 signature = self._function_signature(function)
+                self._record_async_iter_return(function)
             self.methods[function.name] = signature
         self.project.setdefault(
             self.class_internal,
@@ -393,6 +622,7 @@ class _ModuleMixin(_CompilerBase):
                 dict(self.methods),
                 static_fields={name: descriptor for name, descriptor, _ in constants},
                 promises=dict(self.promises),
+                async_iter_returns=dict(self.async_iter_returns),
             ),
         )
         self._emit_type_header()
@@ -412,6 +642,7 @@ class _ModuleMixin(_CompilerBase):
             module_type.methods = dict(self.methods)
             module_type.promises = dict(self.promises)
             module_type.async_generators = dict(self.async_generator_defs)
+            module_type.async_iter_returns = dict(self.async_iter_returns)
         for function in functions:
             self._compile_method(function, constructor=False)
 
@@ -612,6 +843,8 @@ class _ModuleMixin(_CompilerBase):
         self.async_generator_names = {}
         self.async_generator_defs = {}
         self.async_elements = {}
+        self.async_iter_returns = {}
+        self.super_bridges = {}
         self.generator_names = {}
         self.context_names = {}
         self.context_elements = {}
@@ -701,9 +934,12 @@ class _ModuleMixin(_CompilerBase):
         self._emit_async_aiter_bridge()
 
     def _implicit_async_interfaces(self) -> list[str]:
-        if not self._async_protocol_ok(self.class_internal):
-            return []
-        return [_PY2APK_ASYNC_ITERATOR, _PY2APK_ASYNC_ITERABLE]
+        interfaces: list[str] = []
+        if self._async_iterator_element(self.class_internal) is not None:
+            interfaces.append(_PY2APK_ASYNC_ITERATOR)
+        if self._async_protocol(self.class_internal) is not None:
+            interfaces.append(_PY2APK_ASYNC_ITERABLE)
+        return interfaces
 
     def _add_implicit_async_interfaces(self, interfaces: list[str]) -> None:
         for interface in self._implicit_async_interfaces():
@@ -712,21 +948,39 @@ class _ModuleMixin(_CompilerBase):
 
     def _emit_async_aiter_bridge(self) -> None:
         info = self._async_protocol(self.class_internal)
-        if info is None or info[1] == _ASYNC_ITERATOR_DESCRIPTOR:
+        if info is None:
             return
-        if not self._async_protocol_ok(self.class_internal):
+        aiter_method = self.methods.get("__aiter__")
+        if aiter_method is None:
+            if self._async_iterator_element(self.class_internal) is None:
+                return
+            self.lines.extend(
+                (
+                    ".method public __aiter__()Lpy2apk/AsyncIterator;",
+                    "    .limit stack 1",
+                    "    .limit locals 1",
+                    "    aload_0",
+                    "    areturn",
+                    ".end method",
+                    "",
+                )
+            )
             return
-        self.lines.append(".method public __aiter__()Lpy2apk/AsyncIterator;")
-        self.lines.append("    .limit stack 1")
-        self.lines.append("    .limit locals 1")
-        self.lines.append("    aload_0")
-        self.lines.append(
-            f"    invokevirtual {self.class_internal}/__aiter__(){info[1]}"
+        if aiter_method.result == _ASYNC_ITERATOR_DESCRIPTOR:
+            return
+        self.lines.extend(
+            (
+                ".method public __aiter__()Lpy2apk/AsyncIterator;",
+                "    .limit stack 1",
+                "    .limit locals 1",
+                "    aload_0",
+                f"    invokevirtual {self.class_internal}/__aiter__(){aiter_method.result}",
+                "    checkcast py2apk/AsyncIterator",
+                "    areturn",
+                ".end method",
+                "",
+            )
         )
-        self.lines.append("    checkcast py2apk/AsyncIterator")
-        self.lines.append("    areturn")
-        self.lines.append(".end method")
-        self.lines.append("")
 
     def _class_member_signature(
         self, item: ast.FunctionDef | ast.AsyncFunctionDef
@@ -740,6 +994,7 @@ class _ModuleMixin(_CompilerBase):
                 self.promises[item.name] = element
         else:
             signature = self._method_signature(item)
+            self._record_async_iter_return(item)
         return _MethodSignature(
             signature.parameters,
             signature.result,
@@ -789,6 +1044,7 @@ class _ModuleMixin(_CompilerBase):
                 constructor_defaults=dc_defaults,
                 is_dataclass=True,
                 promises=dict(self.promises),
+                async_iter_returns=dict(self.async_iter_returns),
             )
             return
         if not constructors:
@@ -926,156 +1182,6 @@ class _ModuleMixin(_CompilerBase):
         self.instructions = saved
         self.lines.extend(constant_lines)
         self.lines.append(f"{done_label}:")
-
-    def _method_signature(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> _MethodSignature:
-        if node.decorator_list and not _is_contextmanager_def(node, self.imports):
-            raise self.error(node, "method decorators are unsupported")
-        if (
-            node.args.posonlyargs
-            or node.args.kwonlyargs
-            or node.args.vararg
-            or node.args.kwarg
-        ):
-            raise self.error(node, "only positional method parameters are supported")
-        if not node.args.args or node.args.args[0].arg != "self":
-            raise self.error(node, "instance methods must begin with self")
-        parameters: list[str] = []
-        for argument in node.args.args[1:]:
-            if argument.annotation is None:
-                raise self.error(
-                    argument, f"parameter {argument.arg!r} requires a type annotation"
-                )
-            parameters.append(self._annotation(argument.annotation))
-        if node.returns is None:
-            raise self.error(node, "methods require a return annotation")
-        names = tuple(argument.arg for argument in node.args.args[1:])
-        return _MethodSignature(
-            tuple(parameters),
-            self._annotation(node.returns),
-            parameter_names=names,
-        )
-
-    def _function_signature(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> _MethodSignature:
-        if node.decorator_list and not _is_contextmanager_def(node, self.imports):
-            raise self.error(node, "function decorators are unsupported")
-        if (
-            node.args.posonlyargs
-            or node.args.kwonlyargs
-            or node.args.vararg
-            or node.args.kwarg
-        ):
-            raise self.error(node, "only positional function parameters are supported")
-        parameters: list[str] = []
-        for argument in node.args.args:
-            if argument.annotation is None:
-                raise self.error(
-                    argument, f"parameter {argument.arg!r} requires a type annotation"
-                )
-            parameters.append(self._annotation(argument.annotation))
-        if node.returns is None:
-            raise self.error(node, "functions require a return annotation")
-        names = tuple(argument.arg for argument in node.args.args)
-        return _MethodSignature(
-            tuple(parameters),
-            self._annotation(node.returns),
-            opcode="invokestatic",
-            owner=self.class_internal,
-            parameter_names=names,
-        )
-
-    def _validate_async_definition(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-        *,
-        method: bool,
-    ) -> None:
-        if node.decorator_list:
-            raise self.error(node, "decorated async def is unsupported")
-        if method and node.name == "__init__":
-            raise self.error(node, "async def __init__ is unsupported")
-        self._reject_bad_yields(node)
-        self._reject_nested_async(node)
-
-    def _reject_nested_async(self, node: ast.AST) -> None:
-        for child in ast.walk(node):
-            if child is not node and isinstance(child, ast.AsyncFunctionDef):
-                raise self.error(child, "nested async def is unsupported")
-
-    def _async_function_signature(
-        self, node: ast.AsyncFunctionDef
-    ) -> tuple[_MethodSignature, str]:
-        return self._promise_signature(self._function_signature(node))
-
-    def _async_method_signature(
-        self, node: ast.AsyncFunctionDef
-    ) -> tuple[_MethodSignature, str]:
-        return self._promise_signature(self._method_signature(node))
-
-    def _async_generator_element(self, node: ast.AsyncFunctionDef) -> str:
-        if node.returns is None:
-            raise self.error(node, "functions require a return annotation")
-        _ = self._annotation(node.returns)
-        sliced = _async_iterator_slice(node.returns, self.imports)
-        element = (
-            self._annotation(sliced)
-            if sliced is not None
-            else self._annotation(node.returns)
-        )
-        if element == "V":
-            raise self.error(node, "async generator requires an element type")
-        return element
-
-    def _async_generator_signature(
-        self, node: ast.AsyncFunctionDef, *, method: bool
-    ) -> tuple[_MethodSignature, str]:
-        base = (
-            self._method_signature(node)
-            if method
-            else self._function_signature(node)
-        )
-        return base, self._async_generator_element(node)
-
-    def _bind_async_generators(
-        self, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
-    ) -> None:
-        serial = 0
-        for function in functions:
-            if not isinstance(function, ast.AsyncFunctionDef) or not _has_yield(
-                function
-            ):
-                continue
-            element = self._async_generator_element(function)
-            serial += 1
-            synthetic = f"{self.class_internal}$agen${serial}"
-            self.async_generator_names[function.name] = synthetic
-            self.async_generator_defs[synthetic] = element
-            self.async_generator_elements[synthetic] = element
-            current = self.methods[function.name]
-            self.methods[function.name] = _MethodSignature(
-                current.parameters,
-                _descriptor(synthetic),
-                opcode=current.opcode,
-                owner=current.owner or self.class_internal,
-                parameter_names=current.parameter_names,
-            )
-
-    def _promise_signature(
-        self, base: _MethodSignature
-    ) -> tuple[_MethodSignature, str]:
-        return (
-            _MethodSignature(
-                base.parameters,
-                _descriptor(_PY2APK_PROMISE),
-                opcode=base.opcode,
-                owner=self.class_internal,
-                parameter_names=base.parameter_names,
-            ),
-            base.result,
-        )
 
     def _bind_generators(
         self, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
@@ -1218,46 +1324,6 @@ class _ModuleMixin(_CompilerBase):
         self.lines.extend(self.instructions)
         self.lines.append(".end method")
         self.lines.append("")
-
-    def _compile_executor_intrinsic(
-        self, _node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> None:
-        signature = self.methods["executor"]
-        self.method_result = signature.result
-        self.instructions = []
-        self._instruction(
-            "getstatic py2apk$ExecutorHolder/instance "
-            "Ljava/util/concurrent/ExecutorService;"
-        )
-        self._instruction("areturn")
-        self.lines.append(f".method public static executor{signature.descriptor}")
-        self.lines.append("    .limit stack 32")
-        self.lines.append("    .limit locals 0")
-        self.lines.extend(self.instructions)
-        self.lines.append(".end method")
-        self.lines.append("")
-        self.extra_classes.extend(
-            (
-                ("py2apk$DaemonFactory.j", _DAEMON_FACTORY_JASMIN),
-                ("py2apk$ExecutorHolder.j", _EXECUTOR_HOLDER_JASMIN),
-                (
-                    "AsyncIterator.j",
-                    _async_interface_class("AsyncIterator", "__anext__()Lpy2apk/Promise;"),
-                ),
-                (
-                    "AsyncIterable.j",
-                    _async_interface_class("AsyncIterable", "__aiter__()Lpy2apk/AsyncIterator;"),
-                ),
-            )
-        )
-
-    def _constructor_signature(
-        self, node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> _MethodSignature:
-        signature = self._method_signature(node)
-        if signature.result != "V":
-            raise self.error(node, "constructors must return None")
-        return signature
 
     def _emit_default_constructor(self) -> None:
         self.lines.extend(
@@ -1481,11 +1547,21 @@ class _ModuleMixin(_CompilerBase):
                 f"field {target.attr!r} expects {field_type}, got {descriptor}",
             )
         # The value is already on the stack; putfield needs object, value.
-        if self.lambda_body:
-            self._load_local("self")
+        if field_type in {"D", "J"}:
+            slot = self.next_local
+            self.next_local += 2
+            self._instruction(f"{self._store_opcode(field_type)} {slot}")
+            if self.lambda_body:
+                self._load_local("self")
+            else:
+                self._instruction("aload_0")
+            self._instruction(f"{self._load_opcode(field_type)} {slot}")
         else:
-            self._instruction("aload_0")
-        self._instruction("swap")
+            if self.lambda_body:
+                self._load_local("self")
+            else:
+                self._instruction("aload_0")
+            self._instruction("swap")
         self._instruction(
             f"putfield {self.class_internal}/{target.attr} {field_type}"
         )
@@ -1496,7 +1572,11 @@ class _ModuleMixin(_CompilerBase):
         self._set_mapped_element(self.generator_fields, target, stored, "local")
 
 
-def _descriptor_of_function_ref(compiler: _ModuleMixin, node: ast.Name) -> str:
+class _ModuleMixin(_ModuleCoreMixin):
+    """Module lowering mixin; core methods live on the base mixin."""
+
+
+def _descriptor_of_function_ref(compiler: _ModuleCoreMixin, node: ast.Name) -> str:
     binding = compiler._function_ref_binding(node.id, node)
     if binding is None:
         raise compiler.error(node, f"unknown local {node.id!r}")

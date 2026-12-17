@@ -23,9 +23,10 @@ Verdict: PASS
   locals, and user classes with `__aiter__`/`async __anext__`. Added
   implicit async interfaces and concrete-return `__aiter__` bridges,
   interface compatibility in `_related`, and async iterator metadata in
-  the indexer. Added one-argument `anext()` lowering inside async
-  definitions with element metadata propagation for `p = anext(gen)`
-  and `await anext(gen)`. Added shared caught-iterator loop lowering for
+  the indexer. Added `anext()` and `anext(it, default)` lowering with
+  element metadata propagation for `p = anext(gen)` and
+  `await anext(gen)`. Added separate iterable/iterator support and
+  direct `__anext__` calls. Added shared caught-iterator loop lowering for
   `break`, `continue`, `else`, tuple targets, and
   `java/util/NoSuchElementException`. Fixed the remaining synchronous
   generator `for` catch from `java/lang` to `java/util`.
