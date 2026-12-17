@@ -328,9 +328,21 @@ touch that directory.
 
 The fallback covers `itertools` (`count`, `repeat`, `islice`),
 `bisect`, `fnmatch`, `html.escape`, `urllib.parse` (`quote`,
-`urlencode`, `urlsplit`), `urllib.request` (`urlopen`),
-`textwrap.shorten`, `shlex.split`, `colorsys.rgb_to_y`, `calendar`
-(`isleap`, `weekday`), and `fractions` (`gcd`, `Fraction`).
+`urlencode`, `urlsplit`), `urllib.request` (`urlopen`), `socket` and
+`_socket` (`AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`,
+`inet_aton`, `inet_ntoa`, `gaierror`, `socket`), `textwrap.shorten`,
+`shlex.split`, `colorsys.rgb_to_y`, `calendar` (`isleap`, `weekday`),
+and `fractions` (`gcd`, `Fraction`).
+
+`socket` overrides the host CPython wrapper and delegates to `_socket`,
+which calls `java.net.InetAddress` and `java.net.Socket`.
+`inet_aton(ip)` validates four decimal IPv4 octets (`0..255`) and
+returns 4 `bytes`; `inet_ntoa(packed)` validates 4 `bytes` and returns
+`str`. `gaierror` (re-exported from `_socket`) extends
+`java.net.UnknownHostException` with a `str` message constructor.
+`socket.socket` supports `with` (`__enter__`/`__exit__`) and provides
+`connect(host, port)`, `send(data)`, `recv(size)`, `close()`, and
+`settimeout(seconds)` (positive `int` seconds, `1..2147483`).
 
 `urllib.request.urlopen(url)` opens one blocking HTTP or HTTPS GET on
 `java.net.HttpURLConnection`, sends `Accept-Encoding: identity`, and

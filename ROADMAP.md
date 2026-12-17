@@ -221,6 +221,12 @@ spelling compile to the same Jasmin. Skip an alias only when a name
 collision makes that impossible: the Python name is already a method on
 that receiver, or it shadows a type the file imported.
 
+`socket` and `_socket` are the shipped `InetAddress` and TCP client
+`Socket` slice (`AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`,
+`inet_aton`, `inet_ntoa`, `gaierror`, and `socket` with `connect`,
+`send`, `recv`, `close`, `settimeout`). `bind`, `listen`, `accept`,
+UDP, `makefile`, and `_ssl` stay later slices.
+
 `urllib.request.urlopen` is the shipped `HttpURLConnection` slice: one
 blocking GET with `read`, `headers.get`, `status`/`getcode`,
 `url`/`geturl`, `close`, and `with`. Follow-up slices are
@@ -252,7 +258,8 @@ a `for` slice and a value slice. `py2apk.chr` is the one method that
 builds a one-character `String`. Their Jasmin is cached in
 `~/.cache/py2apk/stdlib_j/`. The packaged fallback is `itertools`, `bisect`, `fnmatch`,
 `html.escape`, `urllib.parse` (`quote`, `urlencode`, `urlsplit`),
-`textwrap`, `shlex`, `colorsys`, `calendar`, and `fractions`.
+`urllib.request` (`urlopen`), `socket`, `_socket`, `textwrap`, `shlex`,
+`colorsys`, `calendar`, and `fractions`.
 
 Do not precompile `json` (use Gson or `org.json`), `heapq` (a
 `PriorityQueue` wrapper, if one is ever wanted), `difflib`, `argparse`,

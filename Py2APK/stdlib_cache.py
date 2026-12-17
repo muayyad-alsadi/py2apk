@@ -87,6 +87,11 @@ _RUNTIME_CLASSES = (
     ("java/net/URL", "java/lang/Object", 0),
     ("java/net/URLConnection", "java/lang/Object", 0),
     ("java/net/HttpURLConnection", "java/net/URLConnection", 0),
+    ("java/net/UnknownHostException", "java/io/IOException", 0),
+    ("java/net/InetAddress", "java/lang/Object", 0),
+    ("java/net/SocketAddress", "java/lang/Object", 0),
+    ("java/net/InetSocketAddress", "java/net/SocketAddress", 0),
+    ("java/net/Socket", "java/lang/Object", 0),
     ("java/io/OutputStream", "java/lang/Object", 0),
     ("java/io/ByteArrayInputStream", "java/io/InputStream", 0),
     ("java/io/ByteArrayOutputStream", "java/io/OutputStream", 0),
@@ -116,6 +121,24 @@ _RUNTIME_EXTRA_METHODS = (
     ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+)
+
+_RUNTIME_SOCKET_METHODS = (
+    ("java/io/InputStream", "available", "", "I", 0, "invokevirtual"),
+    ("java/io/OutputStream", "flush", "", "V", 0, "invokevirtual"),
+    ("java/net/UnknownHostException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/net/UnknownHostException", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/net/InetAddress", "getByName", _STRING, "Ljava/net/InetAddress;", 1, "invokestatic"),
+    ("java/net/InetAddress", "getByAddress", "[B", "Ljava/net/InetAddress;", 1, "invokestatic"),
+    ("java/net/InetAddress", "getAddress", "", "[B", 0, "invokevirtual"),
+    ("java/net/InetAddress", "getHostAddress", "", _STRING, 0, "invokevirtual"),
+    ("java/net/InetSocketAddress", "<init>", _STRING + "I", "V", 0, "invokespecial"),
+    ("java/net/Socket", "<init>", "", "V", 0, "invokespecial"),
+    ("java/net/Socket", "connect", "Ljava/net/SocketAddress;", "V", 0, "invokevirtual"),
+    ("java/net/Socket", "getInputStream", "", _INPUT_STREAM, 0, "invokevirtual"),
+    ("java/net/Socket", "getOutputStream", "", _OUTPUT_STREAM, 0, "invokevirtual"),
+    ("java/net/Socket", "setSoTimeout", "I", "V", 0, "invokevirtual"),
+    ("java/net/Socket", "close", "", "V", 0, "invokevirtual"),
 )
 
 
@@ -162,6 +185,7 @@ _RUNTIME_METHODS = (
     ("java/net/URLConnection", "getURL", "", "Ljava/net/URL;", 0, "invokevirtual"),
     ("java/net/HttpURLConnection", "getResponseCode", "", "I", 0, "invokevirtual"),
     ("java/net/HttpURLConnection", "disconnect", "", "V", 0, "invokevirtual"),
+    *_RUNTIME_SOCKET_METHODS,
     ("java/lang/Object", "<init>", "", "V", 0, "invokespecial"),
     ("java/lang/Thread", "<init>", "Ljava/lang/Runnable;", "V", 0, "invokespecial"),
     ("java/lang/Thread", "setDaemon", "Z", "V", 0, "invokevirtual"),

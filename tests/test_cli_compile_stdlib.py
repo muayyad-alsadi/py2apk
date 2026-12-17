@@ -1332,3 +1332,300 @@ class ModuleConstantsTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(run.stdout.strip(), "JVM_CONST_OK")
+
+
+_SOCKET_LOOPBACK_CLIENT = "\n".join(
+    (
+        "import _socket",
+        "import socket",
+        "",
+        "def round_trip_ip(ip: str) -> str:",
+        "    return socket.inet_ntoa(socket.inet_aton(ip))",
+        "",
+        "def parse_ip(ip: str) -> bytes:",
+        "    return socket.inet_aton(ip)",
+        "",
+        "def format_ip(raw: bytes) -> str:",
+        "    return socket.inet_ntoa(raw)",
+        "",
+        "def constants_sum() -> int:",
+        "    return socket.AF_INET + socket.AF_INET6 + socket.SOCK_STREAM + socket.SOCK_DGRAM",
+        "",
+        "def make_error(msg: str) -> socket.gaierror:",
+        "    return socket.gaierror(msg)",
+        "",
+        "def make_raw_error(msg: str) -> _socket.gaierror:",
+        "    return _socket.gaierror(msg)",
+        "",
+        "def bad_timeout(seconds: int) -> None:",
+        "    with socket.socket() as s:",
+        "        s.settimeout(seconds)",
+        "",
+        "def bad_recv(size: int) -> bytes:",
+        "    with socket.socket() as s:",
+        "        return s.recv(size)",
+        "",
+        "def exchange(host: str, port: int) -> bytes:",
+        "    with socket.socket() as s:",
+        "        s.settimeout(5)",
+        "        s.connect(host, port)",
+        '        sent = s.send(b"ping")',
+        "        if sent != 4:",
+        '            return b""',
+        "        return s.recv(16)",
+        "",
+    )
+)
+
+_SOCKET_LOOPBACK_DRIVER = "\n".join(
+    (
+        "import java.io.IOException;",
+        "import java.io.InputStream;",
+        "import java.io.OutputStream;",
+        "import java.net.InetAddress;",
+        "import java.net.ServerSocket;",
+        "import java.net.Socket;",
+        "import java.net.UnknownHostException;",
+        "import java.nio.charset.StandardCharsets;",
+        "import java.util.concurrent.atomic.AtomicReference;",
+        "",
+        "public class Driver {",
+        "    private static void expectIO(Runnable action, String label) {",
+        "        try {",
+        "            action.run();",
+        '            throw new AssertionError("expected IOException: " + label);',
+        "        } catch (Throwable err) {",
+        "            if (!(err instanceof IOException)) {",
+        '                throw new AssertionError("wrong error for " + label + ": " + err);',
+        "            }",
+        "        }",
+        "    }",
+        "",
+        "    public static void main(String[] args) throws Exception {",
+        '        if (!echo_client.round_trip_ip("127.0.0.1").equals("127.0.0.1")) {',
+        '            throw new AssertionError("ip");',
+        "        }",
+        '        expectIO(() -> echo_client.parse_ip(""), "empty");',
+        '        expectIO(() -> echo_client.parse_ip("evil.example"), "hostname");',
+        '        expectIO(() -> echo_client.parse_ip("256.0.0.1"), "bad-octet");',
+        '        expectIO(() -> echo_client.format_ip(new byte[16]), "ipv6-bytes");',
+        '        expectIO(() -> echo_client.format_ip(new byte[3]), "short-bytes");',
+        '        expectIO(() -> echo_client.bad_timeout(0), "timeout-zero");',
+        '        expectIO(() -> echo_client.bad_timeout(-1), "timeout-neg");',
+        '        expectIO(() -> echo_client.bad_timeout(2147484), "timeout-overflow");',
+        '        expectIO(() -> echo_client.bad_recv(-1), "recv-neg");',
+        "        if (echo_client.bad_recv(0).length != 0) {",
+        '            throw new AssertionError("recv-zero");',
+        "        }",
+        "        if (echo_client.constants_sum() != 15) {",
+        '            throw new AssertionError("consts");',
+        "        }",
+        '        UnknownHostException err = echo_client.make_error("no host");',
+        '        UnknownHostException rawErr = echo_client.make_raw_error("no host");',
+        "        if (err.getClass() != rawErr.getClass()) {",
+        '            throw new AssertionError("gaierror identity mismatch");',
+        "        }",
+        '        if (!"no host".equals(err.getMessage())) {',
+        '            throw new AssertionError("gaierror: " + err.getMessage());',
+        "        }",
+        '        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {',
+        "            int port = server.getLocalPort();",
+        "            AtomicReference<Throwable> serverError = new AtomicReference<>();",
+        "            Thread worker = new Thread(() -> {",
+        "                try (Socket client = server.accept()) {",
+        "                    InputStream in = client.getInputStream();",
+        "                    byte[] buf = new byte[4];",
+        "                    int got = 0;",
+        "                    while (got < 4) {",
+        "                        int n = in.read(buf, got, 4 - got);",
+        "                        if (n < 0) break;",
+        "                        got += n;",
+        "                    }",
+        '                    String req = new String(buf, 0, got, StandardCharsets.UTF_8);',
+        '                    if ("ping".equals(req)) {',
+        "                        OutputStream out = client.getOutputStream();",
+        '                        out.write("pong".getBytes(StandardCharsets.UTF_8));',
+        "                        out.flush();",
+        "                    }",
+        "                } catch (Throwable exc) {",
+        "                    serverError.set(exc);",
+        "                }",
+        "            });",
+        "            worker.start();",
+        '            byte[] reply = echo_client.exchange("127.0.0.1", port);',
+        "            worker.join(5000);",
+        "            if (serverError.get() != null) {",
+        '                throw new AssertionError("server error", serverError.get());',
+        "            }",
+        '            String text = new String(reply, StandardCharsets.UTF_8);',
+        '            if (!"pong".equals(text)) {',
+        '                throw new AssertionError("reply=" + text);',
+        "            }",
+        "        }",
+        '        System.out.println("JVM_SOCKET_OK");',
+        "    }",
+        "}",
+    )
+)
+
+
+class SocketLoweringTests(unittest.TestCase):
+    def test_compiles_socket_and_caches_stdlib_jasmin(self) -> None:
+        from Py2APK.module_resolve import resolve_module, stdlib_root
+        from Py2APK.stdlib_cache import ensure_stdlib_jasmin
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            resolved = resolve_module("socket", root)
+            self.assertEqual(resolved, stdlib_root() / "socket.py")
+            cache_dir = root / "stdlib_j"
+            built = ensure_stdlib_jasmin(cache=cache_dir)
+            raw_j = (built / "_socket.j").read_text(encoding="utf-8")
+            self.assertIn(
+                "invokestatic java/net/InetAddress/getByName(Ljava/lang/String;)Ljava/net/InetAddress;",
+                raw_j,
+            )
+            self.assertIn(
+                "invokestatic java/net/InetAddress/getByAddress([B)Ljava/net/InetAddress;",
+                raw_j,
+            )
+            wrapper_j = (built / "socket.j").read_text(encoding="utf-8")
+            self.assertIn('.field public static final "AF_INET" I', wrapper_j)
+            self.assertIn("putstatic socket/AF_INET I", wrapper_j)
+            self.assertIn(
+                "invokestatic _socket/inet_aton(Ljava/lang/String;)[B",
+                wrapper_j,
+            )
+            project = root / "app"
+            src = project / "src"
+            src.mkdir(parents=True)
+            _ = (project / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _ = (src / "Client.py").write_text(
+                "\n".join(
+                    (
+                        "import socket",
+                        "from socket import AF_INET, SOCK_STREAM, gaierror, inet_aton, inet_ntoa",
+                        "from socket import socket as Sock",
+                        "",
+                        "def probe(ip: str) -> str:",
+                        "    packed = socket.inet_aton(ip)",
+                        "    same = inet_aton(ip)",
+                        "    family = socket.AF_INET + AF_INET + SOCK_STREAM",
+                        "    s1 = socket.socket()",
+                        "    s1.settimeout(family)",
+                        "    s1.close()",
+                        "    s2 = Sock()",
+                        "    s2.close()",
+                        '    err = socket.gaierror("bad")',
+                        '    err2 = gaierror("worse")',
+                        "    if len(same) == len(packed):",
+                        "        return inet_ntoa(packed) + err.getMessage() + err2.getMessage()",
+                        '    return ""',
+                        "",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            _alias_catalog(project / "jars.db")
+            self.assertEqual(compile_project(project), 0)
+            client_j = (project / ".py2apk" / "j" / "Client.j").read_text(encoding="utf-8")
+            self.assertIn("getstatic socket/AF_INET I", client_j)
+            self.assertIn("getstatic socket/SOCK_STREAM I", client_j)
+            self.assertIn("invokestatic socket/inet_aton(Ljava/lang/String;)[B", client_j)
+            self.assertIn("invokestatic socket/inet_ntoa([B)Ljava/lang/String;", client_j)
+            self.assertIn("new _socket/socket", client_j)
+            self.assertIn("new _socket/gaierror", client_j)
+
+    def test_rejects_unsupported_socket_apis(self) -> None:
+        from Py2APK.compiler_j import compile_py2j, index_project_types
+        from Py2APK.jar_index import JarCatalog
+        from Py2APK.module_resolve import stdlib_root
+
+        cases = (
+            (
+                "from_import_bind",
+                "from socket import bind\n\ndef run() -> None:\n    pass\n",
+                "unsupported import socket.bind",
+            ),
+            (
+                "method_bind",
+                'import socket\n\ndef run() -> None:\n    s = socket.socket()\n    s.bind("127.0.0.1", 80)\n',
+                "unknown method signature",
+            ),
+            (
+                "method_listen",
+                "import socket\n\ndef run() -> None:\n    s = socket.socket()\n    s.listen(1)\n",
+                "unknown method signature",
+            ),
+            (
+                "method_makefile",
+                "import socket\n\ndef run() -> None:\n    s = socket.socket()\n    s.makefile()\n",
+                "unknown method signature",
+            ),
+        )
+        stdlib_files = [stdlib_root() / "_socket.py", stdlib_root() / "socket.py"]
+        for label, source, expected in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                src = root / "src"
+                src.mkdir()
+                host = src / "Host.py"
+                _ = host.write_text(source, encoding="utf-8")
+                db = root / "jars.db"
+                _alias_catalog(db)
+                project = index_project_types(src, stdlib_files)
+                catalog = JarCatalog(db)
+                try:
+                    with self.assertRaises(JasminCompilerError) as raised:
+                        _ = compile_py2j(host, root / "Host.j", catalog, project)
+                    self.assertIn(expected, str(raised.exception))
+                finally:
+                    catalog.close()
+
+    def test_disambiguates_root_and_packaged_class_output_filenames(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary) / "app"
+            src = project / "src"
+            pkg = src / "pkg"
+            pkg.mkdir(parents=True)
+            _ = (project / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _ = (src / "Foo.py").write_text(
+                'class Foo:\n    def tag(self) -> str:\n        return "root"\n',
+                encoding="utf-8",
+            )
+            _ = (pkg / "mod.py").write_text(
+                'def helper() -> int:\n    return 1\n\nclass Foo:\n    def tag(self) -> str:\n        return "pkg"\n',
+                encoding="utf-8",
+            )
+            _alias_catalog(project / "jars.db")
+            self.assertEqual(compile_project(project), 0)
+            out = project / ".py2apk" / "j"
+            root_j = (out / "Foo.j").read_text(encoding="utf-8")
+            pkg_j = (out / "pkg" / "pkg$mod$Foo.j").read_text(encoding="utf-8")
+            self.assertIn(".class public Foo", root_j)
+            self.assertIn(".class public pkg/mod/Foo", pkg_j)
+            self.assertFalse((out / "pkg" / "Foo.j").exists())
+
+    def test_jvm_round_trip_socket_loopback(self) -> None:
+        import subprocess
+
+        from _compile_helpers import _compile_and_assemble, _run_verified_class
+        from test_print_call_and_bytes_text import _find_jvm_tools
+
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin, javac, or java not available")
+        jasmin_jar, javac_bin, java_bin = tools
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root, {"echo_client.py": _SOCKET_LOOPBACK_CLIENT}, jasmin_jar, java_bin
+            )
+            driver = root / "Driver.java"
+            _ = driver.write_text(_SOCKET_LOOPBACK_DRIVER, encoding="utf-8")
+            _ = subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(driver), "-d", str(classes)],
+                check=True,
+            )
+            run = _run_verified_class(java_bin, classes, "Driver")
+            self.assertEqual(run.stdout.strip(), "JVM_SOCKET_OK")

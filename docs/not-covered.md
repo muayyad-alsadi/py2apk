@@ -139,7 +139,13 @@ element. `Float.compare` and `Double.compare` use Java's total order:
 `NaN` is greater than every number, and `-0.0` is less than `0.0`.
 
 `socket` and `urllib` are not copied from CPython. Their target is
-`java.net` (`java.net.URL`, `java.net.HttpURLConnection`, socket, and DNS classes).
+`java.net` (`java.net.URL`, `java.net.HttpURLConnection`, `java.net.Socket`,
+and `java.net.InetAddress`). `socket` ships `AF_INET`, `AF_INET6`,
+`SOCK_STREAM`, `SOCK_DGRAM`, `inet_aton`, `inet_ntoa`, `gaierror`, and
+TCP client `socket` (`with`, `connect`, `send`, `recv(size)`, `close`,
+`settimeout(seconds: int)`). `recv` flags, `settimeout` `float`/`None`/
+non-blocking `0`, `bind`, `listen`, `accept`, UDP, `makefile`, and
+`ssl` stay out of scope.
 `urllib.request.urlopen` is the shipped GET slice; `Request`, POST
 (`data=`), auth, cookies, handlers, `timeout=`, `URLError`,
 `HTTPError`, `read(n)`, two-argument `headers.get`, `http.client`, and

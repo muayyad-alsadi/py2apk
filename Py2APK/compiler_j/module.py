@@ -552,10 +552,14 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def _class_output_filename(self, node: ast.ClassDef) -> str:
         filename = f"{node.name}.j"
-        if filename == self.output.name or any(
-            name == filename for name, _text in self.extra_classes
+        class_internal = "/".join(filter(None, (self.package, node.name)))
+        sibling_module = self.source.with_name(f"{node.name}.py")
+        if (
+            filename == self.output.name
+            or sibling_module.is_file()
+            or node.name in self.colliding_class_names
+            or any(name == filename for name, _text in self.extra_classes)
         ):
-            class_internal = "/".join(filter(None, (self.package, node.name)))
             return class_internal.replace("/", "$") + ".j"
         return filename
 
@@ -815,13 +819,20 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                     field_descriptor,
                 )
                 continue
-            class_internal = (
-                alias.name if alias.name in self.project else f"{internal}/{alias.name}"
-            )
-            if class_internal not in self.project:
+            class_internal = self._imported_class_target(internal, alias.name)
+            if class_internal is None:
                 raise self.error(node, f"unsupported import {node.module}.{alias.name}")
             self.imports[local_name] = class_internal
         return True
+
+    def _imported_class_target(self, internal: str, name: str) -> str | None:
+        reexported = self._reexported_type(internal, name)
+        if reexported is not None:
+            return reexported
+        qualified = f"{internal}/{name}"
+        if qualified in self.project:
+            return qualified
+        return name if name in self.project else None
 
     def _java_class(self, internal: str) -> bool:
         if self.catalog.super_of(internal) is not None or self.catalog.is_interface(

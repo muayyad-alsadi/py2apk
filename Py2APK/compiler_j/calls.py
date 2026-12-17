@@ -1054,7 +1054,7 @@ class _CallsMixin(_CompilerBase):
                     f"invokestatic {signature.owner}/{node.func.attr}{signature.descriptor}"
                 )
                 return signature.result
-            return self._emit_constructor(f"{owner}${node.func.attr}", node)
+            return self._emit_constructor(self._resolve_type_name(node.func), node)
         if self._is_type_reference(node.func):
             return self._emit_constructor(self._resolve_type_name(node.func), node)
         if not isinstance(node.func, ast.Attribute):
@@ -1186,7 +1186,7 @@ class _CallsMixin(_CompilerBase):
             )
             if signature is not None:
                 return signature.result
-            return _descriptor(f"{owner}${node.func.attr}")
+            return _descriptor(self._resolve_type_name(node.func))
         if self._is_type_reference(node.func):
             return _descriptor(self._resolve_type_name(node.func))
         if isinstance(node.func, ast.Attribute):
