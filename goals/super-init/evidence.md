@@ -53,7 +53,7 @@ Verdict: PASS
   - Removed `super()` from the list of positional-only calls in
     `docs/not-covered.md`, because keyword arguments compile there.
   - `ROADMAP.md` has no change. A search for `super`, `constructor`,
-    `__init__`, `UnknownHost`, and `URLError` found no line that lists this
+    `__init__`, `UnknownHostException`, and `URLError` found no line that lists this
     blocker.
 
 ## Verification Results
