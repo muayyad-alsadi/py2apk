@@ -28,35 +28,57 @@ Verdict: PASS
 
 ## Verification Results
 
-- `python3 -m unittest tests.test_r8_rules -v`: 8 tests, OK.
+- `python3 -m unittest tests.test_r8_rules -v`: 16 tests, OK.
 - `just check`: exit 0, `ty check --error-on-warning Py2APK tests` passed.
 - `just lint`: exit 0, `ruff check .` passed.
-- `python3 -m unittest discover -s tests -v`: 230 tests, OK.
+- `python3 -m unittest discover -s tests -v`: 238 tests, OK.
 - `ripwire . --quality-delta --legend=compact`: exit 0, `gating="0"`,
   `preexisting-worse="0"`, `verdict v="pass"`.
 - `ripwire . --doc-drift --legend=compact`: exit 0, `drift="0"`, `clean="57"`.
-- `sila facts verify`: exit 0, ledger intact.
+- `sila facts verify`: exit 0, ledger intact, 60/60 blocks verified.
+- Review fixes (commit "reject symlinks, bound reads"): symlinked
+  `AndroidManifest.xml`, `proguard-rules.pro`, `.py2apk`, and `.py2apk/r8.pro`
+  raise `ValueError`. Manifest and override reads stop at `MAX_INPUT_BYTES`
+  (1 MiB). An unknown XML encoding raises `ValueError`. An existing `r8.pro`
+  that differs, even a larger one, is replaced.
 
 ## Memory Writes
+
+Recorded on 2026-12-18 (+03:00) from the worktree of this branch.
 
 ```json
 {
   "schema": "sila/memory-writes/v1",
   "goal_slug": "r8-keep-rules",
   "prime": {
-    "ran": true
+    "ran": true,
+    "briefing_at": "2026-12-18T00:23:34+03:00",
+    "handoff_state": "STALE: expired (27h old > 24h TTL)"
   },
   "recall": [
     {"query": "R8 keep rules AndroidManifest", "matches": 5}
   ],
   "memos": [],
-  "lessons": [],
+  "lessons": [
+    {
+      "id": "fact_1d8cf3e3",
+      "grounding": "grounded",
+      "file": "Py2APK/r8_rules.py"
+    }
+  ],
   "cases": [{"id": "fact_35138391"}],
   "facts_verify": {
-    "exit_code": 0
+    "exit_code": 0,
+    "blocks_verified": "60/60",
+    "missing_files_before": 24,
+    "missing_files_after": 24,
+    "violation_delta": 0
   },
   "handoff": {
     "id": "hoff_aeaad9896150"
   }
 }
 ```
+
+The 24 missing files come from older facts of other goals and temporary
+paths. This goal did not add them.
