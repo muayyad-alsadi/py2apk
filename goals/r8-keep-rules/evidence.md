@@ -51,34 +51,32 @@ Recorded on 2026-12-18 (+03:00) from the worktree of this branch.
   "schema": "sila/memory-writes/v1",
   "goal_slug": "r8-keep-rules",
   "prime": {
-    "ran": true,
-    "briefing_at": "2026-12-18T00:23:34+03:00",
-    "handoff_state": "STALE: expired (27h old > 24h TTL)"
+    "ran": true
   },
   "recall": [
     {"query": "R8 keep rules AndroidManifest", "matches": 5}
   ],
   "memos": [],
   "lessons": [
-    {
-      "id": "fact_1d8cf3e3",
-      "grounding": "grounded",
-      "file": "Py2APK/r8_rules.py"
-    }
+    {"id": "fact_1d8cf3e3"}
   ],
   "cases": [{"id": "fact_35138391"}],
   "facts_verify": {
-    "exit_code": 0,
-    "blocks_verified": "60/60",
-    "missing_files_before": 24,
-    "missing_files_after": 24,
-    "violation_delta": 0
+    "exit_code": 0
   },
   "handoff": {
     "id": "hoff_aeaad9896150"
   }
 }
 ```
+
+The schema allows no extra fields, so the details are here:
+
+- `sila prime` briefing: 2026-12-18T00:23:34+03:00. Its inbound handoff was
+  stale (27 h old, 24 h limit).
+- Lesson `fact_1d8cf3e3` is grounded to `Py2APK/r8_rules.py`.
+- `sila facts verify`: exit 0, 60/60 blocks verified. Missing files on
+  disk: 24 before the lesson, 24 after. Violation delta: 0.
 
 The 24 missing files come from older facts of other goals and temporary
 paths. This goal did not add them.
