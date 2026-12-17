@@ -7,7 +7,7 @@
   "spec_hash": "c82e1d321f0d17413e08a96e2b0ae39c656a0aa4f6b610acc02190f65a581417",
   "subject": {
     "algorithm": "sha256",
-    "hash": "54521d2e521546c14449f3422bd131b7ed9e25bd1ccfed69d370cb35f2b2164e",
+    "hash": "c5e664bc018cba8ec11fd504607f37d31f11c526a0a1f0c077af581f51be1844",
     "paths": [
       {
         "path": "Py2APK/cli_fetch_platform.py",
@@ -37,7 +37,7 @@
       {
         "path": "Py2APK/jar_index.py",
         "kind": "file",
-        "hash": "afc82df5ca26cd20a5767d9ecff1f3e4bacc6d3e9be090e9d7b2aa1ef955effa"
+        "hash": "08ff04a53303c6e751f9f747e71bd9d88802036401507ad1f45d703c29f3ef4f"
       },
       {
         "path": "ROADMAP.md",
@@ -92,7 +92,7 @@
       {
         "path": "tests/test_jars.py",
         "kind": "file",
-        "hash": "d5959a2acbd28e90f38fadb45e9065fff0eb4acceba6dc6ac05c95eb1304c0bf"
+        "hash": "1f53da3c7489db840636b1c13d1b5ee7241bb4bed5a9762e3605e47aed18b598"
       }
     ]
   },
@@ -103,6 +103,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "62f0f73fad72e13c600489214a9668946fd5a08c9d1b0804a805845e967e29a9",
-  "verified_at": "2026-12-17T22:06:38Z"
+  "previous": "12bb86c4b91a5d337c35596996f048c020c5f07cee59eeeef6485c9cc23db735",
+  "verified_at": "2026-12-17T22:09:00Z"
 }
