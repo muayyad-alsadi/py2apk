@@ -821,6 +821,9 @@ class _CallsMixin(_CompilerBase):
             )
             if signature is not None:
                 return self.class_internal, name, signature
+        bound = self._module_static_binding(name, types, call)
+        if bound is not None:
+            return bound
         imported = self.imported_functions.get(name)
         if imported is None:
             return None
@@ -840,6 +843,27 @@ class _CallsMixin(_CompilerBase):
         if signature is None:
             return None
         return owner, method, signature
+
+    def _module_static_binding(
+        self,
+        name: str,
+        types: tuple[str, ...],
+        call: ast.Call | None,
+    ) -> tuple[str, str, _MethodSignature] | None:
+        if "/" not in self.class_internal:
+            return None
+        module_owner = self.class_internal.rsplit("/", 1)[0]
+        module_type = self.project.get(module_owner)
+        if module_type is None or name not in module_type.methods:
+            return None
+        if module_type.methods[name].opcode != "invokestatic":
+            return None
+        signature = self._find_method(
+            module_owner, name, types, static=True, call=call
+        )
+        if signature is None:
+            return None
+        return module_owner, name, signature
 
     def _math_signature(
         self,
@@ -1042,7 +1066,10 @@ class _CallsMixin(_CompilerBase):
                 raise self.error(
                     node, f"unknown super call {self.super_internal}.{node.func.attr}"
                 )
-            self._instruction("aload_0")
+            if self.lambda_body:
+                self._load_local("self")
+            else:
+                self._instruction("aload_0")
             self._emit_arguments(
                 node, signature.parameters, _ordered_exprs(self, node, signature)
             )
@@ -1103,7 +1130,7 @@ class _CallsMixin(_CompilerBase):
         return _descriptor(owner)
 
     def _argument_types(self, node: ast.Call) -> tuple[str, ...]:
-        return tuple(self._type_of(argument) for argument in node.args)
+        return tuple(self._argument_type(argument) for argument in node.args)
 
     def _type_of_constant(self, node: ast.Constant) -> str | None:
         value = node.value
@@ -1450,7 +1477,7 @@ class _CallsMixin(_CompilerBase):
         if isinstance(argument, ast.Lambda) or self._is_method_reference(argument):
             self._emit_listener(argument, wanted)
             return
-        actual = self._expression(argument)
+        actual = self._expression_expected(argument, wanted)
         element = _list_element(actual)
         if element is not None and wanted == _array_descriptor(element):
             if not element.startswith(("L", "[")):

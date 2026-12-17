@@ -30,6 +30,7 @@ from Py2APK.compiler_j.types import (
     _JSON_OBJECT,
     _MODULE_CONSTANT_TYPES,
     _PY2APK_CALLABLE,
+    _PY2APK_PROMISE,
     _STRING,
     JasminCompilerError,
     LocalType,
@@ -81,7 +82,11 @@ class _ModuleMixin(_CompilerBase):
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
             raise self.error(node, "local annotated assignments require a value")
-        self._store(node.target, self._annotated_value(node.target, node.value, node))
+        descriptor = self._annotated_value(node.target, node.value, node)
+        self._record_promise_store(
+            node.target, node.value, descriptor, node.annotation
+        )
+        self._store(node.target, descriptor)
 
     def _annotated_value(
         self, target: ast.expr, value: ast.expr, node: ast.AnnAssign
@@ -89,7 +94,7 @@ class _ModuleMixin(_CompilerBase):
         declared = self._annotation(node.annotation)
         if isinstance(value, ast.Lambda) and _is_function_type(declared):
             return self._emit_function_lambda(value, declared)
-        descriptor = self._assigned_value(target, value)
+        descriptor = self._assigned_value(target, value, declared)
         jvm = _jvm_descriptor(descriptor)
         if jvm == declared:
             return descriptor
@@ -190,53 +195,79 @@ class _ModuleMixin(_CompilerBase):
                 self._collect_function_imports(child)
 
     def _collect_class_imports(self, node: ast.ClassDef) -> None:
-        for item in node.body:
-            if isinstance(item, ast.FunctionDef):
-                self._collect_function_imports(item)
+        self._collect_function_imports(node)
 
     def _collect_module_members(
         self,
     ) -> tuple[
         list[ast.ClassDef],
-        list[ast.FunctionDef],
+        list[ast.FunctionDef | ast.AsyncFunctionDef],
         list[tuple[str, str, ast.Constant]],
     ]:
         classes: list[ast.ClassDef] = []
-        functions: list[ast.FunctionDef] = []
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         constants: list[tuple[str, str, ast.Constant]] = []
         seen_constants: set[str] = set()
         for statement in self.tree.body:
-            if isinstance(statement, ast.Import | ast.ImportFrom):
-                self._record_import(statement)
-            elif isinstance(statement, ast.If) and self._is_type_checking(
-                statement.test
-            ):
-                self._collect_type_checking(statement.body)
-            elif isinstance(statement, ast.ClassDef):
-                classes.append(statement)
-                self._collect_class_imports(statement)
-            elif isinstance(statement, ast.FunctionDef):
-                functions.append(statement)
-                self._collect_function_imports(statement)
-            elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
-                parsed = self._module_constant(statement)
-                if parsed is None:
-                    raise self.error(
-                        statement,
-                        f"unsupported module statement {type(statement).__name__}",
-                    )
-                if parsed[0] in seen_constants:
-                    raise self.error(
-                        statement, f"duplicate module constant {parsed[0]!r}"
-                    )
-                seen_constants.add(parsed[0])
-                constants.append(parsed)
-            elif not self._is_ignored_module_stmt(statement):
-                raise self.error(
-                    statement,
-                    f"unsupported module statement {type(statement).__name__}",
-                )
+            self._collect_module_statement(
+                statement, classes, functions, constants, seen_constants
+            )
         return classes, functions, constants
+
+    def _collect_module_statement(
+        self,
+        statement: ast.stmt,
+        classes: list[ast.ClassDef],
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
+        constants: list[tuple[str, str, ast.Constant]],
+        seen_constants: set[str],
+    ) -> None:
+        if isinstance(statement, ast.Import | ast.ImportFrom):
+            self._record_import(statement)
+            return
+        if isinstance(statement, ast.If) and self._is_type_checking(statement.test):
+            self._collect_type_checking(statement.body)
+            return
+        if isinstance(statement, ast.ClassDef):
+            classes.append(statement)
+            self._collect_class_imports(statement)
+            return
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            functions.append(statement)
+            self._collect_function_imports(statement)
+            return
+        if isinstance(statement, ast.AnnAssign) and statement.value is not None:
+            self._collect_module_constant(statement, constants, seen_constants)
+            return
+        if not self._is_ignored_module_stmt(statement):
+            self._reject_module_await(statement)
+            raise self.error(
+                statement,
+                f"unsupported module statement {type(statement).__name__}",
+            )
+
+    def _collect_module_constant(
+        self,
+        statement: ast.AnnAssign,
+        constants: list[tuple[str, str, ast.Constant]],
+        seen_constants: set[str],
+    ) -> None:
+        parsed = self._module_constant(statement)
+        if parsed is None:
+            self._reject_module_await(statement)
+            raise self.error(
+                statement,
+                f"unsupported module statement {type(statement).__name__}",
+            )
+        if parsed[0] in seen_constants:
+            raise self.error(statement, f"duplicate module constant {parsed[0]!r}")
+        seen_constants.add(parsed[0])
+        constants.append(parsed)
+
+    def _reject_module_await(self, statement: ast.stmt) -> None:
+        if any(isinstance(child, ast.Await) for child in ast.walk(statement)):
+            node = statement.value if isinstance(statement, ast.Expr) else statement
+            raise self.error(node, "await is only supported inside async def")
 
     def emit(self) -> str:
         classes, functions, constants = self._collect_module_members()
@@ -283,7 +314,15 @@ class _ModuleMixin(_CompilerBase):
             if not primary:
                 primary = text
                 continue
-            self.extra_classes.append((f"{node.name}.j", text))
+            filename = f"{node.name}.j"
+            if filename == self.output.name or any(
+                name == filename for name, _text in self.extra_classes
+            ):
+                class_internal = "/".join(
+                    filter(None, (self.package, node.name))
+                )
+                filename = class_internal.replace("/", "$") + ".j"
+            self.extra_classes.append((filename, text))
         self.package = saved_package
         return primary
 
@@ -317,7 +356,7 @@ class _ModuleMixin(_CompilerBase):
 
     def _compile_module(
         self,
-        functions: list[ast.FunctionDef],
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
         constants: list[tuple[str, str, ast.Constant]],
     ) -> None:
         self._begin_type()
@@ -328,7 +367,24 @@ class _ModuleMixin(_CompilerBase):
         )
         self.class_internal = "/".join(filter(None, (self.package, self.class_name)))
         for function in functions:
-            self.methods[function.name] = self._function_signature(function)
+            if isinstance(function, ast.AsyncFunctionDef):
+                self._validate_async_definition(function, method=False)
+                signature, element = self._async_function_signature(function)
+                self.promises[function.name] = element
+            else:
+                signature = self._function_signature(function)
+            self.methods[function.name] = signature
+        self.project.setdefault(
+            self.class_internal,
+            LocalType(
+                self.class_internal,
+                None,
+                (),
+                dict(self.methods),
+                static_fields={name: descriptor for name, descriptor, _ in constants},
+                promises=dict(self.promises),
+            ),
+        )
         self._emit_type_header()
         for name, descriptor, _literal in constants:
             self.lines.append(
@@ -529,6 +585,8 @@ class _ModuleMixin(_CompilerBase):
     def _begin_type(self) -> None:
         self.fields = {}
         self.methods = {}
+        self.promises = {}
+        self.async_serial = 0
         self.generator_names = {}
         self.context_names = {}
         self.context_elements = {}
@@ -563,7 +621,7 @@ class _ModuleMixin(_CompilerBase):
             else:
                 self.super_internal = base
 
-        functions: list[ast.FunctionDef] = []
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         dc_defaults: dict[str, ast.Constant] = {}
         seen_default = False
         for item in node.body:
@@ -582,16 +640,11 @@ class _ModuleMixin(_CompilerBase):
                 seen_default = self._record_dataclass_field(
                     item, dc_defaults, seen_default
                 )
-            elif isinstance(item, ast.FunctionDef):
+            elif isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
                 functions.append(item)
+                signature = self._class_member_signature(item)
                 if item.name != "__init__":
-                    signature = self._method_signature(item)
-                    self.methods[item.name] = _MethodSignature(
-                        signature.parameters,
-                        signature.result,
-                        owner=self.class_internal,
-                        parameter_names=signature.parameter_names,
-                    )
+                    self.methods[item.name] = signature
             elif isinstance(item, ast.Pass) or (
                 isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)
             ):
@@ -619,15 +672,33 @@ class _ModuleMixin(_CompilerBase):
             if function.name != "__init__":
                 self._compile_method(function, constructor=False)
 
+    def _class_member_signature(
+        self, item: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
+        if isinstance(item, ast.AsyncFunctionDef):
+            self._validate_async_definition(item, method=True)
+            signature, element = self._async_method_signature(item)
+            self.promises[item.name] = element
+        else:
+            signature = self._method_signature(item)
+        return _MethodSignature(
+            signature.parameters,
+            signature.result,
+            owner=self.class_internal,
+            parameter_names=signature.parameter_names,
+        )
+
     def _emit_class_constructors(
         self,
         node: ast.ClassDef,
-        functions: list[ast.FunctionDef],
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
         is_dataclass: bool,
         dc_defaults: dict[str, ast.Constant],
     ) -> None:
         constructors = [
-            function for function in functions if function.name == "__init__"
+            function
+            for function in functions
+            if isinstance(function, ast.FunctionDef) and function.name == "__init__"
         ]
         if is_dataclass and constructors:
             raise self.error(constructors[0], "dataclass cannot define __init__")
@@ -658,6 +729,7 @@ class _ModuleMixin(_CompilerBase):
                 constructor_names=tuple(name for name, _ in dc_fields),
                 constructor_defaults=dc_defaults,
                 is_dataclass=True,
+                promises=dict(self.promises),
             )
             return
         if not constructors:
@@ -796,7 +868,9 @@ class _ModuleMixin(_CompilerBase):
         self.lines.extend(constant_lines)
         self.lines.append(f"{done_label}:")
 
-    def _method_signature(self, node: ast.FunctionDef) -> _MethodSignature:
+    def _method_signature(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
         if node.decorator_list and not _is_contextmanager_def(node, self.imports):
             raise self.error(node, "method decorators are unsupported")
         if (
@@ -824,7 +898,9 @@ class _ModuleMixin(_CompilerBase):
             parameter_names=names,
         )
 
-    def _function_signature(self, node: ast.FunctionDef) -> _MethodSignature:
+    def _function_signature(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
         if node.decorator_list and not _is_contextmanager_def(node, self.imports):
             raise self.error(node, "function decorators are unsupported")
         if (
@@ -852,9 +928,59 @@ class _ModuleMixin(_CompilerBase):
             parameter_names=names,
         )
 
-    def _bind_generators(self, functions: list[ast.FunctionDef]) -> None:
+    def _validate_async_definition(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        *,
+        method: bool,
+    ) -> None:
+        if node.decorator_list:
+            raise self.error(node, "decorated async def is unsupported")
+        if method and node.name == "__init__":
+            raise self.error(node, "async def __init__ is unsupported")
+        if _has_yield(node):
+            raise self.error(
+                node,
+                "yield in async def belongs to async-await-advanced; async generators are unsupported",
+            )
+        self._reject_nested_async(node)
+
+    def _reject_nested_async(self, node: ast.AST) -> None:
+        for child in ast.walk(node):
+            if child is not node and isinstance(child, ast.AsyncFunctionDef):
+                raise self.error(child, "nested async def is unsupported")
+
+    def _async_function_signature(
+        self, node: ast.AsyncFunctionDef
+    ) -> tuple[_MethodSignature, str]:
+        return self._promise_signature(self._function_signature(node))
+
+    def _async_method_signature(
+        self, node: ast.AsyncFunctionDef
+    ) -> tuple[_MethodSignature, str]:
+        return self._promise_signature(self._method_signature(node))
+
+    def _promise_signature(
+        self, base: _MethodSignature
+    ) -> tuple[_MethodSignature, str]:
+        return (
+            _MethodSignature(
+                base.parameters,
+                _descriptor(_PY2APK_PROMISE),
+                opcode=base.opcode,
+                owner=self.class_internal,
+                parameter_names=base.parameter_names,
+            ),
+            base.result,
+        )
+
+    def _bind_generators(
+        self, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
+    ) -> None:
         serial = 0
         for function in functions:
+            if isinstance(function, ast.AsyncFunctionDef):
+                continue
             if function.name == "__init__" or not _has_yield(function):
                 continue
             if _is_contextmanager_def(function, self.imports):
@@ -878,9 +1004,13 @@ class _ModuleMixin(_CompilerBase):
                 parameter_names=current.parameter_names,
             )
 
-    def _bind_context_managers(self, functions: list[ast.FunctionDef]) -> None:
+    def _bind_context_managers(
+        self, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
+    ) -> None:
         serial = 0
         for function in functions:
+            if isinstance(function, ast.AsyncFunctionDef):
+                continue
             if function.name == "__init__" or not _is_contextmanager_def(
                 function, self.imports
             ):
@@ -902,18 +1032,38 @@ class _ModuleMixin(_CompilerBase):
             )
             self.project[synthetic] = _context_manager_type(synthetic, element)
 
-    def _compile_method(self, node: ast.FunctionDef, *, constructor: bool) -> None:
-        if not constructor and node.name in self.context_names:
+    def _compile_special_method(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        *,
+        constructor: bool,
+    ) -> bool:
+        self._reject_nested_async(node)
+        if constructor:
+            return False
+        if isinstance(node, ast.AsyncFunctionDef):
+            self._compile_async_method(node)
+            return True
+        if node.name in self.context_names:
             self._compile_context_method(node)
-            return
-        if not constructor and node.name in self.generator_names:
+            return True
+        if node.name in self.generator_names:
             self._compile_generator_method(node)
-            return
-        if not constructor and self.class_internal == "py2apk" and node.name == "chr":
+            return True
+        if self.class_internal != "py2apk":
+            return False
+        if node.name == "chr":
             self._compile_chr_intrinsic(node)
-            return
-        if not constructor and self.class_internal == "py2apk" and node.name == "executor":
+            return True
+        if node.name == "executor":
             self._compile_executor_intrinsic(node)
+            return True
+        return False
+
+    def _compile_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, constructor: bool
+    ) -> None:
+        if self._compile_special_method(node, constructor=constructor):
             return
         self.non_final_locals = _non_final_names(node)
         signature = (
@@ -947,7 +1097,9 @@ class _ModuleMixin(_CompilerBase):
         self.lines.append(".end method")
         self.lines.append("")
 
-    def _compile_chr_intrinsic(self, node: ast.FunctionDef) -> None:
+    def _compile_chr_intrinsic(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         signature = self.methods[node.name]
         self.method_result = signature.result
         self._bind_parameters(node, signature, static=True)
@@ -961,7 +1113,9 @@ class _ModuleMixin(_CompilerBase):
         self.lines.append(".end method")
         self.lines.append("")
 
-    def _compile_executor_intrinsic(self, _node: ast.FunctionDef) -> None:
+    def _compile_executor_intrinsic(
+        self, _node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         signature = self.methods["executor"]
         self.method_result = signature.result
         self.instructions = []
@@ -991,7 +1145,9 @@ class _ModuleMixin(_CompilerBase):
             )
         )
 
-    def _constructor_signature(self, node: ast.FunctionDef) -> _MethodSignature:
+    def _constructor_signature(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
         signature = self._method_signature(node)
         if signature.result != "V":
             raise self.error(node, "constructors must return None")
@@ -1020,13 +1176,14 @@ class _ModuleMixin(_CompilerBase):
 
     def _bind_parameters(
         self,
-        node: ast.FunctionDef,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
         signature: _MethodSignature,
         *,
         static: bool,
     ) -> None:
         self.instructions = []
         self.list_elements = {}
+        self.promise_elements = {}
         self.loops = []
         self.handlers = []
         if static:
@@ -1043,6 +1200,7 @@ class _ModuleMixin(_CompilerBase):
             self.locals[argument.arg] = (self.next_local, descriptor)
             self.preview_locals[argument.arg] = descriptor
             self.next_local += 2 if descriptor in {"D", "J"} else 1
+        self._note_parameter_annotations(arguments)
 
     def _define_born(self, mark: int, defined: set[str]) -> None:
         """Store a default for locals first assigned inside a protected region.
@@ -1106,7 +1264,7 @@ class _ModuleMixin(_CompilerBase):
             _ = self._emit_function_lambda(node.value, self.method_result)
             self._instruction("areturn")
             return
-        actual = self._expression(node.value)
+        actual = self._expression_expected(node.value, self.method_result)
         if actual != self.method_result and not self._compatible(
             actual, self.method_result
         ):
@@ -1122,7 +1280,9 @@ class _ModuleMixin(_CompilerBase):
         if isinstance(target, ast.Subscript):
             self._subscript_store(target, value)
             return
-        self._store(target, self._assigned_value(target, value))
+        descriptor = self._assigned_value(target, value)
+        self._record_promise_store(target, value, descriptor, None)
+        self._store(target, descriptor)
 
     def _unpack_assign(self, target: ast.Tuple, value: ast.expr) -> None:
         if any(isinstance(element, ast.Starred) for element in target.elts):
@@ -1141,76 +1301,91 @@ class _ModuleMixin(_CompilerBase):
             self._load_local(name)
             self._store(element, descriptor)
 
-    def _assigned_value(self, target: ast.expr, value: ast.expr) -> str:
+    def _assigned_value(
+        self, target: ast.expr, value: ast.expr, expected: str | None = None
+    ) -> str:
         self.list_sink = target.id if isinstance(target, ast.Name) else None
         try:
-            return self._expression(value)
+            if expected is None:
+                return self._expression(value)
+            return self._expression_expected(value, expected)
         finally:
             self.list_sink = None
 
     def _store(self, target: ast.expr, descriptor: str) -> None:
-        element = _list_element(descriptor)
         stored = _jvm_descriptor(descriptor)
+        if stored == "V":
+            raise self.error(target, "cannot store a void value")
         if isinstance(target, ast.Name):
-            if target.id not in self.locals and target.id in self.imported_constants:
-                raise self.error(target, f"cannot reassign constant {target.id!r}")
-            if element is None:
-                self.list_elements.pop(target.id, None)
-            else:
-                previous = self.list_elements.get(target.id)
-                if previous not in {None, element}:
-                    raise self.error(
-                        target, f"cannot change the element type of {target.id!r}"
-                    )
-                self.list_elements[target.id] = element
-            local = self.locals.get(target.id)
-            if local is None:
-                local = (self.next_local, stored)
-                self.locals[target.id] = local
-                self.next_local += 2 if stored in {"D", "J"} else 1
-            elif local[1] != stored:
-                raise self.error(
-                    target,
-                    f"cannot change local {target.id!r} from {local[1]} to {stored}",
-                )
-            self._track_generator_local(target, stored)
-            self._instruction(f"{self._store_opcode(stored)} {local[0]}")
+            self._store_name(target, descriptor, stored)
             return
         if (
             isinstance(target, ast.Attribute)
             and isinstance(target.value, ast.Name)
             and target.value.id == "self"
         ):
-            field_type = self.fields.get(target.attr)
-            if field_type is None:
-                raise self.error(target, f"unknown field {target.attr!r}")
-            if _jvm_descriptor(descriptor) != field_type and not self._compatible(
-                descriptor, field_type
-            ):
-                raise self.error(
-                    target,
-                    f"field {target.attr!r} expects {field_type}, got {descriptor}",
-                )
-            # The value is already on the stack; putfield needs object, value.
-            self._instruction("aload_0")
-            self._instruction("swap")
-            self._instruction(
-                f"putfield {self.class_internal}/{target.attr} {field_type}"
-            )
+            self._store_field(target, descriptor, stored)
             return
         raise self.error(
             target, f"unsupported assignment target {type(target).__name__}"
         )
 
+    def _store_name(self, target: ast.Name, descriptor: str, stored: str) -> None:
+        if target.id not in self.locals and target.id in self.imported_constants:
+            raise self.error(target, f"cannot reassign constant {target.id!r}")
+        self._track_local_list(target, descriptor)
+        local = self.locals.get(target.id)
+        if local is None:
+            local = (self.next_local, stored)
+            self.locals[target.id] = local
+            self.next_local += 2 if stored in {"D", "J"} else 1
+        elif local[1] != stored:
+            raise self.error(
+                target,
+                f"cannot change local {target.id!r} from {local[1]} to {stored}",
+            )
+        self._track_generator_local(target, stored)
+        if stored != _descriptor(_PY2APK_PROMISE):
+            self.promise_elements.pop(target.id, None)
+        self._instruction(f"{self._store_opcode(stored)} {local[0]}")
+
+    def _track_local_list(self, target: ast.Name, descriptor: str) -> None:
+        element = _list_element(descriptor)
+        if element is None:
+            self.list_elements.pop(target.id, None)
+            return
+        previous = self.list_elements.get(target.id)
+        if previous not in {None, element}:
+            raise self.error(
+                target, f"cannot change the element type of {target.id!r}"
+            )
+        self.list_elements[target.id] = element
+
+    def _store_field(
+        self, target: ast.Attribute, descriptor: str, stored: str
+    ) -> None:
+        field_type = self.fields.get(target.attr)
+        if field_type is None:
+            raise self.error(target, f"unknown field {target.attr!r}")
+        if stored != field_type and not self._compatible(descriptor, field_type):
+            raise self.error(
+                target,
+                f"field {target.attr!r} expects {field_type}, got {descriptor}",
+            )
+        # The value is already on the stack; putfield needs object, value.
+        if self.lambda_body:
+            self._load_local("self")
+        else:
+            self._instruction("aload_0")
+        self._instruction("swap")
+        self._instruction(
+            f"putfield {self.class_internal}/{target.attr} {field_type}"
+        )
+
     def _track_generator_local(self, target: ast.Name, stored: str) -> None:
         if self.generator_fields is None or target.id.startswith("$"):
             return
-        previous = self.generator_fields.get(target.id)
-        if previous not in {None, stored}:
-            raise self.error(
-                target, f"cannot change local {target.id!r} from {previous} to {stored}"
-            )
-        self.generator_fields[target.id] = stored
+        self._set_mapped_element(self.generator_fields, target, stored, "local")
 
 
 def _descriptor_of_function_ref(compiler: _ModuleMixin, node: ast.Name) -> str:

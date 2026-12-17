@@ -133,7 +133,7 @@ def _assert_yield_iterator(test: unittest.TestCase) -> None:
         ),
     )
     test.assertIn("iconst_m1", finite)
-    test.assertIn("new java/lang/NoSuchElementException", finite)
+    test.assertIn("new java/util/NoSuchElementException", finite)
     with test.assertRaises(JasminCompilerError) as raised:
         _ = _compiled_class(
             "\n".join(

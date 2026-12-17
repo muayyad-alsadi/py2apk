@@ -38,6 +38,7 @@ class LocalType:
     constructor_names: tuple[str, ...] = ()
     constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
     is_dataclass: bool = False
+    promises: dict[str, str] = field(default_factory=dict)
 
 
 _STRING = "Ljava/lang/String;"
@@ -338,6 +339,8 @@ _JAVA_ITERATOR = "java/util/Iterator"
 
 _PY2APK_CALLABLE = "py2apk/Callable"
 
+_PY2APK_PROMISE = "py2apk/Promise"
+
 _FN_PREFIX = "py2apk$fn$"
 
 _DESCRIPTOR_PRIMITIVES = frozenset("ZIFDJVBCS")
@@ -516,6 +519,20 @@ def _parse_function_type(
 def _is_function_type(descriptor: str) -> bool:
     """Return whether ``descriptor`` names a canonical function base class."""
     return _parse_function_type(descriptor) is not None
+
+
+def _is_promise_ref(node: ast.expr, imports: dict[str, str]) -> bool:
+    if isinstance(node, ast.Name):
+        return imports.get(node.id) == _PY2APK_PROMISE
+    if isinstance(node, ast.Attribute):
+        dotted = imports.get(ast.unparse(node))
+        if dotted is not None:
+            return dotted == _PY2APK_PROMISE
+        owner = ast.unparse(node.value)
+        module_owner = imports.get(f"__mod__:{owner}")
+        if module_owner is not None:
+            return f"{module_owner}/{node.attr}" == _PY2APK_PROMISE
+    return False
 
 
 def _callable_parts(

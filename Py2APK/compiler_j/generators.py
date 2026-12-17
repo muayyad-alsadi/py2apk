@@ -67,7 +67,9 @@ def _names_contextmanager(node: ast.expr, imports: dict[str, str]) -> bool:
     )
 
 
-def _is_contextmanager_def(node: ast.FunctionDef, imports: dict[str, str]) -> bool:
+def _is_contextmanager_def(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, imports: dict[str, str]
+) -> bool:
     return len(node.decorator_list) == 1 and _names_contextmanager(
         node.decorator_list[0], imports
     )
@@ -111,7 +113,7 @@ def _iterator_slice(node: ast.expr | None, imports: dict[str, str]) -> ast.expr 
 
 
 def _indexed_generator(
-    item: ast.FunctionDef,
+    item: ast.FunctionDef | ast.AsyncFunctionDef,
     result: str,
     generators: dict[str, str],
     internal: str,
@@ -145,7 +147,9 @@ def _loaded_names(node: ast.AST, bound: set[str]) -> list[str]:
 
 
 class _GeneratorsMixin(_CompilerBase):
-    def _compile_context_method(self, node: ast.FunctionDef) -> None:
+    def _compile_context_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         internal = self.context_names[node.name]
         element = self.context_elements[internal]
         before, yielded, after = self._split_context_body(node)
@@ -198,7 +202,7 @@ class _GeneratorsMixin(_CompilerBase):
 
     def _split_context_body(
         self,
-        node: ast.FunctionDef,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> tuple[list[ast.stmt], ast.expr, list[ast.stmt]]:
         yields = [child for child in ast.walk(node) if isinstance(child, ast.Yield)]
         if len(yields) != 1:
@@ -371,7 +375,9 @@ class _GeneratorsMixin(_CompilerBase):
         lines.extend((".end method", ""))
         return "\n".join(lines) + "\n"
 
-    def _compile_generator_method(self, node: ast.FunctionDef) -> None:
+    def _compile_generator_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         internal = self.generator_names[node.name]
         element = self.generator_elements[internal]
         self._reject_bad_yields(node)
@@ -610,9 +616,9 @@ class _GeneratorsMixin(_CompilerBase):
         self._instruction("aload_0")
         self._emit_int(-1)
         self._instruction(f"putfield {self.generator_internal}/$state I")
-        self._instruction("new java/lang/NoSuchElementException")
+        self._instruction("new java/util/NoSuchElementException")
         self._instruction("dup")
-        self._instruction("invokespecial java/lang/NoSuchElementException/<init>()V")
+        self._instruction("invokespecial java/util/NoSuchElementException/<init>()V")
         self._instruction("athrow")
 
     def _spill_generator_fields(self) -> None:
@@ -657,6 +663,7 @@ class _GeneratorsMixin(_CompilerBase):
         unbox = _UNBOX_METHODS.get(element)
         if unbox is not None:
             owner, name, descriptor = unbox
+            self._instruction(f"checkcast {owner}")
             self._instruction(f"invokevirtual {owner}/{name}{descriptor}")
             return element
         if element.startswith("["):

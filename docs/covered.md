@@ -735,14 +735,66 @@ waiters acquire and release the semaphore. `resolved(value)` and
 thread pool. The pool starts lazily on first use, reuses the same
 instance, and does not block JVM exit. A task that waits on another
 submitted task does not deadlock because the pool can grow with active
-waiters. Use this runtime with plain Java-style calls until the async
-syntax goals ship.
+waiters. The `async def` and `await` lowering below builds on this runtime.
 
 Java method parameters of type `Object` accept primitive arguments. The
 compiler boxes them with the wrapper `valueOf` call, so calls such as
 `promise.complete(1)` and `resolved(True)` work from Python source. The
 runtime also ships the `AsyncIterator.j` and `AsyncIterable.j` interface
 classes for the async lowering goals.
+
+## async def and await
+
+An `async def` module function or class method compiles to a method that
+returns `py2apk.Promise`. The wrapper creates a promise, constructs a
+synthetic `Runnable` task class, submits it to the shared daemon
+executor, and returns the promise. The task body is a private method, so
+`return`, `try`/`except`/`finally`, and field updates keep normal JVM
+flow. A thrown `Throwable` calls `fail`, and a normal return boxes any
+primitive result and calls `complete`.
+
+```python
+from py2apk import Promise
+
+async def double(value: int) -> int:
+    return value * 2
+
+class Calculator:
+    base: int
+
+    def __init__(self, base: int) -> None:
+        self.base = base
+
+    async def add(self, promise: Promise[int]) -> int:
+        value = await promise
+        self.base = self.base + value
+        return self.base
+```
+
+`await` accepts a `py2apk.Promise` with known element metadata or a
+Java `java.util.concurrent.Future` subtype. It blocks the worker thread
+with `Promise.get()` or `Future.get()`. The awaited result is unboxed or
+cast back to its element type; a primitive restores through a boxed
+`checkcast` then `xxxValue`. `Promise[None]` is awaited in statement or
+void-return position and cannot be stored as a value. A `Promise[T]`
+local or parameter records `T`; assigning a promise with a different
+known element type is rejected. `resolved(value)` infers its element
+from the argument type, and `rejected(error)` is accepted in statement,
+`try`, annotated, or cast contexts. Awaiting a raw or unknown `Promise`
+or a `Callable` value is rejected.
+
+`await` works inside expressions, calls, `if`, `while`, `for`, `with`,
+and `try`/`except`/`finally` without a state machine. The exception is
+the original throwable from `Promise.get()`. `Future.get()` instead
+wraps task failures in `ExecutionException`, with the original failure
+as its cause. A `Future` result is `Object` unless an annotated
+assignment, `return`, call argument, or `typing.cast(...)` narrows it.
+
+`async def __init__`, decorated `async def`, nested async definitions,
+`yield` or `yield from` in an async definition, missing annotations,
+and storing a `None` await are rejected with source locations. `async
+for`, `async with`, async generators, `anext()`, `asyncio`, and awaited
+`Callable` values stay out of scope for `async-await-advanced`.
 
 ## Function values
 

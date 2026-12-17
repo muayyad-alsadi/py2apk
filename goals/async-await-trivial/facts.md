@@ -228,3 +228,6 @@ of basic async support and the prerequisite for `async-await-advanced`.
   regression test for an `int` generator `next()` and list `get()`.
 - Run `tests/test_async_await.py`, `just check`, `just lint`, the full unit
   suite, and quality/doc-drift checks.
+
+## Git Pin Points
+- goal claimed: `433da57`

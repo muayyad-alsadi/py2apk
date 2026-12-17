@@ -155,12 +155,15 @@ differ as well.
 
 ## Async syntax and runtime
 
-`from py2apk import Promise` imports the runtime helpers, but Python
-`async def`, `await`, `async for`, `anext()`, async generators, and
-`async with` stay rejected until their compiler goals ship. There is no
-event loop or coroutine scheduling syntax. `Promise` and `submit` are
-plain runtime calls. Typed `Promise[T]` await metadata and the async
-iterator syntax arrive with those later goals.
+Basic `async def` and `await` compile for module functions and class
+methods. `async for`, `anext()`, async generators, and `async with`
+stay rejected until `async-await-advanced`. There is no event loop or
+`asyncio` scheduler. Awaiting a raw or unknown `Promise`, awaiting a
+plain `Callable` value, `async def __init__`, decorated async
+definitions, nested async definitions, and `yield`/`yield from` in an
+async definition stay rejected. `Future.get()` wraps failures in
+`ExecutionException`; `Promise.get()` rethrows the original throwable.
+There is no timeout or cancellation argument on `await`.
 
 ## Class shape
 

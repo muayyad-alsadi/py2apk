@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Iterable, Iterator
@@ -44,8 +45,13 @@ class FakeProgress(Generic[T]):
         pass
 
 
-def _compiled_outputs(
-    source_text: str, name: str = "Host", *, collections: bool = False
+def _compile_outputs(
+    source_text: str,
+    name: str,
+    *,
+    collections: bool = False,
+    promise: bool = False,
+    stdlib: bool = False,
 ) -> dict[str, str]:
     with tempfile.TemporaryDirectory() as temporary_directory:
         root = Path(temporary_directory)
@@ -53,19 +59,26 @@ def _compiled_outputs(
         _alias_catalog(database)
         if collections:
             _collection_catalog(database)
+        if promise:
+            _promise_catalog(database)
         source = root / "src" / f"{name}.py"
         source.parent.mkdir(parents=True)
         _ = source.write_text(source_text)
         output = root / f"{name}.j"
+        extra = list(Path("Py2APK/stdlib").rglob("*.py")) if stdlib else None
+        project = index_project_types(root / "src", extra) if stdlib else {}
         catalog = JarCatalog(database)
         try:
-            compile_py2j(source, output, catalog, {})
+            written = compile_py2j(source, output, catalog, project)
         finally:
             catalog.close()
-        texts = {output.name: output.read_text()}
-        for path in output.parent.glob("*.j"):
-            texts[path.name] = path.read_text()
-        return texts
+        return {path.name: path.read_text() for path in written}
+
+
+def _compiled_outputs(
+    source_text: str, name: str = "Host", *, collections: bool = False
+) -> dict[str, str]:
+    return _compile_outputs(source_text, name, collections=collections)
 
 
 def _compiled_named(source: Path) -> str:
@@ -87,25 +100,26 @@ def _compiled_named(source: Path) -> str:
         return "\n".join(parts)
 
 
+def _compiled_with_stdlib_outputs(
+    source_text: str, *, name: str = "Host", promise: bool = False
+) -> dict[str, str]:
+    return _compile_outputs(source_text, name, promise=promise, stdlib=True)
+
+
 def _compiled_with_stdlib(source_text: str, *, promise: bool = False) -> str:
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        root = Path(temporary_directory)
-        database = root / "jars.db"
-        _alias_catalog(database)
-        if promise:
-            _promise_catalog(database)
-        source = root / "src" / "Host.py"
-        source.parent.mkdir(parents=True)
-        _ = source.write_text(source_text)
-        output = root / "Host.j"
-        extra = list(Path("Py2APK/stdlib").rglob("*.py"))
-        project = index_project_types(root / "src", extra)
-        catalog = JarCatalog(database)
-        try:
-            compile_py2j(source, output, catalog, project)
-        finally:
-            catalog.close()
-        return output.read_text()
+    return _compiled_with_stdlib_outputs(source_text, promise=promise)["Host.j"]
+
+
+def _run_verified_class(
+    java_bin: str, classes: Path, main: str, *, timeout: int = 20
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [java_bin, "-Xverify:all", "-cp", str(classes), main],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
 
 
 def _compiled_indexed(source_text: str) -> str:
@@ -501,62 +515,84 @@ def _collection_catalog(database: Path) -> None:
     connection.close()
 
 
+_PROMISE_CLASSES = (
+    ("java/lang/Object", None, 0),
+    ("java/lang/String", "java/lang/Object", 0),
+    ("java/lang/Throwable", "java/lang/Object", 0),
+    ("java/lang/Exception", "java/lang/Throwable", 0),
+    ("java/lang/Integer", "java/lang/Object", 0),
+    ("java/lang/Boolean", "java/lang/Object", 0),
+    ("java/lang/Float", "java/lang/Object", 0),
+    ("java/lang/Double", "java/lang/Object", 0),
+    ("java/lang/Long", "java/lang/Object", 0),
+    ("java/util/ArrayList", "java/lang/Object", 0),
+    ("java/lang/Thread", "java/lang/Object", 0),
+    ("java/lang/Runnable", "java/lang/Object", 1),
+    ("java/util/concurrent/ThreadFactory", "java/lang/Object", 1),
+    ("java/util/concurrent/Executor", "java/lang/Object", 1),
+    ("java/util/concurrent/ExecutorService", "java/lang/Object", 1),
+    ("java/util/concurrent/Future", "java/lang/Object", 1),
+    ("java/util/concurrent/FutureTask", "java/lang/Object", 0),
+    ("java/util/concurrent/Callable", "java/lang/Object", 1),
+    ("java/util/concurrent/Executors", "java/lang/Object", 0),
+    ("java/util/concurrent/Semaphore", "java/lang/Object", 0),
+    ("java/util/concurrent/atomic/AtomicBoolean", "java/lang/Object", 0),
+)
+
+_PROMISE_INTERFACES = (
+    ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
+    ("java/util/concurrent/FutureTask", "java/util/concurrent/Future"),
+)
+
+_PROMISE_METHODS = (
+    ("java/lang/Object", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/String", "valueOf", "Z", "Ljava/lang/String;", 1, "invokestatic"),
+    ("java/lang/Boolean", "valueOf", "Z", "Ljava/lang/Boolean;", 1, "invokestatic"),
+    ("java/lang/Float", "valueOf", "F", "Ljava/lang/Float;", 1, "invokestatic"),
+    ("java/lang/Long", "valueOf", "J", "Ljava/lang/Long;", 1, "invokestatic"),
+    ("java/util/ArrayList", "<init>", "", "V", 0, "invokespecial"),
+    ("java/util/ArrayList", "add", "Ljava/lang/Object;", "Z", 0, "invokevirtual"),
+    ("java/util/ArrayList", "get", "I", "Ljava/lang/Object;", 0, "invokevirtual"),
+    ("java/util/ArrayList", "size", "", "I", 0, "invokevirtual"),
+    ("java/lang/Runnable", "run", "", "V", 0, "invokeinterface"),
+    ("java/lang/Thread", "<init>", "Ljava/lang/Runnable;", "V", 0, "invokespecial"),
+    ("java/lang/Thread", "setDaemon", "Z", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/ThreadFactory", "newThread", "Ljava/lang/Runnable;", "Ljava/lang/Thread;", 0, "invokeinterface"),
+    ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+    ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+    ("java/util/concurrent/Future", "get", "", "Ljava/lang/Object;", 0, "invokeinterface"),
+    ("java/util/concurrent/Callable", "call", "", "Ljava/lang/Object;", 0, "invokeinterface"),
+    ("java/util/concurrent/FutureTask", "<init>", "Ljava/lang/Runnable;Ljava/lang/Object;", "V", 0, "invokespecial"),
+    ("java/util/concurrent/FutureTask", "<init>", "Ljava/util/concurrent/Callable;", "V", 0, "invokespecial"),
+    ("java/util/concurrent/FutureTask", "run", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/FutureTask", "get", "", "Ljava/lang/Object;", 0, "invokevirtual"),
+    ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
+    ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+    ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
+    ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
+)
+
+
 def _promise_catalog(database: Path) -> None:
     connection = sqlite3.connect(database)
-    _ = connection.executemany(
-        "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+    statements = (
         (
-            ("java/lang/Object", None, 0),
-            ("java/lang/String", "java/lang/Object", 0),
-            ("java/lang/Throwable", "java/lang/Object", 0),
-            ("java/lang/Exception", "java/lang/Throwable", 0),
-            ("java/lang/Integer", "java/lang/Object", 0),
-            ("java/lang/Boolean", "java/lang/Object", 0),
-            ("java/lang/Float", "java/lang/Object", 0),
-            ("java/lang/Double", "java/lang/Object", 0),
-            ("java/lang/Long", "java/lang/Object", 0),
-            ("java/lang/Thread", "java/lang/Object", 0),
-            ("java/lang/Runnable", "java/lang/Object", 1),
-            ("java/util/concurrent/ThreadFactory", "java/lang/Object", 1),
-            ("java/util/concurrent/Executor", "java/lang/Object", 1),
-            ("java/util/concurrent/ExecutorService", "java/lang/Object", 1),
-            ("java/util/concurrent/Future", "java/lang/Object", 1),
-            ("java/util/concurrent/FutureTask", "java/lang/Object", 0),
-            ("java/util/concurrent/Executors", "java/lang/Object", 0),
-            ("java/util/concurrent/Semaphore", "java/lang/Object", 0),
-            ("java/util/concurrent/atomic/AtomicBoolean", "java/lang/Object", 0),
+            "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+            _PROMISE_CLASSES,
+        ),
+        (
+            "INSERT OR IGNORE INTO class_interfaces (owner, interface) VALUES (?, ?)",
+            _PROMISE_INTERFACES,
+        ),
+        (
+            "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
+            _PROMISE_METHODS,
         ),
     )
-    _ = connection.executemany(
-        "INSERT OR IGNORE INTO class_interfaces (owner, interface) VALUES (?, ?)",
-        (
-            ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
-            ("java/util/concurrent/FutureTask", "java/util/concurrent/Future"),
-        ),
-    )
-    _ = connection.executemany(
-        "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
-        (
-            ("java/lang/Object", "<init>", "", "V", 0, "invokespecial"),
-            ("java/lang/String", "valueOf", "Z", "Ljava/lang/String;", 1, "invokestatic"),
-            ("java/lang/Boolean", "valueOf", "Z", "Ljava/lang/Boolean;", 1, "invokestatic"),
-            ("java/lang/Float", "valueOf", "F", "Ljava/lang/Float;", 1, "invokestatic"),
-            ("java/lang/Long", "valueOf", "J", "Ljava/lang/Long;", 1, "invokestatic"),
-            ("java/lang/Runnable", "run", "", "V", 0, "invokeinterface"),
-            ("java/lang/Thread", "<init>", "Ljava/lang/Runnable;", "V", 0, "invokespecial"),
-            ("java/lang/Thread", "setDaemon", "Z", "V", 0, "invokevirtual"),
-            ("java/util/concurrent/ThreadFactory", "newThread", "Ljava/lang/Runnable;", "Ljava/lang/Thread;", 0, "invokeinterface"),
-            ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
-            ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
-            ("java/util/concurrent/Future", "get", "", "Ljava/lang/Object;", 0, "invokeinterface"),
-            ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
-            ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
-            ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
-            ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
-            ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
-            ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
-            ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
-        ),
-    )
+    for sql, rows in statements:
+        _ = connection.executemany(sql, rows)
     connection.commit()
     connection.close()

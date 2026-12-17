@@ -24,15 +24,19 @@ possible optimizer for that Smali, not part of the current pipeline.
 * The shared `Promise` runtime (`complete`, `fail`, `get`, `is_done`),
   module helpers `resolved`/`rejected`, and a lazy cached daemon executor
   (`submit`) exist in `py2apk.py`. Primitive arguments to `Object`
-  parameters box automatically. The `async def`/`await` and `async for`
-  lowering goals build on this slice.
+  parameters box automatically. `async def` and `await` lower module
+  functions and class methods to `Promise`-returning wrappers and
+  synthetic `Runnable` tasks. `Promise[T]` metadata, `Future` await
+  narrowing, and `typing.cast` work. Async generators and `async for`
+  build on this slice in `async-await-advanced`.
 
 ## Not done
 
 * A Smali backend, and any ReDex pass over that Smali.
-* Python `async def`, `await`, `async for`, `anext`, async generators,
-  and `async with` are not implemented yet. The runtime Promise,
-  executor, and async iterator interfaces are present for later lowering.
+* Python `async for`, `anext`, async generators, and `async with` are
+  not implemented yet. There is no `asyncio` event loop. The runtime
+  Promise, executor, and async iterator interfaces are present for the
+  `async-await-advanced` lowering.
 * API availability beyond invokes: field reads (`getstatic`/`getfield`),
   class-only references, extension SDK levels, and `deprecated` and
   `removed` diagnostics. Method, constructor, static, and `super()` invokes

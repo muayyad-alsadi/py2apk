@@ -14,6 +14,7 @@ from Py2APK.compiler_j.types import (
     _BOX_METHODS,
     _BUILTIN_TYPES,
     _JAVA_ITERATOR,
+    _PY2APK_PROMISE,
     _STRING,
     _STRING_BUILDER,
     JasminCompilerError,
@@ -24,6 +25,7 @@ from Py2APK.compiler_j.types import (
     _function_type,
     _internal_name,
     _is_function_type,
+    _is_promise_ref,
     _list_element,
     _listed_element,
     _literal_int,
@@ -152,6 +154,14 @@ class _CompilerBase:
         self.handlers: list[str] = []
         self._keyword_call: ast.Call | None = None
         self._keyword_failures: list[str] = []
+        self._init_async_state()
+
+    def _init_async_state(self) -> None:
+        self.promises: dict[str, str] = {}
+        self.in_async: bool = False
+        self.promise_elements: dict[str, str] = {}
+        self.async_serial: int = 0
+        self.discard_expression: bool = False
 
     def _init_imports(self) -> None:
         self.imports: dict[str, str] = {}
@@ -217,7 +227,11 @@ class _CompilerBase:
         if len(node.args) != 2:
             raise self.error(node, "cast() accepts a type and a value")
         expected = self._annotation(node.args[0])
-        actual = self._expression(node.args[1]) if emit else self._type_of(node.args[1])
+        actual = (
+            self._expression_expected(node.args[1], expected)
+            if emit
+            else self._type_expected(node.args[1], expected)
+        )
         if self._compatible(actual, expected):
             return expected
         if not self._is_downcast(actual, expected):
@@ -337,6 +351,44 @@ class _CompilerBase:
             return True
         return wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
 
+    def _expression_expected(self, node: ast.expr, wanted: str) -> str:
+        _ = wanted
+        return self._expression(node)
+
+    def _type_expected(self, node: ast.expr, wanted: str) -> str:
+        _ = wanted
+        return self._type_of(node)
+
+    def _argument_type(self, node: ast.expr) -> str:
+        return self._type_of(node)
+
+    def _record_promise_store(
+        self,
+        target: ast.expr,
+        value: ast.expr,
+        descriptor: str,
+        annotation: ast.expr | None,
+    ) -> None:
+        _ = (target, value, descriptor, annotation)
+
+    def _note_parameter_annotations(self, arguments: list[ast.arg]) -> None:
+        _ = arguments
+
+    def _set_mapped_element(
+        self,
+        mapping: dict[str, str],
+        target: ast.Name,
+        element: str,
+        label: str,
+    ) -> None:
+        previous = mapping.get(target.id)
+        if previous not in {None, element}:
+            raise self.error(
+                target,
+                f"cannot change {label} {target.id!r} from {previous} to {element}",
+            )
+        mapping[target.id] = element
+
     def _lambda_target(self, wanted: str) -> bool:
         return self._is_interface_type(wanted) or _is_function_type(wanted)
 
@@ -380,7 +432,14 @@ class _CompilerBase:
         return _descriptor(self._resolve_type_name(node))
 
     def _named_subscript_annotation(self, node: ast.expr) -> str | None:
-        if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
+        if not isinstance(node, ast.Subscript):
+            return None
+        if _is_promise_ref(node.value, self.imports):
+            if isinstance(node.slice, ast.Tuple):
+                raise self.error(node, "Promise accepts one type argument")
+            _ = self._annotation(node.slice)
+            return _descriptor(_PY2APK_PROMISE)
+        if not isinstance(node.value, ast.Name):
             return None
         if self.imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
             node.slice, ast.Tuple
@@ -581,7 +640,7 @@ class _CompilerBase:
     # Mixins override these cross-family entry points.
     def _bind_parameters(
         self,
-        node: ast.FunctionDef,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
         signature: _MethodSignature,
         *,
         static: bool,
@@ -591,10 +650,17 @@ class _CompilerBase:
     def _classify_lists(self, statements: list[ast.stmt]) -> None:
         raise NotImplementedError(statements)
 
-    def _compile_context_method(self, node: ast.FunctionDef) -> None:
+    def _compile_context_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         raise NotImplementedError(node)
 
-    def _compile_generator_method(self, node: ast.FunctionDef) -> None:
+    def _compile_generator_method(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        raise NotImplementedError(node)
+
+    def _compile_async_method(self, node: ast.AsyncFunctionDef) -> None:
         raise NotImplementedError(node)
 
     def _condition_jump_false(self, node: ast.expr, label: str) -> None:
@@ -634,6 +700,9 @@ class _CompilerBase:
 
     def _emit_yield(self, node: ast.Yield) -> None:
         raise NotImplementedError(node)
+
+    def _emit_default(self, descriptor: str) -> None:
+        raise NotImplementedError(descriptor)
 
     def _element_type(self, node: ast.List | ast.Tuple | ast.Set) -> str:
         raise NotImplementedError(node)

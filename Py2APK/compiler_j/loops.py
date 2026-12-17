@@ -44,7 +44,11 @@ class _LoopsMixin(_CompilerBase):
         if isinstance(node.value, ast.Yield):
             self._emit_yield(node.value)
             return
-        descriptor = self._expression(node.value)
+        self.discard_expression = isinstance(node.value, ast.Await)
+        try:
+            descriptor = self._expression(node.value)
+        finally:
+            self.discard_expression = False
         if descriptor != "V":
             self._instruction("pop2" if descriptor in {"D", "J"} else "pop")
 
