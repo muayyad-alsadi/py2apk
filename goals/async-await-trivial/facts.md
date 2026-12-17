@@ -231,3 +231,5 @@ of basic async support and the prerequisite for `async-await-advanced`.
 
 ## Git Pin Points
 - goal claimed: `433da57`
+- goal first verification passed: `4b1d03f`
+- goal last verification passed: `4b1d03f`

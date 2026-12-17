@@ -28,20 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 11
-- 🟡 **Ready to Execute (Pending)**: 1 (1 independent ⚡, 0 unblocked 🔗)
-- 🔵 **In Progress (Claimed)**: 1
-- ⛔ **Blocked on Prerequisites**: 3
-- 🟢 **Implemented**: 1 (1 verified 📜, 0 unverified)
+- 🟡 **Ready to Execute (Pending)**: 7 (5 independent ⚡, 2 unblocked 🔗)
+- ⛔ **Blocked on Prerequisites**: 2
+- 🟢 **Implemented**: 2 (1 verified 📜, 1 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 17/154 completed (11%)
-
----
-
-## 🔵 In Progress (Claimed Goals)
-
-| Goal Package | Tier | Mode | Agent | Status & Note | Started |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`async-await-trivial`](async-await-trivial/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@opencode` | implementing async-await-trivial goal | 0s ago |
+- 📋 **Execution Tasks Progress**: 37/154 completed (24%)
 
 ---
 
@@ -55,9 +46,9 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`function-defaults`](function-defaults/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#18)` | - | Support default parameter values on functions and methods — Support trailing literal default parameter values on project functions, methods,... | `/goal goals/function-defaults/goal.md` |
 | [`api-level-fields`](api-level-fields/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#19)` | - | Check minSdkVersion on field reads and class references — Extend the existing `minSdkVersion` check beyond method and constructor invokes.... | `/goal goals/api-level-fields/goal.md` |
 | [`format-specs`](format-specs/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#20)` | - | Lower the f-string format spec mini-language — Expand f-string format-spec lowering beyond `:s`, `:d`, decimal width on `d`, an... | `/goal goals/format-specs/goal.md` |
+| [`async-await-advanced`](async-await-advanced/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#14)` | Deps met: promise-runtime, async-await-trivial | Lower async generators and async for — Extend `async-await-trivial` with async generators, `async for`, and `anext()`. ... | `/goal goals/async-await-advanced/goal.md` |
 | [`r8-jar`](r8-jar/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#16)` | Prereqs: r8-keep-rules | Shrink APKs with R8 release build — Use the R8 shrinker already fetched by `py2apk setup` in the APK build. Replace ... | `/goal goals/r8-jar/goal.md` |
 | [`re-alias`](re-alias/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#21)` | Prereqs: function-defaults | Map Python re onto java.util.regex — Ship a conservative Python `re` implementation over `java.util.regex` with the d... | `/goal goals/re-alias/goal.md` |
-| [`async-await-advanced`](async-await-advanced/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#14)` | Prereqs: async-await-trivial | Lower async generators and async for — Extend `async-await-trivial` with async generators, `async for`, and `anext()`. ... | `/goal goals/async-await-advanced/goal.md` |
 
 ---
 
@@ -65,4 +56,5 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
-| [`promise-runtime`](promise-runtime/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `4a45a5c` |
+| [`promise-runtime`](promise-runtime/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4a45a5c` |
+| [`async-await-trivial`](async-await-trivial/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `4b1d03f` |
