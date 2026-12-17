@@ -6,9 +6,7 @@ def isleap(year: int) -> bool:
         return True
     if year % 100 == 0:
         return False
-    if year % 4 == 0:
-        return True
-    return False
+    return year % 4 == 0
 
 
 def weekday(year: int, month: int, day: int) -> int:

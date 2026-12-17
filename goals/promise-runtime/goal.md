@@ -33,6 +33,9 @@ This is the intermediate runtime goal for `async-await-trivial` and
 ## Files to Touch
 - Py2APK/stdlib/py2apk.py
 - Py2APK/stdlib_cache.py
+- Py2APK/stdlib/calendar.py
+- Py2APK/stdlib/fnmatch.py
+- Py2APK/stdlib/urllib/parse.py
 - Py2APK/compiler_j/module.py
 - Py2APK/compiler_j/base.py
 - Py2APK/compiler_j/calls.py
@@ -42,6 +45,8 @@ This is the intermediate runtime goal for `async-await-trivial` and
 - ty-stubs/java/util/concurrent/atomic.pyi
 - tests/test_async_runtime.py
 - tests/_compile_helpers.py
+- tests/test_jars.py
+- templates/helloworld/src/com/example/helloworld/MainActivity.py
 - docs/covered.md
 - docs/not-covered.md
 - ROADMAP.md

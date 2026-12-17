@@ -322,11 +322,20 @@ class _CompilerBase:
             actual = _ARRAY_LIST
         if actual == wanted or actual == "null":
             return True
+        if wanted == "Ljava/lang/Object;" and actual.startswith(("L", "[")):
+            return True
         if wanted == "Ljava/util/Iterator;" and self._is_generator_type(actual):
             return True
         if not (actual.startswith("L") and wanted.startswith("L")):
             return False
         return self._related(_internal_name(actual), _internal_name(wanted), set())
+
+    def _argument_compatible(self, actual: str, wanted: str) -> bool:
+        if self._compatible(actual, wanted):
+            return True
+        if actual == "I" and wanted == "J":
+            return True
+        return wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
 
     def _lambda_target(self, wanted: str) -> bool:
         return self._is_interface_type(wanted) or _is_function_type(wanted)

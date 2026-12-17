@@ -213,3 +213,6 @@ iterator interfaces that `async-await-advanced` needs for erased
 - Run `just check`, `just lint`, `tests/test_async_runtime.py`, and the
   full unit suite. Update `docs/covered.md`, `docs/not-covered.md`, and
   `ROADMAP.md`.
+
+## Git Pin Points
+- goal claimed: `b5b358c`

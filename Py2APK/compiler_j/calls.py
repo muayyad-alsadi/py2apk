@@ -13,6 +13,7 @@ from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
 from Py2APK.compiler_j.types import (
+    _BOX_METHODS,
     _DATACLASS_FIELD_TYPES,
     _JSON_DUMPS,
     _JSON_MODULE,
@@ -49,7 +50,7 @@ def _best_signature(
         for item in candidates
         if len(item.parameters) == len(arguments)
         and all(
-            compiler._compatible(actual, wanted) or (actual == "I" and wanted == "J")
+            compiler._argument_compatible(actual, wanted)
             for actual, wanted in zip(arguments, item.parameters, strict=True)
         )
     ]
@@ -149,7 +150,7 @@ def _types_match(
     arguments: tuple[str, ...],
 ) -> bool:
     return len(parameters) == len(arguments) and all(
-        compiler._compatible(actual, wanted) or (actual == "I" and wanted == "J")
+        compiler._argument_compatible(actual, wanted)
         for actual, wanted in zip(arguments, parameters, strict=True)
     )
 
@@ -1461,6 +1462,9 @@ class _CallsMixin(_CompilerBase):
         widen = _WIDEN.get((actual, wanted))
         if widen is not None:
             self._instruction(widen)
+            actual = wanted
+        if wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS:
+            self._box(actual)
             actual = wanted
         if not self._compatible(actual, wanted):
             raise self.error(

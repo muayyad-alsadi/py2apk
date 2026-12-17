@@ -87,11 +87,13 @@ def _compiled_named(source: Path) -> str:
         return "\n".join(parts)
 
 
-def _compiled_with_stdlib(source_text: str) -> str:
+def _compiled_with_stdlib(source_text: str, *, promise: bool = False) -> str:
     with tempfile.TemporaryDirectory() as temporary_directory:
         root = Path(temporary_directory)
         database = root / "jars.db"
         _alias_catalog(database)
+        if promise:
+            _promise_catalog(database)
         source = root / "src" / "Host.py"
         source.parent.mkdir(parents=True)
         _ = source.write_text(source_text)
@@ -275,6 +277,13 @@ def _alias_catalog(database: Path) -> None:
         ),
         ("java/lang/System", "currentTimeMillis", "", "J", 1, "invokestatic"),
         ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
+        ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+        ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+        ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
+        ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
+        ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     )
     _ = connection.executemany(
         "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
@@ -486,6 +495,67 @@ def _collection_catalog(database: Path) -> None:
                 "invokevirtual",
             ),
             *_ORDERING_ROWS,
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+
+def _promise_catalog(database: Path) -> None:
+    connection = sqlite3.connect(database)
+    _ = connection.executemany(
+        "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+        (
+            ("java/lang/Object", None, 0),
+            ("java/lang/String", "java/lang/Object", 0),
+            ("java/lang/Throwable", "java/lang/Object", 0),
+            ("java/lang/Exception", "java/lang/Throwable", 0),
+            ("java/lang/Integer", "java/lang/Object", 0),
+            ("java/lang/Boolean", "java/lang/Object", 0),
+            ("java/lang/Float", "java/lang/Object", 0),
+            ("java/lang/Double", "java/lang/Object", 0),
+            ("java/lang/Long", "java/lang/Object", 0),
+            ("java/lang/Thread", "java/lang/Object", 0),
+            ("java/lang/Runnable", "java/lang/Object", 1),
+            ("java/util/concurrent/ThreadFactory", "java/lang/Object", 1),
+            ("java/util/concurrent/Executor", "java/lang/Object", 1),
+            ("java/util/concurrent/ExecutorService", "java/lang/Object", 1),
+            ("java/util/concurrent/Future", "java/lang/Object", 1),
+            ("java/util/concurrent/FutureTask", "java/lang/Object", 0),
+            ("java/util/concurrent/Executors", "java/lang/Object", 0),
+            ("java/util/concurrent/Semaphore", "java/lang/Object", 0),
+            ("java/util/concurrent/atomic/AtomicBoolean", "java/lang/Object", 0),
+        ),
+    )
+    _ = connection.executemany(
+        "INSERT OR IGNORE INTO class_interfaces (owner, interface) VALUES (?, ?)",
+        (
+            ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
+            ("java/util/concurrent/FutureTask", "java/util/concurrent/Future"),
+        ),
+    )
+    _ = connection.executemany(
+        "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            ("java/lang/Object", "<init>", "", "V", 0, "invokespecial"),
+            ("java/lang/String", "valueOf", "Z", "Ljava/lang/String;", 1, "invokestatic"),
+            ("java/lang/Boolean", "valueOf", "Z", "Ljava/lang/Boolean;", 1, "invokestatic"),
+            ("java/lang/Float", "valueOf", "F", "Ljava/lang/Float;", 1, "invokestatic"),
+            ("java/lang/Long", "valueOf", "J", "Ljava/lang/Long;", 1, "invokestatic"),
+            ("java/lang/Runnable", "run", "", "V", 0, "invokeinterface"),
+            ("java/lang/Thread", "<init>", "Ljava/lang/Runnable;", "V", 0, "invokespecial"),
+            ("java/lang/Thread", "setDaemon", "Z", "V", 0, "invokevirtual"),
+            ("java/util/concurrent/ThreadFactory", "newThread", "Ljava/lang/Runnable;", "Ljava/lang/Thread;", 0, "invokeinterface"),
+            ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+            ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
+            ("java/util/concurrent/Future", "get", "", "Ljava/lang/Object;", 0, "invokeinterface"),
+            ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
+            ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+            ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
+            ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+            ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
+            ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
+            ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ),
     )
     connection.commit()

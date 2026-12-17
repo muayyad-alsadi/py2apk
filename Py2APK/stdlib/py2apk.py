@@ -8,12 +8,48 @@ is the only writer.
 """
 
 from collections.abc import Iterator
+from typing import cast
 
-from java.lang import Exception, StringBuilder
+from java.lang import Exception, Object, Runnable, StringBuilder, Throwable  # noqa: A004
+from java.util.concurrent import ExecutorService, Semaphore
+from java.util.concurrent.atomic import AtomicBoolean
 
 
 class Error(Exception):
     cause: Exception
+
+
+class Promise:
+    value: Object
+    error: Throwable
+    sem: Semaphore
+    settled: AtomicBoolean
+
+    def __init__(self) -> None:
+        self.value = cast(Object, None)
+        self.error = cast(Throwable, None)
+        self.sem = Semaphore(0)
+        self.settled = AtomicBoolean(False)
+
+    def complete(self, value: Object) -> None:
+        if self.settled.compareAndSet(False, True):
+            self.value = value
+            self.sem.release()
+
+    def fail(self, error: Throwable) -> None:
+        if self.settled.compareAndSet(False, True):
+            self.error = error
+            self.sem.release()
+
+    def get(self) -> Object:
+        self.sem.acquire()
+        self.sem.release()
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+    def is_done(self) -> bool:
+        return self.settled.get()
 
 
 def slice_start(length: int, bound: int, step: int, present: int) -> int:
@@ -60,6 +96,26 @@ def str_join(sep: str, parts: list[str]) -> str:
         built.append(parts[index])
         index = index + 1
     return built.toString()
+
+
+def resolved(value: Object) -> Promise:
+    promise = Promise()
+    promise.complete(value)
+    return promise
+
+
+def rejected(error: Throwable) -> Promise:
+    promise = Promise()
+    promise.fail(error)
+    return promise
+
+
+def executor() -> ExecutorService:
+    return cast(ExecutorService, None)
+
+
+def submit(task: Runnable) -> None:
+    executor().execute(task)
 
 
 def range(start: int, stop: int, step: int) -> Iterator[int]:

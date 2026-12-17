@@ -15,6 +15,7 @@ from Py2APK.compiler_j.generators import (
 )
 from Py2APK.compiler_j.indexer import (
     _in_stdlib,
+    _index_class,
     _indexed_module_name,
 )
 from Py2APK.compiler_j.lambdas import _non_final_names
@@ -263,6 +264,11 @@ class _ModuleMixin(_CompilerBase):
             self.imports.setdefault(
                 node.name, "/".join(filter(None, (class_package, node.name)))
             )
+        local_classes: dict[str, LocalType] = {}
+        for node in classes:
+            _index_class(node, class_package, self.imports, local_classes)
+        for internal, local_type in local_classes.items():
+            self.project.setdefault(internal, local_type)
         primary = ""
         if has_module:
             self._compile_module(functions, constants)
@@ -906,6 +912,9 @@ class _ModuleMixin(_CompilerBase):
         if not constructor and self.class_internal == "py2apk" and node.name == "chr":
             self._compile_chr_intrinsic(node)
             return
+        if not constructor and self.class_internal == "py2apk" and node.name == "executor":
+            self._compile_executor_intrinsic(node)
+            return
         self.non_final_locals = _non_final_names(node)
         signature = (
             self._constructor_signature(node)
@@ -951,6 +960,36 @@ class _ModuleMixin(_CompilerBase):
         self.lines.extend(self.instructions)
         self.lines.append(".end method")
         self.lines.append("")
+
+    def _compile_executor_intrinsic(self, _node: ast.FunctionDef) -> None:
+        signature = self.methods["executor"]
+        self.method_result = signature.result
+        self.instructions = []
+        self._instruction(
+            "getstatic py2apk$ExecutorHolder/instance "
+            "Ljava/util/concurrent/ExecutorService;"
+        )
+        self._instruction("areturn")
+        self.lines.append(f".method public static executor{signature.descriptor}")
+        self.lines.append("    .limit stack 32")
+        self.lines.append("    .limit locals 0")
+        self.lines.extend(self.instructions)
+        self.lines.append(".end method")
+        self.lines.append("")
+        self.extra_classes.extend(
+            (
+                ("py2apk$DaemonFactory.j", _DAEMON_FACTORY_JASMIN),
+                ("py2apk$ExecutorHolder.j", _EXECUTOR_HOLDER_JASMIN),
+                (
+                    "AsyncIterator.j",
+                    _async_interface_class("AsyncIterator", "__anext__()Lpy2apk/Promise;"),
+                ),
+                (
+                    "AsyncIterable.j",
+                    _async_interface_class("AsyncIterable", "__aiter__()Lpy2apk/AsyncIterator;"),
+                ),
+            )
+        )
 
     def _constructor_signature(self, node: ast.FunctionDef) -> _MethodSignature:
         signature = self._method_signature(node)
@@ -1180,3 +1219,59 @@ def _descriptor_of_function_ref(compiler: _ModuleMixin, node: ast.Name) -> str:
         raise compiler.error(node, f"unknown local {node.id!r}")
     _owner, _method, signature = binding
     return _function_type(signature.parameters, signature.result)
+
+
+_DAEMON_FACTORY_JASMIN = """.source py2apk.py
+.class public py2apk$DaemonFactory
+.super java/lang/Object
+.implements java/util/concurrent/ThreadFactory
+
+.method public <init>()V
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    invokespecial java/lang/Object/<init>()V
+    return
+.end method
+
+.method public newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;
+    .limit stack 3
+    .limit locals 2
+    new java/lang/Thread
+    dup
+    aload_1
+    invokespecial java/lang/Thread/<init>(Ljava/lang/Runnable;)V
+    dup
+    iconst_1
+    invokevirtual java/lang/Thread/setDaemon(Z)V
+    areturn
+.end method
+"""
+
+_EXECUTOR_HOLDER_JASMIN = """.source py2apk.py
+.class public py2apk$ExecutorHolder
+.super java/lang/Object
+
+.field public static final "instance" Ljava/util/concurrent/ExecutorService;
+
+.method static <clinit>()V
+    .limit stack 2
+    .limit locals 0
+    new py2apk$DaemonFactory
+    dup
+    invokespecial py2apk$DaemonFactory/<init>()V
+    invokestatic java/util/concurrent/Executors/newCachedThreadPool(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;
+    putstatic py2apk$ExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    return
+.end method
+"""
+
+
+def _async_interface_class(internal: str, method: str) -> str:
+    return (
+        f".source py2apk.py\n"
+        f".interface public abstract py2apk/{internal}\n"
+        ".super java/lang/Object\n\n"
+        f".method public abstract {method}\n"
+        ".end method\n"
+    )

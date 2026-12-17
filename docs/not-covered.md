@@ -153,6 +153,15 @@ Python `re` is not `java.util.regex`. `re.match` is `lookingAt`,
 text, named groups, Unicode `\d`, and `re.Match` versus `Matcher`
 differ as well.
 
+## Async syntax and runtime
+
+`from py2apk import Promise` imports the runtime helpers, but Python
+`async def`, `await`, `async for`, `anext()`, async generators, and
+`async with` stay rejected until their compiler goals ship. There is no
+event loop or coroutine scheduling syntax. `Promise` and `submit` are
+plain runtime calls. Typed `Promise[T]` await metadata and the async
+iterator syntax arrive with those later goals.
+
 ## Class shape
 
 ```python
@@ -174,8 +183,9 @@ A decorator other than `@contextmanager` or basic `@dataclass` (no
 arguments, no `field()`, `frozen`, `order`, `__eq__`/`__repr__`
 synthesis, `__post_init__`, or inheritance), a nested class, and a
 second base are rejected. Several classes in one file compile.
-The compiler emits `.class` and `.implements`, not `.interface`, and it
-does not emit runtime-visible annotations or a generic `Signature`.
+The compiler emits `.class` and `.implements` from class syntax, not
+`.interface`, except small runtime interfaces emitted by an intrinsic.
+It does not emit runtime-visible annotations or a generic `Signature`.
 Retrofit's `ApiService` needs those, so declaring it does not compile.
 Implementing `Callback` in a named class does.
 

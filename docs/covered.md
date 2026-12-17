@@ -721,6 +721,29 @@ class WeatherCallback(Callback):
         self.activity.showStatus(f"Temperature: {body.string()}")
 ```
 
+## Promise and daemon executor runtime
+
+`from py2apk import Promise, rejected, resolved, submit` gives the async
+runtime helpers. A `Promise` holds a result or a `Throwable`. `complete`
+and `fail` settle it once; a later settlement call is a no-op. `get`
+blocks until settlement, then returns the result or rethrows the stored
+throwable. `is_done` reads an `AtomicBoolean`, so it stays correct while
+waiters acquire and release the semaphore. `resolved(value)` and
+`rejected(error)` return already-settled promises.
+
+`submit(task: Runnable)` schedules work on one shared cached daemon
+thread pool. The pool starts lazily on first use, reuses the same
+instance, and does not block JVM exit. A task that waits on another
+submitted task does not deadlock because the pool can grow with active
+waiters. Use this runtime with plain Java-style calls until the async
+syntax goals ship.
+
+Java method parameters of type `Object` accept primitive arguments. The
+compiler boxes them with the wrapper `valueOf` call, so calls such as
+`promise.complete(1)` and `resolved(True)` work from Python source. The
+runtime also ships the `AsyncIterator.j` and `AsyncIterable.j` interface
+classes for the async lowering goals.
+
 ## Function values
 
 A module function or a `lambda` can be stored, passed, returned, and
