@@ -7,17 +7,17 @@
   "spec_hash": "0cfccfa10be5e4a20ea9dbea061749d4fc3d1e504097d4cadf33cc5a5ccb7076",
   "subject": {
     "algorithm": "sha256",
-    "hash": "63bdf00f7ae9c3d6931c8a588971c804c96a6f361fe9ced9b11b02bb0b3dea82",
+    "hash": "f85c42efce5da6c1341d3ce9836d67973d79649e2a6bb2a60a183f33c047aaf3",
     "paths": [
       {
         "path": "Py2APK/stdlib/_socket.py",
         "kind": "file",
-        "hash": "a33db144d0a082777747700cb242c8970653548f904a445758d31dfebcf171eb"
+        "hash": "72d62b16c224269d446c9512c1b8f274689e751e89444dd6857af2b093d463e6"
       },
       {
         "path": "Py2APK/stdlib/socket.py",
         "kind": "file",
-        "hash": "ccccf2f25597a690e2f4428b0c24f9f98c839c4163bd9576ea765f5df86c8573"
+        "hash": "0e3d2aa0d2422e047e396474c2a046d0872d73dbd94d292647b64c7e59c1e16d"
       },
       {
         "path": "ROADMAP.md",
@@ -27,12 +27,12 @@
       {
         "path": "docs/covered.md",
         "kind": "file",
-        "hash": "39f03fc127821becaf216e7ece73b8a2fa2e89b2a444163319263fdf75440e06"
+        "hash": "6120e7be26d484a78af0e973b6f72b6edbbcfd9d7030bb78e707282fd25370ed"
       },
       {
         "path": "docs/not-covered.md",
         "kind": "file",
-        "hash": "bc7fca62292c311dd8a9f302623d55e7ed952f9d0e7538122b5c2133d7b66116"
+        "hash": "e408e9eca84a83200e4918c7610e0f14228ee5a84683f02e896f88972088ac4e"
       },
       {
         "path": "go.mod",
@@ -57,7 +57,7 @@
       {
         "path": "tests/test_cli_compile_stdlib.py",
         "kind": "file",
-        "hash": "73b1b73a6445dcf5f5bfa00968013f88c5b331ec4e3f9a51ddc4f35318248bc3"
+        "hash": "8c57aaf9ee4728559145a7509ab215b9a9712db0dcf2687566ecf728e5a94b41"
       }
     ]
   },
@@ -68,5 +68,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "verified_at": "2026-12-17T18:28:58Z"
+  "previous": "9d31cb336580b3611cffa1f2588d12229ab276be197c4afd70501909013c1610",
+  "verified_at": "2026-12-17T19:43:44Z"
 }

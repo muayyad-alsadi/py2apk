@@ -1,6 +1,6 @@
 {
   "goal_slug": "socket",
-  "certified_at": "2026-12-17T18:28:58.820025891Z",
+  "certified_at": "2026-12-17T19:43:44.199105939Z",
   "certified_by": "agent",
   "evidence_file": "goals/socket/evidence.md",
   "note": "certified from review document: evidence.md",
@@ -8,7 +8,7 @@
   "facts_passed": 1,
   "facts_total": 1,
   "evidence_kind": "review_document",
-  "commit_sha": "df9f8ca6d8fd1cf7928c0f3327dd3bfd4cc59413",
+  "commit_sha": "9429f7247c5a75c4ddb94d29a00f26097af26737",
   "memory_required": true,
   "memory_verified": true,
   "memory": {
