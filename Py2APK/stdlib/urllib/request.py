@@ -72,10 +72,15 @@ def urlopen(url: str, timeout: int = 0) -> HTTPResponse:
     if url.find("http://") != 0 and url.find("https://") != 0:
         raise IOException("unknown url type: " + url)
     connection = cast(HttpURLConnection, URL(url).openConnection())
-    connection.setConnectTimeout(timeout)
-    connection.setReadTimeout(timeout)
-    connection.setRequestProperty("Accept-Encoding", "identity")
-    status = connection.getResponseCode()
+    try:
+        connection.setConnectTimeout(timeout)
+        connection.setReadTimeout(timeout)
+        connection.setRequestProperty("Accept-Encoding", "identity")
+        status = connection.getResponseCode()
+    except Throwable:
+        # A bad timeout or a failed connect must not leak the connection.
+        connection.disconnect()
+        raise
     if status >= 400:
         connection.disconnect()
         raise IOException(f"HTTP Error {status}")

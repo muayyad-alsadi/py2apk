@@ -32,6 +32,7 @@ from Py2APK.compiler_j.types import (
     _list_element,
     _MethodSignature,
     _parse_function_type,
+    _project_constructor,
     _return_opcode,
     _static_matches,
     math_method,
@@ -190,16 +191,9 @@ def _types_match(
 def _bound_constructor(
     compiler: _CompilerBase, owner: str, node: ast.Call
 ) -> _MethodSignature:
-    local = compiler.project.get(owner)
+    local = _project_constructor(compiler.project, owner)
     if local is not None:
-        return _MethodSignature(
-            local.constructor,
-            "V",
-            "invokespecial",
-            owner,
-            local.constructor_names,
-            dict(local.constructor_defaults),
-        )
+        return local
     signature = compiler._find_method(
         owner, "<init>", compiler._argument_types(node), static=False, call=node
     )

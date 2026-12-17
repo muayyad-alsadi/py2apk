@@ -32,6 +32,12 @@ possible optimizer for that Smali, not part of the current pipeline.
   `async for`, `anext()`, `AsyncIterator[T]`, and `AsyncIterable[T]` work,
   and synchronous generator exhaustion uses
   `java.util.NoSuchElementException`.
+* `function-defaults` is shipped. Project functions, methods,
+  constructors, generators, and `@contextmanager` callables take
+  trailing `int`, `float`, `bool`, and `str` literal defaults. Calls
+  fill omitted trailing positional and keyword arguments. A class with
+  no `super().__init__` call passes the default values of its project
+  base constructor.
 
 ## Not done
 

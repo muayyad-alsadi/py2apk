@@ -31,7 +31,7 @@ from Py2APK.compiler_j.types import (
     _callable_parts,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
-    _default_literal,
+    _DefaultValueError,
     _descriptor,
     _function_type,
     _internal_name,
@@ -41,6 +41,7 @@ from Py2APK.compiler_j.types import (
     _MethodSignature,
     _module_constant_literal,
     _package_for,
+    _parameter_default_map,
 )
 
 
@@ -52,8 +53,16 @@ def index_project_types(
     found: dict[str, LocalType] = {}
     sources = sorted(source_root.rglob("*.py")) if source_root.is_dir() else []
     for source in list(extra_sources or []) + sources:
-        _index_source(source, found)
+        _index_located_source(source, found)
     return found
+
+
+def _index_located_source(source: Path, found: dict[str, LocalType]) -> None:
+    """Index ``source`` and put its path and line on a bad default value."""
+    try:
+        _index_source(source, found)
+    except _DefaultValueError as exc:
+        raise exc.located(source) from exc
 
 
 def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
@@ -185,8 +194,8 @@ def _index_function_type(
         parameters, parameter_names = _annotated_parameters(
             item.args.args, imports, internal, class_name
         )
-        parameter_defaults = _indexed_defaults(
-            item, imports, internal, class_name, has_self=False
+        parameter_defaults = _parameter_default_map(
+            item, dict(zip(parameter_names, parameters, strict=True)), has_self=False
         )
         if isinstance(item, ast.AsyncFunctionDef):
             if _has_yield(item):
@@ -347,8 +356,8 @@ def _index_class_member(state: _ClassIndex, item: ast.AST) -> None:
     parameters, parameter_names = _annotated_parameters(
         item.args.args[1:], state.imports, state.internal, state.class_name
     )
-    parameter_defaults = _indexed_defaults(
-        item, state.imports, state.internal, state.class_name, has_self=True
+    parameter_defaults = _parameter_default_map(
+        item, dict(zip(parameter_names, parameters, strict=True)), has_self=True
     )
     if isinstance(item, ast.AsyncFunctionDef):
         if item.name != "__init__":
@@ -538,34 +547,6 @@ def _annotated_parameters(
     )
     names = tuple(argument.arg for argument in chosen)
     return parameters, names
-
-
-def _indexed_defaults(
-    item: ast.FunctionDef | ast.AsyncFunctionDef,
-    imports: dict[str, str],
-    internal: str,
-    class_name: str,
-    *,
-    has_self: bool,
-) -> dict[str, ast.Constant]:
-    raw_defaults = item.args.defaults
-    all_args = item.args.args
-    if not raw_defaults or len(raw_defaults) > len(all_args):
-        return {}
-    start = len(all_args) - len(raw_defaults)
-    if has_self and start == 0:
-        return {}
-    defaults: dict[str, ast.Constant] = {}
-    for argument, expr in zip(all_args[start:], raw_defaults, strict=True):
-        if argument.annotation is None:
-            continue
-        descriptor = _type_from_expr(
-            argument.annotation, imports, internal, class_name
-        )
-        constant, _reason = _default_literal(expr, descriptor)
-        if constant is not None:
-            defaults[argument.arg] = constant
-    return defaults
 
 
 def _index_class_field(

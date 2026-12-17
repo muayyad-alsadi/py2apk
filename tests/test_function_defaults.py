@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_compile import compile_project
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j, index_project_types
+from Py2APK.compiler_j.types import _dataclass_default_constant
 from Py2APK.jar_index import JarCatalog
 from Py2APK.stdlib_cache import ensure_stdlib_jasmin
 
@@ -251,23 +253,172 @@ _REJECTION_CASES: dict[str, str] = {
 }
 
 
+_REJECTION_MESSAGES: dict[str, str] = {
+    "non_literal_binop": "default for parameter 'x': default parameter value must be a literal constant",
+    "name_default": "default for parameter 'x': default parameter value must be a literal constant",
+    "call_default": "default for parameter 'x': default parameter value must be a literal constant",
+    "mutable_list_default": "default for parameter 'x': unsupported default parameter type [I",
+    "container_tuple_default": "default for parameter 'x': default parameter value must be a literal constant",
+    "bytes_default": "default for parameter 'x': unsupported default parameter type [B",
+    "none_default": "default for parameter 'x': None default parameter values are unsupported",
+    "double_descriptor_default": "default for parameter 'x': unsupported default parameter type D",
+    "long_descriptor_default": "default for parameter 'x': unsupported default parameter type J",
+    "class_descriptor_default": "unsupported default parameter type Ljava/lang/StringBuilder;",
+    "bool_as_int_default": "default for parameter 'x': bool literal does not match parameter type I",
+    "neg_bool_as_int_default": "default for parameter 'x': bool literal does not match parameter type I",
+    "int_as_bool_default": "default for parameter 'x': default value for bool parameter must be a bool literal",
+    "str_as_int_default": "default for parameter 'x': default literal does not match parameter type I",
+    "int_as_str_default": "default for parameter 'x': default value for str parameter must be a str literal",
+    "float_as_int_default": "default for parameter 'x': default literal does not match parameter type I",
+    "default_on_self": "Host.py:2: default value on 'self' is unsupported",
+    "kwonly_param": "only positional function parameters are supported",
+    "posonly_param": "only positional function parameters are supported",
+    "vararg_param": "only positional function parameters are supported",
+    "kwarg_param": "only positional function parameters are supported",
+    # The arity texts match calls to functions that have no defaults.
+    "missing_required_positional": "Host.py:5: unsupported builtin f",
+    "missing_required_keyword": "missing argument for parameter 'a'",
+    "extra_positional_arg": "Host.py:5: unsupported builtin f",
+    "unknown_keyword": "unknown keyword argument 'c'",
+    "duplicate_keyword": "duplicate keyword argument 'b'",
+    "keyword_positional_overlap": "keyword argument 'a' overlaps a positional argument",
+    "java_method_omit_arg": "unknown method signature java/lang/String.substring",
+    "lambda_unannotated_default": "a lambda with parameters requires a Callable annotation",
+    "function_value_keyword_call": "keyword arguments are unsupported",
+}
+
+
+_IMPLICIT_BASE = (
+    "class Base:\n"
+    "    x: int\n"
+    "    tag: str\n\n"
+    '    def __init__(self, x: int = 3, tag: str = "b") -> None:\n'
+    "        self.x = x\n"
+    "        self.tag = tag\n"
+)
+
+_IMPLICIT_CHILDREN: dict[str, str] = {
+    "no_constructor": (
+        "from Base import Base\n\n"
+        "class Child(Base):\n"
+        "    def get(self) -> int:\n"
+        "        return 1\n"
+    ),
+    "own_constructor": (
+        "from Base import Base\n\n"
+        "class Child(Base):\n"
+        "    y: int\n\n"
+        "    def __init__(self, y: int) -> None:\n"
+        "        self.y = y\n"
+    ),
+}
+
+_CROSS_FILE_REJECTIONS: dict[str, tuple[str, str, str]] = {
+    "bad_literal": (
+        "def f(x: int = 'bad') -> int:\n    return x\n",
+        "from Base import f\ndef run() -> int:\n    return f(1)\n",
+        "Base.py:1: default for parameter 'x': "
+        "default literal does not match parameter type I",
+    ),
+    "self_default": (
+        "class B:\n    def m(self = 1) -> int:\n        return 1\n",
+        "from Base import B\ndef run(b: B) -> int:\n    return b.m()\n",
+        "Base.py:2: default value on 'self' is unsupported",
+    ),
+}
+
+# Source, descriptor, and the constant value the dataclass rule keeps
+# (``None``: rejected). The results match the rule before it was shared.
+_DATACLASS_DEFAULTS: dict[str, tuple[str, str, object]] = {
+    "int": ("7", "I", 7),
+    "negative_int": ("-7", "I", -7),
+    "int_as_float": ("2", "F", 2.0),
+    "negative_float": ("-1.5", "F", -1.5),
+    "bool": ("True", "Z", True),
+    "str": ("'a'", "Ljava/lang/String;", "a"),
+    "bool_as_int": ("True", "I", None),
+    "negative_bool_as_int": ("-True", "I", None),
+    "negative_bool": ("-True", "Z", None),
+    "int_as_bool": ("1", "Z", None),
+    "negative_str": ("-'a'", "Ljava/lang/String;", None),
+    "none_str": ("None", "Ljava/lang/String;", None),
+    "bytes": ("b'x'", "I", None),
+    "float_as_int": ("1.5", "I", None),
+    "name": ("x", "I", None),
+    "negative_name": ("-x", "I", None),
+    "long_descriptor": ("1", "J", None),
+}
+
+
 class FunctionDefaultsCompileTests(unittest.TestCase):
-    def test_positive_cases(self) -> None:
-        for label, (source, needles) in _POSITIVE_CASES.items():
+    def _assert_cases(
+        self, cases: dict[str, tuple[str, tuple[str, ...]]], *, promise: bool
+    ) -> None:
+        for label, (source, needles) in cases.items():
             with self.subTest(case=label):
-                outputs = _compiled_with_stdlib_outputs(source)
+                outputs = _compiled_with_stdlib_outputs(source, promise=promise)
                 combined = "\n".join(outputs.values())
                 for needle in needles:
                     self.assertIn(needle, combined)
+
+    def test_positive_cases(self) -> None:
+        self._assert_cases(_POSITIVE_CASES, promise=False)
 
     def test_wrapper_regressions(self) -> None:
-        for label, (source, needles) in _WRAPPER_CASES.items():
-            with self.subTest(case=label):
-                outputs = _compiled_with_stdlib_outputs(source, promise=True)
-                combined = "\n".join(outputs.values())
-                for needle in needles:
-                    self.assertIn(needle, combined)
+        self._assert_cases(_WRAPPER_CASES, promise=True)
 
+
+class FunctionDefaultsBaseAndIndexTests(unittest.TestCase):
+    def test_implicit_base_call_passes_constructor_defaults(self) -> None:
+        for label, child in _IMPLICIT_CHILDREN.items():
+            with self.subTest(case=label):
+                outputs = _compile_multi({"Base.py": _IMPLICIT_BASE, "Child.py": child})
+                text = outputs["Child.j"]
+                self.assertIn(
+                    "    aload_0\n    iconst_3\n    ldc \"b\"\n"
+                    "    invokespecial Base/<init>(ILjava/lang/String;)V",
+                    text,
+                )
+                self.assertNotIn("invokespecial Base/<init>()V", text)
+
+    def test_implicit_base_call_rejects_required_parameter(self) -> None:
+        base = (
+            "class Base:\n"
+            "    x: int\n\n"
+            "    def __init__(self, x: int, y: int = 2) -> None:\n"
+            "        self.x = x + y\n"
+        )
+        with self.assertRaises(JasminCompilerError) as raised:
+            _ = _compile_multi({"Base.py": base, "Child.py": _IMPLICIT_CHILDREN["no_constructor"]})
+        self.assertIn(
+            "Child.py:3: base class Base requires constructor argument 'x'",
+            str(raised.exception),
+        )
+
+    def test_cross_file_invalid_defaults_rejected_by_indexer(self) -> None:
+        # A compile of Host.py alone still indexes Base.py, so the index
+        # itself must reject the bad default with its location.
+        for label, (base, host, expected) in _CROSS_FILE_REJECTIONS.items():
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                src = Path(temporary)
+                _ = (src / "Base.py").write_text(base, encoding="utf-8")
+                _ = (src / "Host.py").write_text(host, encoding="utf-8")
+                with self.assertRaises(JasminCompilerError) as raised:
+                    _ = index_project_types(src)
+                self.assertIn(expected, str(raised.exception))
+
+    def test_dataclass_defaults_use_the_shared_literal_rule(self) -> None:
+        for label, (text, descriptor, expected) in _DATACLASS_DEFAULTS.items():
+            with self.subTest(case=label):
+                found = _dataclass_default_constant(
+                    ast.parse(text, mode="eval").body, descriptor
+                )
+                value = None if found is None else found.value
+                self.assertEqual(value, expected)
+                self.assertIs(type(value), type(expected))
+
+
+class FunctionDefaultsCallTests(unittest.TestCase):
     def test_user_constructor_defaults_and_cross_file_imports(self) -> None:
         outputs = _compile_multi(
             {
@@ -307,7 +458,11 @@ class FunctionDefaultsCompileTests(unittest.TestCase):
         self.assertIn('ldc "-"', caller)
 
     def test_rejections(self) -> None:
-        cases = {label: (source, "") for label, source in _REJECTION_CASES.items()}
+        self.assertEqual(set(_REJECTION_MESSAGES), set(_REJECTION_CASES))
+        cases = {
+            label: (source, _REJECTION_MESSAGES[label])
+            for label, source in _REJECTION_CASES.items()
+        }
         _assert_rejected_compile_cases(self, cases, promise=False)
 
     def test_constructor_missing_required_and_extra_rejected(self) -> None:
@@ -348,66 +503,84 @@ class FunctionDefaultsCompileTests(unittest.TestCase):
                 _ = _compile_multi({box_file: box_src, "Caller.py": caller_src})
 
 
+_ROUND_TRIP_FILES: dict[str, str] = {
+    "Helper.py": (
+        'def calc(a: int, b: int = -4, c: str = "def", flag: bool = False) -> str:\n'
+        '    label = "true" if flag else "false"\n'
+        '    return f"{a},{b},{c},{label}"\n'
+    ),
+    "Box.py": (
+        "class Box:\n"
+        "    x: int\n"
+        "    y: int\n"
+        "    ratio: float\n"
+        "    tag: str\n\n"
+        '    def __init__(self, x: int, y: int = 5, ratio: float = -1.5, tag: str = "init") -> None:\n'
+        "        self.x = x\n"
+        "        self.y = y\n"
+        "        self.ratio = ratio\n"
+        "        self.tag = tag\n\n"
+        '    def describe(self, prefix: str = "B", scale: int = 2) -> str:\n'
+        "        tenths = int(self.ratio * 10.0)\n"
+        '        return f"{prefix}:{self.x * scale}:{self.y}:{tenths}:{self.tag}"\n'
+    ),
+    "Shape.py": (
+        "class Shape:\n"
+        "    side: int\n\n"
+        "    def __init__(self, side: int = 9) -> None:\n"
+        "        self.side = side\n"
+        "        print(side * side)\n"
+    ),
+    "Square.py": (
+        "from Shape import Shape\n\n"
+        "class Square(Shape):\n"
+        "    def name(self) -> str:\n"
+        '        return "square"\n'
+    ),
+    "Main.py": (
+        "from Box import Box\n"
+        "from Helper import calc\n"
+        "from Square import Square\n\n"
+        "def local_fn(a: int, b: int = 10, c: int = 20) -> int:\n"
+        "    return a * 100 + b * 10 + c\n\n"
+        "def main(args: list[str]) -> None:\n"
+        "    print(local_fn(1))\n"
+        "    print(local_fn(1, 2))\n"
+        "    print(local_fn(1, c=3))\n"
+        "    print(calc(7))\n"
+        '    print(calc(7, flag=True))\n'
+        '    print(calc(7, c="hi"))\n'
+        "    b1 = Box(3)\n"
+        '    b2 = Box(4, tag="custom")\n'
+        "    print(b1.describe())\n"
+        "    print(b2.describe(scale=3))\n"
+        "    square = Square()\n"
+        "    print(square.name())\n"
+    ),
+}
+
+_ROUND_TRIP_OUTPUT = [
+    "220",
+    "140",
+    "203",
+    "7,-4,def,false",
+    "7,-4,def,true",
+    "7,-4,hi,false",
+    "B:6:5:-15:init",
+    "B:12:5:-15:custom",
+    "81",
+    "square",
+]
+
+
 class FunctionDefaultsJvmRoundTripTests(unittest.TestCase):
     def test_jvm_round_trip_defaults(self) -> None:
         tools = _find_jvm_tools()
         if tools is None:
             self.skipTest("jasmin or JDK not available")
         jasmin_jar, _javac_bin, java_bin = tools
-
-        files = {
-            "Helper.py": (
-                'def calc(a: int, b: int = -4, c: str = "def", flag: bool = False) -> str:\n'
-                '    label = "true" if flag else "false"\n'
-                '    return f"{a},{b},{c},{label}"\n'
-            ),
-            "Box.py": (
-                "class Box:\n"
-                "    x: int\n"
-                "    y: int\n"
-                "    ratio: float\n"
-                "    tag: str\n\n"
-                '    def __init__(self, x: int, y: int = 5, ratio: float = -1.5, tag: str = "init") -> None:\n'
-                "        self.x = x\n"
-                "        self.y = y\n"
-                "        self.ratio = ratio\n"
-                "        self.tag = tag\n\n"
-                '    def describe(self, prefix: str = "B", scale: int = 2) -> str:\n'
-                "        tenths = int(self.ratio * 10.0)\n"
-                '        return f"{prefix}:{self.x * scale}:{self.y}:{tenths}:{self.tag}"\n'
-            ),
-            "Main.py": (
-                "from Box import Box\n"
-                "from Helper import calc\n\n"
-                "def local_fn(a: int, b: int = 10, c: int = 20) -> int:\n"
-                "    return a * 100 + b * 10 + c\n\n"
-                "def main(args: list[str]) -> None:\n"
-                "    print(local_fn(1))\n"
-                "    print(local_fn(1, 2))\n"
-                "    print(local_fn(1, c=3))\n"
-                "    print(calc(7))\n"
-                '    print(calc(7, flag=True))\n'
-                '    print(calc(7, c="hi"))\n'
-                "    b1 = Box(3)\n"
-                '    b2 = Box(4, tag="custom")\n'
-                "    print(b1.describe())\n"
-                "    print(b2.describe(scale=3))\n"
-            ),
-        }
-        classes_out = self._run_project(files, jasmin_jar, java_bin)
-        self.assertEqual(
-            classes_out,
-            [
-                "220",
-                "140",
-                "203",
-                "7,-4,def,false",
-                "7,-4,def,true",
-                "7,-4,hi,false",
-                "B:6:5:-15:init",
-                "B:12:5:-15:custom",
-            ],
-        )
+        classes_out = self._run_project(_ROUND_TRIP_FILES, jasmin_jar, java_bin)
+        self.assertEqual(classes_out, _ROUND_TRIP_OUTPUT)
 
     def _run_project(
         self, files: dict[str, str], jasmin_jar: Path, java_bin: str

@@ -70,7 +70,9 @@ values. Supported literal types are `int`, `float`, `bool`, and `str`
 omitted trailing positional arguments and missing keyword arguments in
 parameter order, including filling an earlier default when a later
 keyword is supplied. Defaults are not applied to Java catalog methods
-or lambdas.
+or lambdas. A class with no `super().__init__` call runs the
+constructor of its project base with that base's default values. The
+compiler rejects the class when a base parameter has no default.
 
 `while` compiles. Its test is the same `bool` or `int` condition as
 `if`, including `<`, `<=`, `>`, and `>=` on `int`. `while else` runs

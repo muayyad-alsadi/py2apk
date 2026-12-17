@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip as py_gzip
 import http.server
+import re
 import socket
 import subprocess
 import tempfile
@@ -243,31 +244,76 @@ class UrlopenTimeoutTests(unittest.TestCase):
             response_idx = request_j.index("getResponseCode()I")
             self.assertLess(request_j.index("setConnectTimeout(I)V"), response_idx)
             self.assertLess(request_j.index("setReadTimeout(I)V"), response_idx)
+        start = request_j.index(".method public static urlopen")
+        body = request_j[start : request_j.index(".end method", start)]
+        # timeout is local 1 of the static urlopen(String, int).
+        for setter in ("setConnectTimeout(I)V", "setReadTimeout(I)V"):
+            with self.subTest(setter=setter):
+                self.assertRegex(
+                    body, rf"iload 1\n    invokevirtual \S+/{re.escape(setter)}"
+                )
+        self._assert_setup_failure_disconnects(body)
+
+    def _assert_setup_failure_disconnects(self, body: str) -> None:
+        catch = re.search(
+            r"\.catch java/lang/Throwable from (\S+) to (\S+) using (\S+)", body
+        )
+        self.assertIsNotNone(catch)
+        if catch is None:
+            return
+        start, end, handler = (body.index(f"{label}:") for label in catch.groups())
+        self.assertLess(start, body.index("setConnectTimeout(I)V"))
+        self.assertLess(body.index("getResponseCode()I"), end)
+        handler_body = body[handler : body.index("athrow", handler)]
+        self.assertIn("disconnect()V", handler_body)
+
+
+def _run_main_source(
+    test: unittest.TestCase, source: str, *args: str
+) -> subprocess.CompletedProcess[str]:
+    tools = _find_jvm_tools()
+    if tools is None:
+        test.skipTest("jasmin or JDK not available")
+    jasmin_jar, _javac_bin, java_bin = tools
+    with tempfile.TemporaryDirectory() as temporary:
+        classes = _compile_and_assemble(Path(temporary), source, jasmin_jar, java_bin)
+        return subprocess.run(  # noqa: S603
+            [java_bin, "-Xverify:all", "-cp", str(classes), "Main", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+
+class UrlopenNegativeTimeoutTests(unittest.TestCase):
+    def test_jvm_negative_timeout_raises(self) -> None:
+        source = "\n".join(
+            (
+                "import urllib.request",
+                "",
+                "def main(args: list[str]) -> None:",
+                "    with urllib.request.urlopen(args[0], -1) as response:",
+                "        print(response.status)",
+                "",
+            )
+        )
+        url = f"http://127.0.0.1:{_unused_loopback_port()}/plain"
+        res = _run_main_source(self, source, url)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("IllegalArgumentException", res.stderr)
 
 
 class UrlopenJvmRoundTripTests(unittest.TestCase):
     def test_jvm_urllib_parse_quote_regression(self) -> None:
-        tools = _find_jvm_tools()
-        if tools is None:
-            self.skipTest("jasmin or JDK not available")
-        jasmin_jar, _javac_bin, java_bin = tools
         source = (
             "import urllib.parse\n"
             "\n"
             "def main(args: list[str]) -> None:\n"
             '    print(urllib.parse.quote("a b"))\n'
         )
-        with tempfile.TemporaryDirectory() as temporary:
-            classes = _compile_and_assemble(
-                Path(temporary), source, jasmin_jar, java_bin
-            )
-            res = subprocess.run(  # noqa: S603
-                [java_bin, "-Xverify:all", "-cp", str(classes), "Main"],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res.stdout.strip(), "a%20b")
+        res = _run_main_source(self, source)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "a%20b")
 
     def test_jvm_round_trip_http_cases(self) -> None:
         tools = _find_jvm_tools()
