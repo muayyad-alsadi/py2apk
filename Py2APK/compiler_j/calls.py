@@ -7,7 +7,7 @@ import json
 from typing import Any, ClassVar
 
 from Py2APK.classfile import parameter_descriptors
-from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.base import _CompilerBase, reject_newer_member
 from Py2APK.compiler_j.generators import (
     _NULLCONTEXT,
     _SUPPRESS,
@@ -184,18 +184,7 @@ def _reject_newer_member(
     member_key: str,
 ) -> None:
     """Fail when a catalog member is newer than ``compiler.min_api``."""
-    if compiler.min_api is None or not owner:
-        return
-    if owner == compiler.class_internal or owner in compiler.project:
-        return
-    since = compiler.catalog.api_since(owner, member_key)
-    if since is None or since <= compiler.min_api:
-        return
-    dotted = owner.replace("/", ".")
-    raise compiler.error(
-        node,
-        f"{dotted}.{display_name} requires API {since}, minSdkVersion is {compiler.min_api}",
-    )
+    reject_newer_member(compiler, node, owner, member_key, display_name)
 
 
 def _reject_newer_api(

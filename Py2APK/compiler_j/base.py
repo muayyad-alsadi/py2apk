@@ -30,13 +30,39 @@ from Py2APK.compiler_j.types import (
     _MethodSignature,
     _package_for,
 )
-from Py2APK.jar_index import JarCatalog
+from Py2APK.jar_index import API_CLASS_MEMBER, JarCatalog
 
 
 def _copy_node_location(parsed: ast.AST, source: ast.AST) -> None:
     """Copy ``source`` line metadata onto every node in ``parsed``."""
     for item in ast.walk(parsed):
         _ = ast.copy_location(item, source)
+
+
+def reject_newer_member(
+    compiler: _CompilerCore,
+    node: ast.AST,
+    owner: str,
+    member_key: str,
+    display_name: str = "",
+) -> None:
+    """Fail when a catalog owner or member is newer than ``compiler.min_api``.
+
+    An empty ``display_name`` reports the owner class itself.
+    """
+    if compiler.min_api is None or not owner:
+        return
+    if owner == compiler.class_internal or owner in compiler.project:
+        return
+    since = compiler.catalog.api_since(owner, member_key)
+    if since is None or since <= compiler.min_api:
+        return
+    dotted = owner.replace("/", ".")
+    name = f"{dotted}.{display_name}" if display_name else dotted
+    raise compiler.error(
+        node,
+        f"{name} requires API {since}, minSdkVersion is {compiler.min_api}",
+    )
 
 
 def _colliding_short_names(project: dict[str, LocalType]) -> set[str]:
@@ -523,18 +549,7 @@ class _CompilerCore:
 
     def _reject_newer_class(self, node: ast.AST, internal: str) -> None:
         """Fail when a platform class reference is newer than ``self.min_api``."""
-        if self.min_api is None or not internal:
-            return
-        if internal == self.class_internal or internal in self.project:
-            return
-        since = self.catalog.class_since(internal)
-        if since is None or since <= self.min_api:
-            return
-        dotted = internal.replace("/", ".")
-        raise self.error(
-            node,
-            f"{dotted} requires API {since}, minSdkVersion is {self.min_api}",
-        )
+        reject_newer_member(self, node, internal, API_CLASS_MEMBER)
 
     def _resolve_type_name_raw(self, node: ast.expr) -> str:
         if isinstance(node, ast.Name):
