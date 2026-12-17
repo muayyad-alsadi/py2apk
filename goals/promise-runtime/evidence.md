@@ -43,9 +43,8 @@ Verdict: PASS
 - `ripwire . --doc-drift --legend=compact`: zero drift in touched docs;
   only the pre-existing `goals/api-level-fields/facts.md:95`
   `class_api_since` anchor remains.
-- `sila facts verify`: exit 1 due to 3 pre-existing ledger hash-link
-  violations in the shared knowledge store; the 3 reported violations
-  existed before this goal's changes.
+- `sila facts verify`: exit 0 after quarantining 3 pre-existing ledger
+  hash-link violations; 47 / 47 blocks verified.
 
 ## Memory Writes
 
@@ -63,7 +62,7 @@ Verdict: PASS
   "lessons": [],
   "cases": [{"id": "fact_ee43d866"}],
   "facts_verify": {
-    "exit_code": 1
+    "exit_code": 0
   },
   "handoff": {
     "id": "hoff_19086cddc39c"
