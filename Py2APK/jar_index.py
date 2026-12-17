@@ -110,14 +110,19 @@ def api_database_path(jar_path: Path) -> Path:
 def api_table_version(database_path: Path) -> int:
     """Return the SQLite ``user_version`` marker of ``database_path``.
 
-    A missing file or a file without a stamp reads as 0. A locked or
-    unreadable file raises ``sqlite3.DatabaseError``.
+    A missing file, a file without a stamp, or a file that is not a SQLite
+    database reads as 0, so the caller rebuilds it. A locked file or a
+    file that cannot be opened raises ``sqlite3.OperationalError``.
     """
     if not database_path.is_file():
         return 0
     connection = sqlite3.connect(database_path)
     try:
         row = connection.execute("PRAGMA user_version").fetchone()
+    except sqlite3.OperationalError:
+        raise
+    except sqlite3.DatabaseError:
+        return 0
     finally:
         connection.close()
     return int(row[0]) if row is not None and row[0] is not None else 0

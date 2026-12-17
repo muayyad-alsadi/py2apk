@@ -915,12 +915,25 @@ class ApiTableVersionTests(unittest.TestCase):
             connection.close()
             self.assertEqual(api_table_version(unstamped), 0)
 
-    def test_unreadable_file_raises(self) -> None:
+    def test_corrupt_file_reads_as_zero_so_it_is_rebuilt(self) -> None:
         with TemporaryDirectory() as temporary:
             corrupt = Path(temporary) / "corrupt.api.sqlite"
             _ = corrupt.write_bytes(b"x" * 4096)
-            with self.assertRaises(sqlite3.DatabaseError):
-                _ = api_table_version(corrupt)
+            self.assertEqual(api_table_version(corrupt), 0)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_unopenable_file_raises(self) -> None:
+        with TemporaryDirectory() as temporary:
+            locked = Path(temporary) / "locked.api.sqlite"
+            connection = sqlite3.connect(locked)
+            _ = connection.execute("PRAGMA user_version = 3")
+            connection.close()
+            locked.chmod(0)
+            try:
+                with self.assertRaises(sqlite3.OperationalError):
+                    _ = api_table_version(locked)
+            finally:
+                locked.chmod(0o600)
 
 
 class ApiLevelCacheRebuildTests(unittest.TestCase):
