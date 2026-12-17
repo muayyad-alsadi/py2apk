@@ -97,6 +97,16 @@ a single input and output path.
 Timestamp checks are only a rebuild optimization. Missing `.py2apk` files
 must always be regenerated. Authored files stay at the project root.
 
+## R8 keep rules
+
+`Py2APK/r8_rules.py` parses `AndroidManifest.xml` with `defusedxml` and writes
+sorted `-keep class <name> { *; }` rules to `.py2apk/r8.pro`.
+`manifest_component_classes` collects `<application>` reflection attributes,
+direct component `android:name` values, and `<activity-alias>`
+`android:targetActivity` values. `write_r8_config` writes the generated rules
+and appends an optional root `proguard-rules.pro` file verbatim.
+`py2apk build` does not call `write_r8_config` yet.
+
 ## Typecheck stubs
 
 `py2apk check` calls `cli_stubs.write_stubs`, then `ty check` when `ty`
