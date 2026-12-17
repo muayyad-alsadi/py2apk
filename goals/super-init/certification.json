@@ -1,6 +1,6 @@
 {
   "goal_slug": "super-init",
-  "certified_at": "2026-12-17T21:36:55.856225688Z",
+  "certified_at": "2026-12-17T21:40:52.494499892Z",
   "certified_by": "agent",
   "evidence_file": "goals/super-init/evidence.md",
   "note": "certified from review document: evidence.md",
@@ -8,7 +8,7 @@
   "facts_passed": 1,
   "facts_total": 1,
   "evidence_kind": "review_document",
-  "commit_sha": "ed436e08693fc5b213527ec8789f21ddc764d80d",
+  "commit_sha": "9e13f2493776ee57c0898434e85666ddf8c61c1b",
   "memory_required": true,
   "memory_verified": true,
   "memory": {
