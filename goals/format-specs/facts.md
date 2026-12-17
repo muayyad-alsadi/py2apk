@@ -205,3 +205,6 @@ Python semantics are the reference for every accepted cell.
 - Run targeted tests, `just check`, `just lint`, and the full unit suite.
   Run `ripwire . --quality-delta --legend=compact` and
   `ripwire . --doc-drift --legend=compact`; fix every finding.
+
+## Git Pin Points
+- goal claimed: `35e776e`

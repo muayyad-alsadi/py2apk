@@ -309,6 +309,35 @@ def _math_double_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
     return tuple(rows)
 
 
+def _format_runtime_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
+    string = "Ljava/lang/String;"
+    builder = "Ljava/lang/StringBuilder;"
+    locale = "Ljava/util/Locale;"
+    return (
+        ("java/lang/IllegalArgumentException", "<init>", string, "V", 0, "invokespecial"),
+        ("java/lang/String", "format", locale + string + "[Ljava/lang/Object;", string, 1, "invokestatic"),
+        ("java/lang/String", "valueOf", "D", string, 1, "invokestatic"),
+        ("java/lang/String", "codePointAt", "I", "I", 0, "invokevirtual"),
+        ("java/lang/String", "codePointCount", "II", "I", 0, "invokevirtual"),
+        ("java/lang/String", "offsetByCodePoints", "II", "I", 0, "invokevirtual"),
+        ("java/lang/String", "indexOf", string + "I", "I", 0, "invokevirtual"),
+        ("java/lang/String", "startsWith", string, "Z", 0, "invokevirtual"),
+        ("java/lang/String", "toUpperCase", locale, string, 0, "invokevirtual"),
+        ("java/lang/StringBuilder", "appendCodePoint", "I", builder, 0, "invokevirtual"),
+        ("java/lang/Character", "charCount", "I", "I", 1, "invokestatic"),
+        ("java/lang/Character", "isISOControl", "I", "Z", 1, "invokestatic"),
+        ("java/lang/Integer", "toString", "I", string, 1, "invokestatic"),
+        ("java/lang/Integer", "toBinaryString", "I", string, 1, "invokestatic"),
+        ("java/lang/Integer", "toOctalString", "I", string, 1, "invokestatic"),
+        ("java/lang/Integer", "toHexString", "I", string, 1, "invokestatic"),
+        ("java/lang/Double", "isNaN", "D", "Z", 1, "invokestatic"),
+        ("java/lang/Double", "isInfinite", "D", "Z", 1, "invokestatic"),
+        ("java/lang/Double", "compare", "DD", "I", 1, "invokestatic"),
+        ("java/lang/Double", "toString", "D", string, 1, "invokestatic"),
+        ("java/lang/Math", "abs", "D", "D", 1, "invokestatic"),
+    )
+
+
 def _alias_catalog(database: Path) -> None:
     string = "Ljava/lang/String;"
     builder = "Ljava/lang/StringBuilder;"
@@ -401,17 +430,24 @@ def _alias_catalog(database: Path) -> None:
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        *_format_runtime_rows(),
         ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     )
     _ = connection.executemany(
         "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
         (
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+            ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
+            ("java/util/Locale", "java/lang/Object", 0),
         ),
     )
     _ = connection.executemany(
         "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
         methods,
+    )
+    _ = connection.executemany(
+        "INSERT INTO fields (owner, name, descriptor, is_static) VALUES (?, ?, ?, ?)",
+        (("java/util/Locale", "ROOT", "Ljava/util/Locale;", 1),),
     )
     connection.commit()
     connection.close()

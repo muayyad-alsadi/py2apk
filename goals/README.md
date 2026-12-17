@@ -28,7 +28,8 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 11
-- 🟡 **Ready to Execute (Pending)**: 5 (5 independent ⚡, 0 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
+- 🔵 **In Progress (Claimed)**: 4
 - ⛔ **Blocked on Prerequisites**: 2
 - 🟢 **Implemented**: 4 (1 verified 📜, 3 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
@@ -36,15 +37,22 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ---
 
+## 🔵 In Progress (Claimed Goals)
+
+| Goal Package | Tier | Mode | Agent | Status & Note | Started |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| [`r8-keep-rules`](r8-keep-rules/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@neon-r8-keep-rules` | in progress | 0s ago |
+| [`super-init`](super-init/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@neon-super-init` | in progress | 0s ago |
+| [`function-defaults`](function-defaults/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@neon-function-defaults` | in progress | 0s ago |
+| [`format-specs`](format-specs/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@neon-format-specs` | in progress | 0s ago |
+
+---
+
 ## 🟡 Ready to Execute (Pending Goals)
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`r8-keep-rules`](r8-keep-rules/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#15)` | - | Generate R8 keep rules from the Android manifest — Add deterministic R8 keep-rule generation for Py2APK projects. Parse the project... | `/goal goals/r8-keep-rules/goal.md` |
-| [`super-init`](super-init/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#17)` | - | Support super().__init__ on Java base classes — Allow a project `__init__` to call `super().__init__(...)` as its first statemen... | `/goal goals/super-init/goal.md` |
-| [`function-defaults`](function-defaults/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#18)` | - | Support default parameter values on functions and methods — Support trailing literal default parameter values on project functions, methods,... | `/goal goals/function-defaults/goal.md` |
 | [`api-level-fields`](api-level-fields/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#19)` | - | Check minSdkVersion on field reads and class references — Extend the existing `minSdkVersion` check beyond method, constructor, static, an... | `/goal goals/api-level-fields/goal.md` |
-| [`format-specs`](format-specs/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#20)` | - | Lower the f-string format spec mini-language — Lower Python f-string format specs and string-left `%` formatting for the typed ... | `/goal goals/format-specs/goal.md` |
 | [`r8-jar`](r8-jar/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#16)` | Prereqs: r8-keep-rules | Shrink APKs with R8 release build — Use the R8 shrinker already fetched by `py2apk setup` in the APK build. Replace ... | `/goal goals/r8-jar/goal.md` |
 | [`re-alias`](re-alias/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#21)` | Prereqs: function-defaults | Map Python re onto java.util.regex — Ship a conservative Python `re` implementation over `java.util.regex` with the d... | `/goal goals/re-alias/goal.md` |
 

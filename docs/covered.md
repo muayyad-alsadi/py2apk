@@ -551,9 +551,21 @@ parts = label.split(",")
 joined = ",".join(parts)
 ```
 
-No format spec uses `StringBuilder.append`. `:s`, `:d`, `:04d`, `:2d`,
-`:.2f`, and `:10.2f` use `String.format`. A literal `%` in a specced
-f-string is emitted as `%%`. A non-empty string constant `split` is
+No format spec uses `StringBuilder.append`, printing `True`, `False`, and
+`None` for `bool` and `None`. F-string format specs support
+`[[fill]align][sign][#][0][width][grouping][.precision][type]` with `<`, `>`,
+`=`, `^`, signs `+`, `-`, ` `, `#`, `0`, literal and nested `int` width and
+precision, `,`/`_` grouping, types `s`, `d`, `b`, `o`, `x`, `X`, `e`, `E`,
+`f`, `F`, `g`, `G`, `%`, `c`, omitted type, and `!s`/`!r`/`!a` conversions
+(scalar `str`, `int`, `bool`, `None`; `!s` also supports `float` and `double`).
+Attribute, index, and call fields (`{user.name}`, `{items[0]:04d}`) compile
+through expression lowering. Constant-template `%` formatting supports `%%`,
+flags `#`/`0`/`-`/` `/`+`, literal width and precision, conversions `s`, `r`,
+`a`, `d`, `i`, `u`, `o`, `x`, `X`, `e`, `E`, `f`, `F`, `g`, `G`, `c`, single
+operands, and tuple literals. Formatting uses `Locale.ROOT` and `py2apk`
+helpers, counting Unicode code points for string width and precision (while
+`len(str)` stays UTF-16 `String.length`). A literal `%` in a specced f-string
+is emitted as `%%`. A non-empty string constant `split` is
 `Pattern.quote` then `String.split` with limit `-1`, and the result is
 a `String[]`. Any other single separator stays regex `split`. `join`
 calls `py2apk.str_join`. `int("12")` is `Integer.parseInt`.

@@ -94,8 +94,12 @@ small, fully typed language subset used by the bundled templates.
 
 A few Python spellings are aliases onto `java.lang`. The Java call and the
 Python alias emit the same Jasmin. `str(n)` and `String.valueOf(n)` are one
-lowering. An f-string with no format spec becomes one `StringBuilder`. The
-specs `:d`, `:04d`, `:.2f`, and `:s` become `String.format`. `int`, `float`,
+lowering. An f-string with no format spec becomes one `StringBuilder` (with Python text
+`True`, `False`, and `None` for `bool` and `None`). F-string format specs
+(fill, alignment, sign, `#`, `0`, literal or nested `int` width and precision,
+`,`/`_` grouping, types `s`, `d`, `b`, `o`, `x`, `X`, `e`, `E`, `f`, `F`, `g`,
+`G`, `%`, `c`, and `!s`/`!r`/`!a` conversions) and literal `%` formatting lower
+to `String.format(Locale.ROOT, ...)` and `py2apk` helpers. `int`, `float`,
 `double`, `len`, `abs`, `min`, and `max` resolve through `jars.db`, as do
 `upper`, `lower`, `strip`, `startswith`, `endswith`, `find`, and `replace`
 on `str`. A literal `split` and `join` lower too: the separator is a

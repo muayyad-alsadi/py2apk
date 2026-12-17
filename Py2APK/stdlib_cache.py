@@ -80,6 +80,12 @@ _RUNTIME_CLASSES = (
     ("java/lang/Exception", "java/lang/Throwable", 0),
     ("java/lang/RuntimeException", "java/lang/Exception", 0),
     ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+    ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
+    ("java/lang/Character", "java/lang/Object", 0),
+    ("java/lang/Integer", "java/lang/Object", 0),
+    ("java/lang/Double", "java/lang/Object", 0),
+    ("java/lang/Math", "java/lang/Object", 0),
+    ("java/util/Locale", "java/lang/Object", 0),
     ("java/util/NoSuchElementException", "java/lang/RuntimeException", 0),
     ("java/io/IOException", "java/lang/Exception", 0),
     ("java/io/InputStream", "java/lang/Object", 0),
@@ -116,11 +122,45 @@ _RUNTIME_INTERFACES = (
     ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
 )
 
+_LOCALE = "Ljava/util/Locale;"
+
+_RUNTIME_FIELDS = (
+    ("java/util/Locale", "ROOT", _LOCALE, 1),
+)
+
+_RUNTIME_FORMAT_METHODS = (
+    ("java/lang/IllegalArgumentException", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/lang/String", "format", _LOCALE + _STRING + "[Ljava/lang/Object;", _STRING, 1, "invokestatic"),
+    ("java/lang/String", "valueOf", "D", _STRING, 1, "invokestatic"),
+    ("java/lang/String", "substring", "II", _STRING, 0, "invokevirtual"),
+    ("java/lang/String", "codePointAt", "I", "I", 0, "invokevirtual"),
+    ("java/lang/String", "codePointCount", "II", "I", 0, "invokevirtual"),
+    ("java/lang/String", "offsetByCodePoints", "II", "I", 0, "invokevirtual"),
+    ("java/lang/String", "indexOf", _STRING + "I", "I", 0, "invokevirtual"),
+    ("java/lang/String", "startsWith", _STRING, "Z", 0, "invokevirtual"),
+    ("java/lang/String", "endsWith", _STRING, "Z", 0, "invokevirtual"),
+    ("java/lang/String", "toUpperCase", _LOCALE, _STRING, 0, "invokevirtual"),
+    ("java/lang/StringBuilder", "appendCodePoint", "I", _BUILDER, 0, "invokevirtual"),
+    ("java/lang/Character", "charCount", "I", "I", 1, "invokestatic"),
+    ("java/lang/Character", "isISOControl", "I", "Z", 1, "invokestatic"),
+    ("java/lang/Integer", "toString", "I", _STRING, 1, "invokestatic"),
+    ("java/lang/Integer", "toBinaryString", "I", _STRING, 1, "invokestatic"),
+    ("java/lang/Integer", "toOctalString", "I", _STRING, 1, "invokestatic"),
+    ("java/lang/Integer", "toHexString", "I", _STRING, 1, "invokestatic"),
+    ("java/lang/Double", "isNaN", "D", "Z", 1, "invokestatic"),
+    ("java/lang/Double", "isInfinite", "D", "Z", 1, "invokestatic"),
+    ("java/lang/Double", "compare", "DD", "I", 1, "invokestatic"),
+    ("java/lang/Double", "valueOf", "D", "Ljava/lang/Double;", 1, "invokestatic"),
+    ("java/lang/Double", "toString", "D", _STRING, 1, "invokestatic"),
+    ("java/lang/Math", "abs", "D", "D", 1, "invokestatic"),
+)
+
 _RUNTIME_EXTRA_METHODS = (
     ("java/lang/NullPointerException", "<init>", _STRING, "V", 0, "invokespecial"),
     ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+    *_RUNTIME_FORMAT_METHODS,
 )
 
 _RUNTIME_SOCKET_METHODS = (
@@ -217,5 +257,9 @@ def _runtime_catalog(database: Path) -> None:
         _ = connection.executemany(
             "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
             _RUNTIME_METHODS,
+        )
+        _ = connection.executemany(
+            "INSERT INTO fields (owner, name, descriptor, is_static) VALUES (?, ?, ?, ?)",
+            _RUNTIME_FIELDS,
         )
         connection.commit()

@@ -86,18 +86,20 @@ diagnosed. `a, b = b, a`
 is an assignment, not a tuple value.
 
 ```python
-text = f"{count:+d}"
-text = f"{count!r}"
-text = f"{user.name}"
-text = f"{count:{width}d}"
-text = "n=%04d" % count
+text = f"{count:n}"
+text = f"{rate:z.2f}"
+text = f"{rate!r}"
+text = "{0:04d}".format(count)
+text = "%(name)s" % mapping
+text = "%*d" % (4, count)
+text = tmpl % count
 ```
 
-Format specs outside `:s`, `:d`, a decimal width on `d`, and a precision
-on `f` are rejected. That includes alignment, fill, sign, grouping,
-`!r`, `!s`, `!a`, nested fields, and attribute or index fields. `%`
-formatting is not implemented. The full mini-language is its own later
-phase. Call `String.format` for a pattern this subset does not lower.
+`str.format`, the `format()` builtin, `z` and `n` format options, nested
+fields outside width and precision, `%(name)s` mapping formatting, `*` width
+or precision, dynamic `%` templates, `%b`, formatting `bytes`, and `!r`/`!a`
+(or `%r`/`%a`) for floats, bytes, objects, arrays, or tuples are rejected.
+No-spec `float`/`double` text keeps Java `StringBuilder.append` output.
 
 ## Calls and types that are not aliases
 

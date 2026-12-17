@@ -11,16 +11,23 @@ from collections.abc import Iterator
 from typing import cast
 
 from java.lang import (
+    Character,
+    Double,
     Exception,  # noqa: A004
+    IllegalArgumentException,
+    Integer,
     NullPointerException,
     Object,
     Runnable,
+    String,
     StringBuilder,
     Throwable,
 )
-from java.util import NoSuchElementException
+from java.util import Locale, NoSuchElementException
 from java.util.concurrent import ExecutorService, Semaphore
 from java.util.concurrent.atomic import AtomicBoolean
+
+double = float
 
 
 class Error(Exception):
@@ -157,6 +164,433 @@ def rejected(error: Throwable) -> Promise:
 
 def executor() -> ExecutorService:
     return cast(ExecutorService, None)
+
+
+def fmt_bool(value: bool) -> str:
+    if value:
+        return "True"
+    return "False"
+
+
+def fmt_nonneg(value: int) -> int:
+    if value < 0:
+        raise IllegalArgumentException("format width or precision must be non-negative")
+    return value
+
+
+def _append_repeat(out: StringBuilder, text: str, count: int) -> None:
+    index = 0
+    while index < count:
+        out.append(text)
+        index = index + 1
+
+
+def _append_hex_escape(out: StringBuilder, code_point: int) -> None:
+    hex_digits = Integer.toHexString(code_point)
+    if code_point < 256:
+        out.append("\\x")
+        _append_repeat(out, "0", 2 - len(hex_digits))
+        out.append(hex_digits)
+        return
+    if code_point < 65536:
+        out.append("\\u")
+        _append_repeat(out, "0", 4 - len(hex_digits))
+        out.append(hex_digits)
+        return
+    out.append("\\U")
+    _append_repeat(out, "0", 8 - len(hex_digits))
+    out.append(hex_digits)
+
+
+def fmt_pad(text: str, prefix: str, fill: str, align: str, width: int) -> str:
+    if width < 0:
+        raise IllegalArgumentException("format width must be non-negative")
+    j_prefix = cast(String, prefix)
+    j_text = cast(String, text)
+    total = j_prefix.codePointCount(0, j_prefix.length()) + j_text.codePointCount(
+        0, j_text.length()
+    )
+    if width <= total:
+        if len(prefix) == 0:
+            return text
+        return prefix + text
+    pad = width - total
+    out = StringBuilder()
+    if align == "<":
+        out.append(prefix)
+        out.append(text)
+        _append_repeat(out, fill, pad)
+        return out.toString()
+    if align == "=":
+        out.append(prefix)
+        _append_repeat(out, fill, pad)
+        out.append(text)
+        return out.toString()
+    if align == "^":
+        left = pad // 2
+        right = pad - left
+        _append_repeat(out, fill, left)
+        out.append(prefix)
+        out.append(text)
+        _append_repeat(out, fill, right)
+        return out.toString()
+    _append_repeat(out, fill, pad)
+    out.append(prefix)
+    out.append(text)
+    return out.toString()
+
+
+def fmt_str(value: str, fill: str, align: str, width: int, precision: int) -> str:
+    text = value
+    if precision >= 0:
+        j_text = cast(String, text)
+        count = j_text.codePointCount(0, j_text.length())
+        if count > precision:
+            end = j_text.offsetByCodePoints(0, precision)
+            text = j_text.substring(0, end)
+    return fmt_pad(text, "", fill, align, width)
+
+
+def fmt_repr_str(value: str, ascii_only: bool) -> str:
+    j_val = cast(String, value)
+    quote = "'"
+    if j_val.indexOf("'") >= 0 and j_val.indexOf('"') < 0:
+        quote = '"'
+    out = StringBuilder()
+    out.append(quote)
+    length = j_val.length()
+    index = 0
+    while index < length:
+        cp = j_val.codePointAt(index)
+        index = index + Character.charCount(cp)
+        if cp == 92:
+            out.append("\\\\")
+        elif cp == 9:
+            out.append("\\t")
+        elif cp == 10:
+            out.append("\\n")
+        elif cp == 13:
+            out.append("\\r")
+        elif cp == 39 and quote == "'":
+            out.append("\\'")
+        elif (
+            cp < 32
+            or cp == 127
+            or (ascii_only and cp > 126)
+            or (not ascii_only and cp >= 128 and Character.isISOControl(cp))
+        ):
+            _append_hex_escape(out, cp)
+        else:
+            out.appendCodePoint(cp)
+    out.append(quote)
+    return out.toString()
+
+
+def fmt_char(code: int, fill: str, align: str, width: int) -> str:
+    if code < 0 or code > 1114111:
+        raise IllegalArgumentException("chr() arg not in range(0x110000)")
+    ch = StringBuilder()
+    ch.appendCodePoint(code)
+    return fmt_pad(ch.toString(), "", fill, align, width)
+
+
+def fmt_pct_char_str(value: str, fill: str, align: str, width: int) -> str:
+    j_val = cast(String, value)
+    if j_val.codePointCount(0, j_val.length()) != 1:
+        raise IllegalArgumentException("%c requires int or char")
+    return fmt_pad(value, "", fill, align, width)
+
+
+def _group_digits(digits: str, sep: str, size: int, min_len: int) -> str:
+    j_digits = cast(String, digits)
+    length = j_digits.length()
+    out = StringBuilder()
+    first = length % size
+    if first == 0:
+        first = size
+    index = 0
+    if length > 0:
+        out.append(j_digits.substring(0, first))
+        index = first
+    while index < length:
+        out.append(sep)
+        out.append(j_digits.substring(index, index + size))
+        index = index + size
+    grouped = out.toString()
+    if min_len <= len(grouped):
+        return grouped
+    result = StringBuilder()
+    extra_zeros = 0
+    rem = min_len - len(grouped)
+    lead_len = first
+    while rem > 0:
+        if lead_len == size:
+            rem = rem - 2
+            lead_len = 1
+            extra_zeros = extra_zeros + 1
+        else:
+            rem = rem - 1
+            lead_len = lead_len + 1
+            extra_zeros = extra_zeros + 1
+    _append_repeat(result, "0", extra_zeros)
+    result.append(digits)
+    return _group_digits(result.toString(), sep, size, 0)
+
+
+def _int_digits(value: int, kind: str) -> str:
+    if value == -2147483648:
+        if kind == "b":
+            return "10000000000000000000000000000000"
+        if kind == "o":
+            return "20000000000"
+        if kind == "x" or kind == "X":
+            return "80000000"
+        return "2147483648"
+    mag = -value if value < 0 else value
+    if kind == "b":
+        return Integer.toBinaryString(mag)
+    if kind == "o":
+        return Integer.toOctalString(mag)
+    if kind == "x":
+        return Integer.toHexString(mag)
+    if kind == "X":
+        return cast(String, Integer.toHexString(mag)).toUpperCase(Locale.ROOT)
+    return Integer.toString(mag)
+
+
+def _int_base_prefix(alt: bool, kind: str) -> str:
+    if not alt:
+        return ""
+    if kind == "b":
+        return "0b"
+    if kind == "o":
+        return "0o"
+    if kind == "x":
+        return "0x"
+    if kind == "X":
+        return "0X"
+    return ""
+
+
+def fmt_int(
+    value: int,
+    fill: str,
+    align: str,
+    sign: str,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    precision: int,
+    kind: str,
+) -> str:
+    prefix_sign = ""
+    if value < 0:
+        prefix_sign = "-"
+    elif sign == "+":
+        prefix_sign = "+"
+    elif sign == " ":
+        prefix_sign = " "
+    digits = _int_digits(value, kind)
+    if precision > len(digits):
+        padded = StringBuilder()
+        _append_repeat(padded, "0", precision - len(digits))
+        padded.append(digits)
+        digits = padded.toString()
+    prefix = prefix_sign + _int_base_prefix(alt, kind)
+    group_size = 3 if (kind == "d" or kind == "") else 4
+    if len(grouping) > 0:
+        min_len = 0
+        if zero and len(align) == 0 and width > 0:
+            min_len = width - len(prefix)
+        digits = _group_digits(digits, grouping, group_size, min_len)
+    eff_fill = fill
+    eff_align = align
+    if len(eff_align) == 0:
+        if zero and len(grouping) == 0:
+            eff_fill = "0"
+            eff_align = "="
+        else:
+            eff_align = ">"
+    return fmt_pad(digits, prefix, eff_fill, eff_align, width)
+
+
+def _strip_g_zeros(text: str) -> str:
+    j_text = cast(String, text)
+    exp_pos = j_text.indexOf("e")
+    if exp_pos < 0:
+        exp_pos = j_text.indexOf("E")
+    mantissa = text if exp_pos < 0 else j_text.substring(0, exp_pos)
+    exponent = "" if exp_pos < 0 else j_text.substring(exp_pos, j_text.length())
+    j_man = cast(String, mantissa)
+    dot_pos = j_man.indexOf(".")
+    if dot_pos < 0:
+        return text
+    end = j_man.length()
+    while end > dot_pos + 1 and j_man.substring(end - 1, end) == "0":
+        end = end - 1
+    if end == dot_pos + 1:
+        end = dot_pos
+    return j_man.substring(0, end) + exponent
+
+
+def _format_double_default(mag: double) -> str:
+    raw = Double.toString(mag)
+    j_raw = cast(String, raw)
+    exp_pos = j_raw.indexOf("E")
+    if exp_pos < 0:
+        return raw
+    mantissa = j_raw.substring(0, exp_pos)
+    exp_str = j_raw.substring(exp_pos + 1, j_raw.length())
+    j_man = cast(String, mantissa)
+    if j_man.endsWith(".0"):
+        mantissa = j_man.substring(0, j_man.length() - 2)
+    j_exp = cast(String, exp_str)
+    exp_sign = "+"
+    exp_digits = exp_str
+    if j_exp.startsWith("-"):
+        exp_sign = "-"
+        exp_digits = j_exp.substring(1, j_exp.length())
+    if len(exp_digits) == 1:
+        exp_digits = "0" + exp_digits
+    return mantissa + "e" + exp_sign + exp_digits
+
+
+def _format_double_finite(
+    mag: double, alt: bool, precision: int, kind: str
+) -> str:
+    if len(kind) == 0:
+        if precision < 0:
+            body = _format_double_default(mag)
+            if alt and cast(String, body).indexOf(".") < 0:
+                exp_pos = cast(String, body).indexOf("e")
+                if exp_pos < 0:
+                    return body + "."
+                return (
+                    cast(String, body).substring(0, exp_pos)
+                    + "."
+                    + cast(String, body).substring(exp_pos, len(body))
+                )
+            return body
+        # Omitted type with precision behaves like 'g' with at least '.0' when fixed.
+        formatted = _format_double_finite(mag, alt, precision, "g")
+        j_fmt = cast(String, formatted)
+        if j_fmt.indexOf(".") < 0 and j_fmt.indexOf("e") < 0:
+            return formatted + ".0"
+        return formatted
+    eff_prec = 6 if precision < 0 else precision
+    if kind == "g" or kind == "G":
+        if eff_prec == 0:
+            eff_prec = 1
+        pat = "%." + Integer.toString(eff_prec) + kind
+        out = String.format(Locale.ROOT, pat, [cast(Object, Double.valueOf(mag))])
+        if not alt:
+            return _strip_g_zeros(out)
+        j_out = cast(String, out)
+        if j_out.indexOf(".") < 0:
+            exp_pos = j_out.indexOf("e")
+            if exp_pos < 0:
+                exp_pos = j_out.indexOf("E")
+            if exp_pos < 0:
+                return out + "."
+            return (
+                j_out.substring(0, exp_pos)
+                + "."
+                + j_out.substring(exp_pos, j_out.length())
+            )
+        return out
+    conv = "f" if (kind == "F" or kind == "%") else kind
+    pat = (
+        "%#." + Integer.toString(eff_prec) + conv
+        if alt
+        else "%." + Integer.toString(eff_prec) + conv
+    )
+    out2 = String.format(Locale.ROOT, pat, [cast(Object, Double.valueOf(mag))])
+    if kind == "%":
+        return out2 + "%"
+    return out2
+
+
+def _split_float_int_end(body: str) -> int:
+    j_body = cast(String, body)
+    length = j_body.length()
+    index = 0
+    while index < length:
+        ch = j_body.substring(index, index + 1)
+        if ch == "." or ch == "e" or ch == "E" or ch == "%":
+            return index
+        index = index + 1
+    return length
+
+
+def fmt_float(
+    value: double,
+    fill: str,
+    align: str,
+    sign: str,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    precision: int,
+    kind: str,
+) -> str:
+    upper = kind == "E" or kind == "F" or kind == "G"
+    if Double.isNaN(value):
+        prefix_sign = "+" if sign == "+" else (" " if sign == " " else "")
+        body = "NAN" if upper else "nan"
+        if kind == "%":
+            body = body + "%"
+        eff_fill = fill
+        eff_align = align
+        if len(eff_align) == 0:
+            if zero:
+                eff_fill = "0"
+                eff_align = "="
+            else:
+                eff_align = ">"
+        return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
+    neg = Double.compare(value, double(0)) < 0
+    prefix_sign = "-" if neg else ("+" if sign == "+" else (" " if sign == " " else ""))
+    if Double.isInfinite(value):
+        body = "INF" if upper else "inf"
+        if kind == "%":
+            body = body + "%"
+        eff_fill = fill
+        eff_align = align
+        if len(eff_align) == 0:
+            if zero:
+                eff_fill = "0"
+                eff_align = "="
+            else:
+                eff_align = ">"
+        return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
+    mag = abs(value)
+    body = _format_double_finite(mag, alt, precision, kind)
+    if len(grouping) > 0:
+        split_at = _split_float_int_end(body)
+        j_body = cast(String, body)
+        int_part = j_body.substring(0, split_at)
+        rest = j_body.substring(split_at, j_body.length())
+        min_len = 0
+        if zero and len(align) == 0 and width > 0:
+            min_len = width - len(prefix_sign) - len(rest)
+        body = _group_digits(int_part, grouping, 3, min_len) + rest
+    eff_fill = fill
+    eff_align = align
+    if len(eff_align) == 0:
+        if zero and len(grouping) == 0:
+            eff_fill = "0"
+            eff_align = "="
+        else:
+            eff_align = ">"
+    return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
+
+
+def fmt_float_to_int(value: double) -> int:
+    if Double.isNaN(value) or Double.isInfinite(value):
+        raise IllegalArgumentException("cannot convert non-finite float to int")
+    return int(value)
 
 
 def submit(task: Runnable) -> None:

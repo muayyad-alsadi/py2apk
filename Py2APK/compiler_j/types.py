@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -365,15 +364,400 @@ _ESCAPE = str.maketrans({"_": "_u", "$": "_d", "/": "_s"})
 _UNESCAPE = {"u": "_", "d": "$", "s": "/"}
 
 
-def _format_pattern(spec: str) -> str | None:
-    """Return a Java format pattern for one supported Python spec."""
-    if spec == "s":
-        return "%s"
-    if re.fullmatch(r"(?:0\d+|\d+)?d", spec):
-        return "%" + spec
-    if re.fullmatch(r"(?:0\d+|\d+)?\.\d+f", spec):
-        return "%" + spec
-    return None
+_LOCALE = "Ljava/util/Locale;"
+_FORMAT_ALIGN = frozenset("<>=^")
+_FORMAT_SIGN = frozenset("+- ")
+_FORMAT_GROUPING = frozenset(",_")
+_FORMAT_INT_TYPES = frozenset({"", "d", "b", "o", "x", "X"})
+_FORMAT_FLOAT_TYPES = frozenset({"e", "E", "f", "F", "g", "G", "%"})
+_FORMAT_ALL_TYPES = _FORMAT_INT_TYPES | _FORMAT_FLOAT_TYPES | frozenset({"s", "c"})
+_PERCENT_FLAGS = frozenset("#0- +")
+_PERCENT_CONVERSIONS = frozenset("sradiuoxXeEfFgGc")
+_PERCENT_LENGTH_MODIFIERS = frozenset("hlL")
+
+
+@dataclass(frozen=True)
+class FormatSpec:
+    fill: str = " "
+    fill_explicit: bool = False
+    align: str = ""
+    sign: str = ""
+    alt: bool = False
+    zero: bool = False
+    width: int | None = None
+    width_expr: ast.expr | None = None
+    grouping: str = ""
+    precision: int | None = None
+    precision_expr: ast.expr | None = None
+    type_code: str = ""
+
+
+@dataclass(frozen=True)
+class FormatPlan:
+    kind: str
+    java_pattern: str | None = None
+    spec: FormatSpec = FormatSpec()
+
+
+@dataclass(frozen=True)
+class PercentSpec:
+    flags: str
+    width: int | None
+    precision: int | None
+    conversion: str
+
+
+@dataclass(frozen=True)
+class PercentPart:
+    literal: str | None = None
+    spec: PercentSpec | None = None
+
+
+def _merge_spec_tokens(
+    tokens: list[str | ast.FormattedValue] | tuple[str | ast.FormattedValue, ...],
+) -> list[str | ast.FormattedValue]:
+    merged: list[str | ast.FormattedValue] = []
+    for token in tokens:
+        if isinstance(token, str):
+            if not token:
+                continue
+            if merged and isinstance(merged[-1], str):
+                merged[-1] = merged[-1] + token
+            else:
+                merged.append(token)
+        else:
+            merged.append(token)
+    return merged
+
+
+def _nested_field_expr(field: ast.FormattedValue) -> ast.expr:
+    if field.conversion != -1 or field.format_spec is not None:
+        raise ValueError(
+            "nested format fields cannot have conversions or format specs"
+        )
+    return field.value
+
+
+class _SpecCursor:
+    def __init__(self, items: list[str | ast.FormattedValue]) -> None:
+        self.items = items
+        self.tok_idx = 0
+        self.pos = 0
+
+    def at_end(self) -> bool:
+        return self.tok_idx >= len(self.items)
+
+    def cur_str(self) -> str:
+        if self.tok_idx < len(self.items):
+            item = self.items[self.tok_idx]
+            if isinstance(item, str):
+                return item
+        return ""
+
+    def peek(self, offset: int = 0) -> str:
+        text = self.cur_str()
+        if self.pos + offset < len(text):
+            return text[self.pos + offset]
+        return ""
+
+    def advance(self, count: int) -> None:
+        self.pos += count
+        if self.pos >= len(self.cur_str()):
+            self.tok_idx += 1
+            self.pos = 0
+
+    def at_nested(self) -> bool:
+        return self.tok_idx < len(self.items) and isinstance(
+            self.items[self.tok_idx], ast.FormattedValue
+        )
+
+    def take_nested(self) -> ast.expr:
+        field = self.items[self.tok_idx]
+        if not isinstance(field, ast.FormattedValue):
+            raise TypeError("expected nested format field")
+        self.tok_idx += 1
+        self.pos = 0
+        return _nested_field_expr(field)
+
+    def take_digits(self) -> str:
+        start = self.pos
+        text = self.cur_str()
+        end = start
+        while end < len(text) and text[end].isascii() and text[end].isdigit():
+            end += 1
+        if end == start:
+            return ""
+        digits = text[start:end]
+        self.advance(end - start)
+        return digits
+
+    def take_int_or_nested(
+        self, label: str, *, required: bool
+    ) -> tuple[int | None, ast.expr | None]:
+        if self.at_nested():
+            expr = self.take_nested()
+            if self.peek(0).isascii() and self.peek(0).isdigit():
+                raise ValueError(
+                    f"nested {label} cannot be combined with literal digits"
+                )
+            return None, expr
+        digits = self.take_digits()
+        if not digits:
+            if required:
+                raise ValueError(f"format spec missing {label} after '.'")
+            return None, None
+        if self.at_nested():
+            raise ValueError(f"nested {label} cannot be combined with literal digits")
+        return int(digits), None
+
+
+def _parse_fill_align(cursor: _SpecCursor) -> tuple[str, bool, str]:
+    if cursor.at_nested():
+        return " ", False, ""
+    c0 = cursor.peek(0)
+    c1 = cursor.peek(1)
+    if c0 and c1 in _FORMAT_ALIGN:
+        cursor.advance(2)
+        return c0, True, c1
+    if c0 in _FORMAT_ALIGN:
+        cursor.advance(1)
+        return " ", False, c0
+    return " ", False, ""
+
+
+def _parse_format_spec(
+    tokens: list[str | ast.FormattedValue] | tuple[str | ast.FormattedValue, ...],
+) -> FormatSpec:
+    """Parse Python's format spec mini-language with optional nested width/precision."""
+    items = _merge_spec_tokens(tokens)
+    if not items:
+        return FormatSpec()
+    cursor = _SpecCursor(items)
+    fill, fill_explicit, align = _parse_fill_align(cursor)
+    sign = cursor.peek(0) if cursor.peek(0) in _FORMAT_SIGN else ""
+    if sign:
+        cursor.advance(1)
+    if cursor.peek(0) == "z":
+        raise ValueError("format spec 'z' option is not supported")
+    alt = cursor.peek(0) == "#"
+    if alt:
+        cursor.advance(1)
+    zero = cursor.peek(0) == "0"
+    if zero:
+        cursor.advance(1)
+    width, width_expr = cursor.take_int_or_nested("width", required=False)
+    grouping = cursor.peek(0) if cursor.peek(0) in _FORMAT_GROUPING else ""
+    if grouping:
+        cursor.advance(1)
+    precision: int | None = None
+    precision_expr: ast.expr | None = None
+    if cursor.peek(0) == ".":
+        cursor.advance(1)
+        precision, precision_expr = cursor.take_int_or_nested(
+            "precision", required=True
+        )
+    type_code = ""
+    if not cursor.at_end():
+        if cursor.at_nested():
+            raise ValueError(
+                "nested format fields are only supported for width and precision"
+            )
+        ch = cursor.peek(0)
+        if ch == "n":
+            raise ValueError("format spec type 'n' is not supported")
+        if ch in _FORMAT_ALL_TYPES:
+            type_code = ch
+            cursor.advance(1)
+    if not cursor.at_end():
+        if cursor.at_nested():
+            raise ValueError(
+                "nested format fields are only supported for width and precision"
+            )
+        rest = cursor.cur_str()[cursor.pos :]
+        raise ValueError(f"invalid format spec near {rest!r}")
+    if zero and not fill_explicit:
+        fill = "0"
+    return FormatSpec(
+        fill=fill,
+        fill_explicit=fill_explicit,
+        align=align,
+        sign=sign,
+        alt=alt,
+        zero=zero,
+        width=width,
+        width_expr=width_expr,
+        grouping=grouping,
+        precision=precision,
+        precision_expr=precision_expr,
+        type_code=type_code,
+    )
+
+
+def _plan_str_spec(spec: FormatSpec) -> FormatPlan:
+    if spec.type_code not in {"", "s"}:
+        raise ValueError(f"unknown format code {spec.type_code!r} for str")
+    if spec.sign:
+        raise ValueError("sign not allowed in string format specifier")
+    if spec.alt:
+        raise ValueError("alternate form (#) not allowed in string format specifier")
+    if spec.grouping:
+        raise ValueError(f"cannot specify {spec.grouping!r} with str")
+    if spec.align == "=":
+        raise ValueError("'=' alignment not allowed in string format specifier")
+    if (
+        not spec.fill_explicit
+        and not spec.align
+        and not spec.zero
+        and spec.width is None
+        and spec.width_expr is None
+        and spec.precision is None
+        and spec.precision_expr is None
+    ):
+        return FormatPlan(kind="java", java_pattern="%s", spec=spec)
+    return FormatPlan(kind="fmt_str", spec=spec)
+
+
+def _plan_int_spec(spec: FormatSpec, descriptor: str) -> FormatPlan:
+    if spec.type_code == "c":
+        if spec.sign:
+            raise ValueError("sign not allowed with integer format specifier 'c'")
+        if spec.alt:
+            raise ValueError("alternate form (#) not allowed with 'c'")
+        if spec.zero:
+            raise ValueError("zero padding not allowed with 'c'")
+        if spec.grouping:
+            raise ValueError(f"cannot specify {spec.grouping!r} with 'c'")
+        if spec.align == "=":
+            raise ValueError("'=' alignment not allowed with 'c'")
+        if spec.precision is not None or spec.precision_expr is not None:
+            raise ValueError("precision not allowed with 'c'")
+        return FormatPlan(kind="fmt_char", spec=spec)
+    if spec.type_code in _FORMAT_FLOAT_TYPES:
+        return FormatPlan(kind="fmt_float", spec=spec)
+    if spec.type_code not in _FORMAT_INT_TYPES:
+        raise ValueError(f"unknown format code {spec.type_code!r} for int")
+    if spec.precision is not None or spec.precision_expr is not None:
+        raise ValueError("precision not allowed in integer format specifier")
+    if spec.grouping == "," and spec.type_code in {"b", "o", "x", "X"}:
+        raise ValueError(f"cannot specify ',' with {spec.type_code!r}")
+    if (
+        descriptor == "I"
+        and spec.type_code in {"", "d"}
+        and spec.width_expr is None
+        and not spec.alt
+        and not spec.grouping
+        and not spec.fill_explicit
+        and spec.align in {"", ">", "<"}
+        and not (spec.zero and spec.align)
+    ):
+        flags = ""
+        if spec.align == "<":
+            flags += "-"
+        if spec.sign in {"+", " "}:
+            flags += spec.sign
+        if spec.zero and not spec.align:
+            flags += "0"
+        width_text = "" if spec.width is None else str(spec.width)
+        return FormatPlan(kind="java", java_pattern=f"%{flags}{width_text}d", spec=spec)
+    return FormatPlan(kind="fmt_int", spec=spec)
+
+
+def _plan_float_spec(spec: FormatSpec) -> FormatPlan:
+    if spec.type_code not in (_FORMAT_FLOAT_TYPES | {""}):
+        raise ValueError(f"unknown format code {spec.type_code!r} for float")
+    return FormatPlan(kind="fmt_float", spec=spec)
+
+
+def _plan_format_spec(spec: FormatSpec, descriptor: str) -> FormatPlan:
+    """Validate a parsed FormatSpec against a JVM descriptor and return a lowering plan."""
+    if descriptor == _STRING:
+        return _plan_str_spec(spec)
+    if descriptor in {"I", "Z"}:
+        return _plan_int_spec(spec, descriptor)
+    if descriptor in {"F", "D"}:
+        return _plan_float_spec(spec)
+    if descriptor == "null":
+        raise ValueError("non-empty format spec is not supported for None")
+    raise ValueError(f"format spec is not supported for type {descriptor}")
+
+
+def _parse_percent_template(template: str) -> list[PercentPart]:
+    """Parse a Python literal '%' formatting template into literal and spec parts."""
+    parts: list[PercentPart] = []
+    literal_buf: list[str] = []
+    index = 0
+    length = len(template)
+
+    def flush_literal() -> None:
+        if literal_buf:
+            parts.append(PercentPart(literal="".join(literal_buf)))
+            literal_buf.clear()
+
+    while index < length:
+        ch = template[index]
+        if ch != "%":
+            literal_buf.append(ch)
+            index += 1
+            continue
+        index += 1
+        if index >= length:
+            raise ValueError("incomplete format at end of template")
+        if template[index] == "%":
+            literal_buf.append("%")
+            index += 1
+            continue
+        flush_literal()
+        if template[index] == "(":
+            raise ValueError("mapping keys in percent formatting are not supported")
+        flag_chars: list[str] = []
+        while index < length and template[index] in _PERCENT_FLAGS:
+            flag_chars.append(template[index])
+            index += 1
+        width: int | None = None
+        if index < length and template[index] == "*":
+            raise ValueError("'*' width in percent formatting is not supported")
+        w_start = index
+        while index < length and template[index].isascii() and template[index].isdigit():
+            index += 1
+        if index > w_start:
+            width = int(template[w_start:index])
+        precision: int | None = None
+        if index < length and template[index] == ".":
+            index += 1
+            if index < length and template[index] == "*":
+                raise ValueError("'*' precision in percent formatting is not supported")
+            p_start = index
+            while (
+                index < length
+                and template[index].isascii()
+                and template[index].isdigit()
+            ):
+                index += 1
+            precision = int(template[p_start:index]) if index > p_start else 0
+        if index < length and template[index] in _PERCENT_LENGTH_MODIFIERS:
+            raise ValueError("length modifiers in percent formatting are not supported")
+        if index >= length:
+            raise ValueError("incomplete format at end of template")
+        conv = template[index]
+        index += 1
+        if conv == "b":
+            raise ValueError("'%b' is not supported in percent formatting")
+        if conv not in _PERCENT_CONVERSIONS:
+            raise ValueError(f"unsupported percent format conversion {conv!r}")
+        parts.append(
+            PercentPart(
+                spec=PercentSpec(
+                    flags="".join(flag_chars),
+                    width=width,
+                    precision=precision,
+                    conversion=conv,
+                )
+            )
+        )
+    flush_literal()
+    return parts
+
+
 
 
 def _listed_element(node: ast.expr) -> ast.expr | None:
