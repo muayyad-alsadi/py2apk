@@ -1582,6 +1582,30 @@ class SocketLoweringTests(unittest.TestCase):
                 finally:
                     catalog.close()
 
+    def test_disambiguates_root_and_packaged_class_output_filenames(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary) / "app"
+            src = project / "src"
+            pkg = src / "pkg"
+            pkg.mkdir(parents=True)
+            _ = (project / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _ = (src / "Foo.py").write_text(
+                'class Foo:\n    def tag(self) -> str:\n        return "root"\n',
+                encoding="utf-8",
+            )
+            _ = (pkg / "mod.py").write_text(
+                'def helper() -> int:\n    return 1\n\nclass Foo:\n    def tag(self) -> str:\n        return "pkg"\n',
+                encoding="utf-8",
+            )
+            _alias_catalog(project / "jars.db")
+            self.assertEqual(compile_project(project), 0)
+            out = project / ".py2apk" / "j"
+            root_j = (out / "Foo.j").read_text(encoding="utf-8")
+            pkg_j = (out / "pkg" / "pkg$mod$Foo.j").read_text(encoding="utf-8")
+            self.assertIn(".class public Foo", root_j)
+            self.assertIn(".class public pkg/mod/Foo", pkg_j)
+            self.assertFalse((out / "pkg" / "Foo.j").exists())
+
     def test_jvm_round_trip_socket_loopback(self) -> None:
         import subprocess
 
