@@ -80,7 +80,8 @@ that unblocks the pending `socket` goal and exception error subclasses.
 
 - [x] Update `docs/covered.md` for constructor chaining, direct base
       resolution, implicit no-arg validation, and keyword/default arguments.
-      Update `ROADMAP.md` where it lists this blocker. Leave `URLError` and
+      `ROADMAP.md` needs no edit: no line in it names this blocker. Its one
+      `urllib-errors` line is still true. Leave `URLError` and
       `HTTPError` out of scope in `docs/not-covered.md`; this goal only
       removes their constructor blocker.
 - [x] Run `ripwire . --quality-delta --legend=compact` and

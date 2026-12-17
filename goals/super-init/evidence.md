@@ -31,28 +31,58 @@ Verdict: PASS
     table tests, runtime catalog `gaierror(UnknownHostException)` checks,
     and a JVM `-Xverify:all` round-trip test for `CustomError(Exception)`
     and `py2apk.Error`.
+- Review fixes for PR #12:
+  - `_super_init_error` in `Py2APK/compiler_j/module.py` checks the position
+    of each `super().__init__` call before implicit validation. A misplaced
+    call now gets the placement error at its own line. This includes nested
+    functions, which failed before with `unsupported statement FunctionDef`.
+  - `super(Cls, self).__init__` now gets its own error message.
+  - `_validate_implicit_super_init` now calls `_direct_constructor`. That
+    helper is the one place that builds the direct base constructor.
+  - `_validate_implicit_super_init` skips `java/lang/Object`.
+    `tests/test_cli_compile_command.py` failed at `65b40e0` without this:
+    its `jars.db` is empty, and the check read a missing `methods` table.
+  - New tests cover generator, context manager, async, and async generator
+    bodies, `super(Cls, self)`, nested functions, the API level of an
+    implicit call, and the constructors in `ty-stubs/java/net.pyi` and
+    `ty-stubs/java/io.pyi`.
 - Phase 3:
   - Updated `docs/covered.md` with constructor chaining, direct base
     resolution, keyword/default arguments, and implicit no-arg validation.
     Left `URLError` and `HTTPError` out of scope in `docs/not-covered.md`.
+  - Removed `super()` from the list of positional-only calls in
+    `docs/not-covered.md`, because keyword arguments compile there.
+  - `ROADMAP.md` has no change. A search for `super`, `constructor`,
+    `__init__`, `UnknownHost`, and `URLError` found no line that lists this
+    blocker.
 
 ## Verification Results
 
-- `python3 -m unittest discover -s tests -p test_super_init.py -v`:
-  Ran 7 tests in 4.836s — OK (including JVM `-Xverify:all` round-trip).
+These results are from 2026-12-18, after the review fixes.
+
+- `python3 -m unittest discover -s tests -p test_super_init.py`:
+  Ran 11 tests in 3.805s — OK (including JVM `-Xverify:all` round-trip).
 - `just check`: `ty check --error-on-warning Py2APK tests` — All checks passed!
 - `just lint`: `ruff check .` — All checks passed!
-- `python3 -m unittest discover -s tests -v`: 228/229 passed in parallel
-  run; the 1 transient `test_urlopen.py` failure was caused by a concurrent
-  worktree overwriting `~/.cache/py2apk/stdlib_j/urllib/request.j`, and
-  re-running `touch Py2APK/stdlib && python3 -m unittest discover -s tests -p test_urlopen.py -v`
-  passed 6/6 (OK).
+- `python3 -m unittest discover -s tests -v`: Ran 233 tests in 60.494s — OK.
 - `ripwire . --quality-delta --legend=compact`: `gating="0"`, exit 0.
-- `ripwire . --doc-drift --legend=compact`: `drift="0"`, `clean="57"` of
-  57 docs, exit 0.
-- `sila facts verify`: exit 0, 56 / 56 blocks verified (100% integrity).
+  `_type_of_call` went from complexity 25 back to 22, its value on `main`.
+- `ripwire . --doc-drift --legend=compact`: `drift="0"`, `clean="58"` of
+  58 docs.
+- `sila facts verify`: exit 0, 62 / 62 blocks verified (100% integrity).
 
 ## Memory Writes
+
+The `sila/memory-writes/v1` schema has no field for the first two facts, so
+they are here:
+
+- Briefing: `sila prime` ran at 2026-12-18T00:36:12+03:00, exit 0. This is
+  the review session. The time of the first session was not recorded.
+- `sila facts verify` ran at 2026-12-18T00:36:14+03:00, exit 0. Violation
+  delta: 0. The ledger was intact with 61 of 61 blocks before the lesson
+  below, and intact with 62 of 62 blocks after it.
+- Lesson `fact_f68595ed` is grounded to `Py2APK/compiler_j/calls.py` and
+  `tests/test_cli_compile_command.py`.
 
 ```json
 {
@@ -64,16 +94,18 @@ Verdict: PASS
   "recall": [
     {"query": "super().__init__ constructor java base", "matches": 5},
     {"query": "invokespecial <init> super", "matches": 5},
-    {"query": "super().__init__ UnknownHostException", "matches": 1}
+    {"query": "super().__init__ UnknownHostException", "matches": 1},
+    {"query": "super().__init__ first statement of __init__ placement", "matches": 5},
+    {"query": "no such table: methods", "matches": 5}
   ],
   "memos": [],
-  "lessons": [],
+  "lessons": [{"id": "fact_f68595ed"}],
   "cases": [{"id": "fact_ecf6ef41"}],
   "facts_verify": {
     "exit_code": 0
   },
   "handoff": {
-    "id": "hoff_c7042433b565"
+    "id": "hoff_4aae6e63932a"
   }
 }
 ```
