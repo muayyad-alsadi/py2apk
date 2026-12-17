@@ -1,0 +1,72 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "socket",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "0cfccfa10be5e4a20ea9dbea061749d4fc3d1e504097d4cadf33cc5a5ccb7076",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "63bdf00f7ae9c3d6931c8a588971c804c96a6f361fe9ced9b11b02bb0b3dea82",
+    "paths": [
+      {
+        "path": "Py2APK/stdlib/_socket.py",
+        "kind": "file",
+        "hash": "a33db144d0a082777747700cb242c8970653548f904a445758d31dfebcf171eb"
+      },
+      {
+        "path": "Py2APK/stdlib/socket.py",
+        "kind": "file",
+        "hash": "ccccf2f25597a690e2f4428b0c24f9f98c839c4163bd9576ea765f5df86c8573"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "ecbd1d5d90d7cc4ed1ca73c5e0c008d7a0e5704321b6c9200ea827ac7ddf0bec"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "39f03fc127821becaf216e7ece73b8a2fa2e89b2a444163319263fdf75440e06"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "bc7fca62292c311dd8a9f302623d55e7ed952f9d0e7538122b5c2133d7b66116"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/test_cli_compile_stdlib.py",
+        "kind": "file",
+        "hash": "73b1b73a6445dcf5f5bfa00968013f88c5b331ec4e3f9a51ddc4f35318248bc3"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.4",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.2",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-17T18:28:58Z"
+}

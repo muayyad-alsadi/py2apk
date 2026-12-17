@@ -28,11 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 11
-- 🟡 **Ready to Execute (Pending)**: 6 (5 independent ⚡, 1 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 5 (5 independent ⚡, 0 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 2
-- 🟢 **Implemented**: 3 (1 verified 📜, 2 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 4 (1 verified 📜, 3 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 56/154 completed (36%)
+- 📋 **Execution Tasks Progress**: 65/154 completed (42%)
 
 ---
 
@@ -40,7 +40,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`socket`](socket/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#3)` | Deps met: byte-arrays, module-constants | Hook import _socket onto java.net — `Py2APK/stdlib/_socket.py` is the `import _socket` hook. It calls `java.net.Inet... | `/goal goals/socket/goal.md` |
 | [`r8-keep-rules`](r8-keep-rules/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#15)` | - | Generate R8 keep rules from the Android manifest — Add deterministic R8 keep-rule generation for Py2APK projects. Parse the project... | `/goal goals/r8-keep-rules/goal.md` |
 | [`super-init`](super-init/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#17)` | - | Support super().__init__ on Java base classes — Allow a project `__init__` to call `super().__init__(...)` as its first statemen... | `/goal goals/super-init/goal.md` |
 | [`function-defaults`](function-defaults/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#18)` | - | Support default parameter values on functions and methods — Support trailing literal default parameter values on project functions, methods,... | `/goal goals/function-defaults/goal.md` |
@@ -55,6 +54,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
+| [`socket`](socket/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `df9f8ca` |
 | [`promise-runtime`](promise-runtime/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4a45a5c` |
 | [`async-await-trivial`](async-await-trivial/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4b1d03f` |
-| [`async-await-advanced`](async-await-advanced/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `9e3166c` |
+| [`async-await-advanced`](async-await-advanced/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `9e3166c` |
