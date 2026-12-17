@@ -1,6 +1,6 @@
 {
   "goal_slug": "r8-keep-rules",
-  "certified_at": "2026-12-17T20:24:55.010949968Z",
+  "certified_at": "2026-12-17T21:25:12.771651505Z",
   "certified_by": "agent",
   "evidence_file": "goals/r8-keep-rules/evidence.md",
   "note": "certified from review document: evidence.md",
@@ -8,7 +8,7 @@
   "facts_passed": 1,
   "facts_total": 1,
   "evidence_kind": "review_document",
-  "commit_sha": "2619b9e4987d7d513f201279eee53564cec844ed",
+  "commit_sha": "5499a35c1980a8db7948ca02b6db54eb57a819f0",
   "memory_required": true,
   "memory_verified": true,
   "memory": {
