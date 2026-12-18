@@ -81,8 +81,8 @@ These results are from 2026-12-18, after the rebase on `main`.
 - `just check`: `ty check --error-on-warning Py2APK tests` — All checks passed!
 - `just lint`: `ruff check .` — All checks passed!
 - `python3 -m unittest discover -s tests`: Ran 282 tests in 91.075s — OK.
-- `ripwire . --quality-delta=origin/main --legend=compact`: `gating="0"`,
-  exit 0.
+- `ripwire . --quality-delta=origin/main..HEAD --legend=compact`:
+  `gating="0"`, exit 0.
 - `ripwire . --doc-drift --legend=compact`: `drift="0"`, `clean="62"`.
 - `sila facts verify`: exit 0.
 
