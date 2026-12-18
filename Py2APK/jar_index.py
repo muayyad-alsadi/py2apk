@@ -107,16 +107,18 @@ def api_database_path(jar_path: Path) -> Path:
     return jar_path.resolve().with_suffix(".api.sqlite")
 
 
-def api_table_version(database_path: Path) -> int:
+def api_table_version(database_path: Path, *, timeout: float = 5.0) -> int:
     """Return the SQLite ``user_version`` marker of ``database_path``.
 
     A missing file, a file without a stamp, or a file that is not a SQLite
     database reads as 0, so the caller rebuilds it. A locked file or a
     file that cannot be opened raises ``sqlite3.OperationalError``.
+    ``timeout`` is the SQLite busy timeout in seconds. A lock that lasts
+    longer raises ``sqlite3.OperationalError``.
     """
     if not database_path.is_file():
         return 0
-    connection = sqlite3.connect(database_path)
+    connection = sqlite3.connect(database_path, timeout=timeout)
     try:
         row = connection.execute("PRAGMA user_version").fetchone()
     except sqlite3.OperationalError:

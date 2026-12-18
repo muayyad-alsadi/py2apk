@@ -903,7 +903,16 @@ class ApiLevelTests(unittest.TestCase):
             )
 
 
+def _stamp_api_table(database: Path) -> None:
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        _ = connection.execute("PRAGMA user_version = 3")
+
+
 class ApiTableVersionTests(unittest.TestCase):
+    def _assert_open_fails(self, database: Path, timeout: float = 5.0) -> None:
+        with self.assertRaises(sqlite3.OperationalError):
+            _ = api_table_version(database, timeout=timeout)
+
     def test_missing_or_unstamped_table_reads_as_zero(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -925,15 +934,24 @@ class ApiTableVersionTests(unittest.TestCase):
     def test_unopenable_file_raises(self) -> None:
         with TemporaryDirectory() as temporary:
             locked = Path(temporary) / "locked.api.sqlite"
-            connection = sqlite3.connect(locked)
-            _ = connection.execute("PRAGMA user_version = 3")
-            connection.close()
+            _stamp_api_table(locked)
             locked.chmod(0)
             try:
-                with self.assertRaises(sqlite3.OperationalError):
-                    _ = api_table_version(locked)
+                self._assert_open_fails(locked)
             finally:
                 locked.chmod(0o600)
+
+    def test_table_locked_by_another_connection_raises(self) -> None:
+        with TemporaryDirectory() as temporary:
+            database = Path(temporary) / "busy.api.sqlite"
+            _stamp_api_table(database)
+            writer = sqlite3.connect(database)
+            _ = writer.execute("BEGIN EXCLUSIVE")
+            try:
+                self._assert_open_fails(database, timeout=0.01)
+            finally:
+                writer.rollback()
+                writer.close()
 
 
 class ApiLevelCacheRebuildTests(unittest.TestCase):
