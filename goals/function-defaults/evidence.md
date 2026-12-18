@@ -35,6 +35,11 @@ Verdict: PASS
 
 ## Verification Results
 
+- Verification follow-up (commit 4927e6c, 2026-12-18): the indexer now
+  rejects an invalid `@dataclass` field default with the same located error
+  as the compiler, so a cross-file caller no longer compiles. Test:
+  `test_cross_file_invalid_defaults_rejected_by_indexer` (`dataclass_field`).
+  Full suite after the change: 234 tests, OK.
 - `just check`: exit 0, `ty check --error-on-warning Py2APK tests` passed.
 - `just lint`: exit 0, `ruff check .` passed.
 - `PYTHONPATH=tests python3 -m unittest tests.test_function_defaults tests.test_urlopen -v`:
