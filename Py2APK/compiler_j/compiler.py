@@ -16,7 +16,12 @@ from Py2APK.compiler_j.generators import _GeneratorsMixin
 from Py2APK.compiler_j.lambdas import _LambdasMixin
 from Py2APK.compiler_j.loops import _LoopsMixin
 from Py2APK.compiler_j.module import _ModuleMixin
-from Py2APK.compiler_j.types import JasminCompilerError, LocalType, _project_root
+from Py2APK.compiler_j.types import (
+    JasminCompilerError,
+    LocalType,
+    _DefaultValueError,
+    _project_root,
+)
 from Py2APK.jar_index import JarCatalog
 
 
@@ -57,7 +62,10 @@ def compile_py2j(
 
     compiler = _Compiler(source, output, tree, catalog, project, min_api)
     compiler.project_root = _project_root(source)
-    jasmin = compiler.emit()
+    try:
+        jasmin = compiler.emit()
+    except _DefaultValueError as exc:
+        raise exc.located(source) from exc
     output.parent.mkdir(parents=True, exist_ok=True)
     _ = output.write_text(jasmin, encoding="utf-8")
     written = [output]

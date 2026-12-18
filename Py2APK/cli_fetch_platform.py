@@ -12,7 +12,14 @@ import defusedxml.ElementTree as ET
 import yaml
 
 from Py2APK.downloader import download_files, require_http_url
-from Py2APK.jar_index import api_database_path, index_jar, write_api_table
+from Py2APK.jar_index import (
+    API_CLASS_MEMBER,
+    API_TABLE_VERSION,
+    api_database_path,
+    api_table_version,
+    index_jar,
+    write_api_table,
+)
 
 REPOSITORY = "https://dl.google.com/android/repository/"
 REPOSITORY_INDEX = REPOSITORY + "repository2-3.xml"
@@ -55,14 +62,14 @@ def fetch_platform(project_root: Path, cache: Path | None = None) -> Path:
         partial = jar_path.with_name("android.jar.part")
         _ = partial.write_bytes(payload)
         partial.replace(jar_path)
-    if not api_database_path(jar_path).is_file():
+    if api_table_version(api_database_path(jar_path)) != API_TABLE_VERSION:
         _write_api_table(api, destination, jar_path)
     _ = index_jar(jar_path)
     return jar_path
 
 
 def api_levels_from_xml(payload: bytes) -> list[tuple[str, str, int]]:
-    """Return ``(owner, member, since)`` for each method and field in ``api-versions.xml``."""
+    """Return ``(owner, member, since)`` for classes, methods, and fields in ``api-versions.xml``."""
     root = ET.fromstring(payload)
     rows: list[tuple[str, str, int]] = []
     for element in root.iter("class"):
@@ -70,6 +77,8 @@ def api_levels_from_xml(payload: bytes) -> list[tuple[str, str, int]]:
         class_since = element.get("since")
         if owner is None:
             continue
+        if class_since is not None:
+            rows.append((owner, API_CLASS_MEMBER, int(class_since)))
         for child in element:
             if child.tag not in {"method", "field"}:
                 continue

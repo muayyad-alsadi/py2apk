@@ -18,6 +18,7 @@ class _MethodSignature:
     opcode: str = "invokevirtual"
     owner: str = ""
     parameter_names: tuple[str, ...] = ()
+    parameter_defaults: dict[str, ast.Constant] = field(default_factory=dict)
 
     @property
     def descriptor(self) -> str:
@@ -94,23 +95,138 @@ def _match_numeric_literal(
     return None
 
 
+# Descriptors whose default must be a literal of one exact Python type.
+_NAMED_DEFAULT_TYPES: dict[str, tuple[type, str]] = {
+    "Z": (bool, "bool"),
+    _STRING: (str, "str"),
+}
+
+
+class _DefaultValueError(JasminCompilerError):
+    """A parameter default the compiler cannot record, with its AST node."""
+
+    def __init__(self, node: ast.AST, reason: str) -> None:
+        super().__init__(reason)
+        self.node = node
+        self.reason = reason
+
+    def located(self, source: Path) -> JasminCompilerError:
+        """Return the same error with the ``source:line`` prefix."""
+        line = getattr(self.node, "lineno", "?")
+        return JasminCompilerError(f"{source}:{line}: {self.reason}")
+
+
+def _typed_literal(
+    raw: object, descriptor: str, *, negate: bool
+) -> tuple[ast.Constant | None, str]:
+    if raw is None:
+        return None, "None default parameter values are unsupported"
+    if isinstance(raw, bytes):
+        return None, "bytes default parameter values are unsupported"
+    named = _NAMED_DEFAULT_TYPES.get(descriptor)
+    if named is not None and not negate:
+        expected, label = named
+        if isinstance(raw, expected) and isinstance(raw, bool | str):
+            return ast.Constant(raw), ""
+        return None, f"default value for {label} parameter must be a {label} literal"
+    if isinstance(raw, bool):
+        return None, f"bool literal does not match parameter type {descriptor}"
+    matched = _match_numeric_literal(raw, descriptor, negate=negate)
+    if matched is None:
+        return None, f"default literal does not match parameter type {descriptor}"
+    return matched, ""
+
+
+def _default_literal(
+    value: ast.expr, descriptor: str
+) -> tuple[ast.Constant | None, str | None]:
+    """Return the literal default for ``descriptor``, or ``None`` and a reason.
+
+    This is the one literal rule for parameter and dataclass field defaults.
+    """
+    if descriptor not in _DATACLASS_FIELD_TYPES:
+        return None, f"unsupported default parameter type {descriptor}"
+    literal = value
+    negate = False
+    if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.USub):
+        literal = value.operand
+        negate = True
+    if not isinstance(literal, ast.Constant):
+        return None, "default parameter value must be a literal constant"
+    matched, reason = _typed_literal(literal.value, descriptor, negate=negate)
+    if matched is None:
+        return None, reason
+    return ast.copy_location(matched, value), None
+
+
 def _dataclass_default_constant(
     value: ast.expr, descriptor: str
 ) -> ast.Constant | None:
-    if (
-        isinstance(value, ast.UnaryOp)
-        and isinstance(value.op, ast.USub)
-        and isinstance(value.operand, ast.Constant)
+    constant, _reason = _default_literal(value, descriptor)
+    return constant
+
+
+def _dataclass_default_message(name: str) -> str:
+    """Return the error text for a dataclass field default that is not valid."""
+    return f"dataclass default for {name!r} must be a matching literal"
+
+
+def _parameter_default_map(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    descriptors: dict[str, str],
+    *,
+    has_self: bool,
+) -> dict[str, ast.Constant]:
+    """Return the checked trailing defaults of ``function`` by parameter name.
+
+    ``descriptors`` maps each annotated parameter name to its JVM descriptor.
+    Defaults of positional-only parameters are left to the caller's check.
+    Raise ``_DefaultValueError`` for a default the compiler cannot record.
+    """
+    arguments = function.args.args
+    raw_defaults = function.args.defaults
+    count = min(len(arguments), len(raw_defaults))
+    if count == 0:
+        return {}
+    start = len(arguments) - count
+    if has_self and start == 0:
+        raise _DefaultValueError(
+            raw_defaults[-count], "default value on 'self' is unsupported"
+        )
+    defaults: dict[str, ast.Constant] = {}
+    for argument, expr in zip(
+        arguments[start:], raw_defaults[-count:], strict=True
     ):
-        return _match_numeric_literal(value.operand.value, descriptor, negate=True)
-    if not isinstance(value, ast.Constant):
+        descriptor = descriptors.get(argument.arg)
+        if descriptor is None:
+            continue
+        constant, reason = _default_literal(expr, descriptor)
+        if constant is None:
+            raise _DefaultValueError(
+                expr, f"default for parameter {argument.arg!r}: {reason}"
+            )
+        defaults[argument.arg] = constant
+    return defaults
+
+
+def _project_constructor(
+    project: dict[str, LocalType], owner: str
+) -> _MethodSignature | None:
+    """Return the own constructor of project class ``owner``, with defaults.
+
+    Return ``None`` when ``owner`` is not a project class.
+    """
+    local = project.get(owner)
+    if local is None:
         return None
-    raw = value.value
-    if descriptor == "Z":
-        return ast.Constant(raw) if isinstance(raw, bool) else None
-    if descriptor == _STRING:
-        return ast.Constant(raw) if isinstance(raw, str) else None
-    return _match_numeric_literal(raw, descriptor, negate=False)
+    return _MethodSignature(
+        local.constructor,
+        "V",
+        "invokespecial",
+        owner,
+        local.constructor_names,
+        dict(local.constructor_defaults),
+    )
 
 
 def _module_constant_literal(

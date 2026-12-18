@@ -187,6 +187,8 @@ _RUNTIME_EXTRA_METHODS = (
     ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
     *_RUNTIME_FORMAT_METHODS,
     *_RUNTIME_DECIMAL_METHODS,
+    ("java/net/URLConnection", "setConnectTimeout", "I", "V", 0, "invokevirtual"),
+    ("java/net/URLConnection", "setReadTimeout", "I", "V", 0, "invokevirtual"),
 )
 
 _RUNTIME_SOCKET_METHODS = (

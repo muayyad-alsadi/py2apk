@@ -47,6 +47,15 @@ Module-level constant assignments accept only annotated `int`, `bool`,
 non-literal initializers, duplicate constant names, constant
 reassignment, and cross-module constant re-exports stay rejected.
 
+Default parameter values on project functions, methods, and
+constructors accept only trailing `int`, `float`, `bool`, and `str`
+literals (including unary `-` on numbers). Non-literal defaults, names,
+calls, expressions, mutable or container defaults, `bytes`, `None`,
+`double`/`long`/class/array/generic defaults, defaults on `self`,
+keyword-only parameters, positional-only parameters, `*args`,
+`**kwargs`, and default filling on Java catalog methods or lambdas stay
+rejected.
+
 ## Expressions the subset rejects
 
 ```python
@@ -172,10 +181,11 @@ TCP client `socket` (`with`, `connect`, `send`, `recv(size)`, `close`,
 `settimeout(seconds: int)`). `recv` flags, `settimeout` `float`/`None`/
 non-blocking `0`, `bind`, `listen`, `accept`, UDP, `makefile`, and
 `ssl` stay out of scope.
-`urllib.request.urlopen` is the shipped GET slice; `Request`, POST
-(`data=`), auth, cookies, handlers, `timeout=`, `URLError`,
-`HTTPError`, `read(n)`, two-argument `headers.get`, `http.client`, and
-`ssl` stay out of scope. OkHttp in the weather sample is a dependency
+`urllib.request.urlopen` is the shipped GET slice (with `timeout=` in
+milliseconds, `0` for no timeout); `Request`, POST (`data=`), auth,
+cookies, handlers, `URLError`, `HTTPError`, `read(n)`, two-argument
+`headers.get`, `http.client`, and `ssl` stay out of scope. OkHttp in
+the weather sample is a dependency
 the project imported, not that lowering. kotlin-stdlib is only for an
 API `java.net` cannot express cleanly. `aiohttp` is the example, and
 it is not a builtin.
@@ -245,11 +255,11 @@ declared, and `private` and `final` are not emitted.
 
 ## API levels not checked
 
-The `minSdkVersion` check does not cover:
+The `minSdkVersion` check covers invokes, catalog static field reads
+(`getstatic`), and platform class references. It does not cover:
 
-- Field reads (`getstatic` and `getfield`). A field newer than
-  `minSdkVersion` still compiles.
-- Class-only references, where no member of a newer class is invoked.
+- Catalog instance field reads (`getfield` is not emitted for catalog
+  fields).
 - Extension SDK levels (`<sdk id=... shortname=...-ext>`).
 - `deprecated` and `removed` diagnostics.
 - A separate `compileSdkVersion`.

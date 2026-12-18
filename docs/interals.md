@@ -26,12 +26,18 @@ used by the bundled templates. Android and library signatures come from
 
 API levels live in `android.api.sqlite` beside the cached `android.jar`,
 built by `fetch_platform` from `data/api-versions.xml` in the platform zip.
-`write_project_database` merges that table into `jars.db` as `api_levels`
-for platform rows only. `compile_project` reads `minSdkVersion` once from
-`apktool.yml` and passes it to `compile_py2j`, where `_find_method` rejects
-a catalog member whose `since` exceeds it. `ensure_stdlib_jasmin` compiles
-the shared stdlib with the check off. Staleness includes `apktool.yml`'s
-mtime, so lowering `minSdkVersion` rebuilds the `.j` outputs.
+Class introduction levels use the reserved member key `API_CLASS_MEMBER`
+(`<class>`), and `write_api_table` stamps SQLite `PRAGMA user_version` with
+`API_TABLE_VERSION` so `fetch_platform` rebuilds stale cached API tables
+from the cached platform zip without network access. `write_project_database`
+merges that table into `jars.db` as `api_levels` for platform rows only
+(older project `jars.db` files gain class rows after `py2apk fetch_jars`).
+`compile_project` reads `minSdkVersion` once from `apktool.yml` and passes
+it to `compile_py2j`, where `_find_method`, `_attribute`, `_type_of_attribute`,
+and `_resolve_type_name` reject catalog invokes, static field reads, and
+platform class references whose `since` exceeds it. `ensure_stdlib_jasmin`
+compiles the shared stdlib with the check off. Staleness includes
+`apktool.yml`'s mtime, so lowering `minSdkVersion` rebuilds the `.j` outputs.
 
 Command implementations follow `Py2APK/cli_<COMMAND>.py`; `Py2APK/cli.py`
 contains only argument parsing and dispatch. The current modules are
@@ -96,6 +102,20 @@ a single input and output path.
 
 Timestamp checks are only a rebuild optimization. Missing `.py2apk` files
 must always be regenerated. Authored files stay at the project root.
+
+## R8 keep rules
+
+`Py2APK/r8_rules.py` parses `AndroidManifest.xml` with `defusedxml` and writes
+sorted `-keep class <name> { *; }` rules to `.py2apk/r8.pro`.
+`manifest_component_classes` collects `<application>` reflection attributes,
+direct component `android:name` values, and `<activity-alias>`
+`android:targetActivity` values. `write_r8_config` writes the generated rules
+and appends an optional root `proguard-rules.pro` file verbatim.
+The manifest and `proguard-rules.pro` must be regular files, not symlinks,
+of at most `MAX_INPUT_BYTES` (1 MiB). `.py2apk` and `.py2apk/r8.pro` must not
+be symlinks. An unsupported XML encoding is a `ValueError`. An existing `r8.pro`
+that differs, even a larger one, is replaced.
+`py2apk build` does not call `write_r8_config` yet.
 
 ## Typecheck stubs
 

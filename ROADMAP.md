@@ -32,6 +32,12 @@ possible optimizer for that Smali, not part of the current pipeline.
   `async for`, `anext()`, `AsyncIterator[T]`, and `AsyncIterable[T]` work,
   and synchronous generator exhaustion uses
   `java.util.NoSuchElementException`.
+* `function-defaults` is shipped. Project functions, methods,
+  constructors, generators, and `@contextmanager` callables take
+  trailing `int`, `float`, `bool`, and `str` literal defaults. Calls
+  fill omitted trailing positional and keyword arguments. A class with
+  no `super().__init__` call passes the default values of its project
+  base constructor.
 
 ## Not done
 
@@ -40,10 +46,11 @@ possible optimizer for that Smali, not part of the current pipeline.
   are not implemented yet. There is no event loop or coroutine scheduler.
   The runtime Promise, executor, and async iterator interfaces are
   present.
-* API availability beyond invokes: field reads (`getstatic`/`getfield`),
-  class-only references, extension SDK levels, and `deprecated` and
-  `removed` diagnostics. Method, constructor, static, and `super()` invokes
-  already reject APIs newer than `minSdkVersion`; see `docs/covered.md`.
+* API availability beyond invokes, static fields, and class references:
+  extension SDK levels and `deprecated` and `removed` diagnostics.
+  Invokes, catalog static field reads (`getstatic`), and platform class
+  references already reject APIs newer than `minSdkVersion`; see
+  `docs/covered.md`.
 * A distinct `compileSdkVersion`. Resolution follows the platform jar
   for `targetSdkVersion`.
 * A separate system or hidden API surface. The stub jar is the public
@@ -226,10 +233,10 @@ that receiver, or it shadows a type the file imported.
 UDP, `makefile`, and `_ssl` stay later slices.
 
 `urllib.request.urlopen` is the shipped `HttpURLConnection` slice: one
-blocking GET with `read`, `headers.get`, `status`/`getcode`,
-`url`/`geturl`, `close`, and `with`. Follow-up slices are
-`function-defaults` (for `timeout=`) and `urllib-errors` (`URLError` /
-`HTTPError`).
+blocking GET with `timeout` (in milliseconds, `0` for no timeout,
+backed by `function-defaults`), `read`, `headers.get`,
+`status`/`getcode`, `url`/`geturl`, `close`, and `with`. The remaining
+follow-up slice is `urllib-errors` (`URLError` / `HTTPError`).
 
 The weather sample may keep OkHttp. That is an authored dependency, not
 the compiler's translation of `urllib` or `socket`.
