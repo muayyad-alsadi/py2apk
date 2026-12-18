@@ -7,7 +7,7 @@
   "spec_hash": "eee18cc16b5fb9cdb262fbaee6810dee03dfb4ccaf5e3f2f051f57dc7f8bd014",
   "subject": {
     "algorithm": "sha256",
-    "hash": "96b1fd47dd0512f295cc2929c6b7530f5e4ba178e864c1c73fc3d0f4ef265b0c",
+    "hash": "ab55ee63a43ff199cefc2f6391c9325451d8a28a90f4e0e913b9c217167d7eff",
     "paths": [
       {
         "path": "Py2APK/compiler_j/base.py",
@@ -27,7 +27,7 @@
       {
         "path": "Py2APK/stdlib/py2apk.py",
         "kind": "file",
-        "hash": "e029eb16aa993cc081cea9976b8579954aa4e8de4856aa8a1d1870c511a2e15b"
+        "hash": "a2a627c9270b8a05321b6515177da02538b76ae93bda862d3239101f7de59cd3"
       },
       {
         "path": "Py2APK/stdlib_cache.py",
@@ -77,7 +77,7 @@
       {
         "path": "ty-stubs/java/lang.pyi",
         "kind": "file",
-        "hash": "e47662ffa298a6c0b73fcbea4286cf8dcafd327e82ab025cd563b593d95046d0"
+        "hash": "f1351b42009f14dd1e7b538b0d37985b553ffd10c1818fe2defeae0647e5f515"
       },
       {
         "path": "ty-stubs/java/util/__init__.pyi",
@@ -93,6 +93,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "8cdb49b57a20da7a60bafdd81c52a39ff407ceab8460df4ac0e9cf183557ec26",
-  "verified_at": "2026-12-17T22:33:02Z"
+  "previous": "4a6bab39b0510774291a563fce32acdad32b2db69bffac55355d6d07d0d5b1a0",
+  "verified_at": "2026-12-18T03:58:07Z"
 }
