@@ -142,4 +142,4 @@ later `urllib-errors` goal. It does not ship `URLError` or `HTTPError`.
 ## Git Pin Points
 - goal claimed: `35e776e`
 - goal first verification passed: `88a1f03`
-- goal last verification passed: `6121669`
+- goal last verification passed: `f8c654d`
