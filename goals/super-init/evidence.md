@@ -52,6 +52,16 @@ Verdict: PASS
     reads before the base constructor ran, which the JVM verifier rejects.
   - A docstring can come before `super().__init__(...)`. Before, the call
     after a docstring got the placement error.
+- Rebase on `main` after PRs #11, #13, #14, and #15:
+  - `_implicit_super_init` handles a project base. It passes the default
+    values of the base, and fails when a parameter has no default. For a
+    Java base it calls `_validate_implicit_super_init`, which now checks
+    only Java constructors.
+  - `_direct_constructor` gets project constructors from
+    `_project_constructor`, so an explicit `super().__init__(...)` also
+    fills omitted default values of a project base.
+  - New tests cover an omitted default, a keyword after an omitted
+    default, a missing required argument, and a JVM `-Xverify:all` run.
 - Phase 3:
   - Updated `docs/covered.md` with constructor chaining, direct base
     resolution, keyword/default arguments, and implicit no-arg validation.
@@ -64,18 +74,17 @@ Verdict: PASS
 
 ## Verification Results
 
-These results are from 2026-12-18, after the review fixes.
+These results are from 2026-12-18, after the rebase on `main`.
 
 - `python3 -m unittest discover -s tests -p test_super_init.py`:
-  Ran 11 tests in 3.805s — OK (including JVM `-Xverify:all` round-trip).
+  Ran 11 tests in 4.893s — OK (including JVM `-Xverify:all` round-trip).
 - `just check`: `ty check --error-on-warning Py2APK tests` — All checks passed!
 - `just lint`: `ruff check .` — All checks passed!
-- `python3 -m unittest discover -s tests -v`: Ran 233 tests in 60.494s — OK.
-- `ripwire . --quality-delta --legend=compact`: `gating="0"`, exit 0.
-  `_type_of_call` went from complexity 25 back to 22, its value on `main`.
-- `ripwire . --doc-drift --legend=compact`: `drift="0"`, `clean="58"` of
-  58 docs.
-- `sila facts verify`: exit 0, 62 / 62 blocks verified (100% integrity).
+- `python3 -m unittest discover -s tests`: Ran 282 tests in 91.075s — OK.
+- `ripwire . --quality-delta=origin/main --legend=compact`: `gating="0"`,
+  exit 0.
+- `ripwire . --doc-drift --legend=compact`: `drift="0"`, `clean="62"`.
+- `sila facts verify`: exit 0.
 
 ## Memory Writes
 
