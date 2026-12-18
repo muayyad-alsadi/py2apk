@@ -138,3 +138,8 @@ later `urllib-errors` goal. It does not ship `URLError` or `HTTPError`.
   Update `ROADMAP.md` where it lists this blocker. Leave `URLError` and
   `HTTPError` out of scope in `docs/not-covered.md`; this goal only removes
   their constructor blocker. Run `ripwire . --doc-drift --legend=compact`.
+
+## Git Pin Points
+- goal claimed: `35e776e`
+- goal first verification passed: `88a1f03`
+- goal last verification passed: `f8c654d`

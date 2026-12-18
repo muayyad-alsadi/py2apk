@@ -150,8 +150,8 @@ required, and the Java method does not have the same shape. Keyword
 arguments work when the callee has parameter names. `**kwargs` is
 rejected. So is a repeated keyword, a keyword that overlaps a
 positional argument, a keyword that names no parameter, and a keyword
-call whose overload has no names. `append`, `super()`, and `suppress`
-still take positional arguments only.
+call whose overload has no names. `append` and `suppress` still take
+positional arguments only.
 
 * `repr`, `reversed`, `enumerate`, `zip`
 * `any`, `all`, `sum`, `open`, `round`

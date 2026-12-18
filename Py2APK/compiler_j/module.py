@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import deque
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
@@ -36,6 +37,7 @@ from Py2APK.compiler_j.types import (
     _PY2APK_CALLABLE,
     _PY2APK_PROMISE,
     _STRING,
+    _SUPER_INIT_PLACEMENT,
     JasminCompilerError,
     LocalType,
     _constant_annotation_descriptor,
@@ -53,8 +55,64 @@ from Py2APK.compiler_j.types import (
     _parameter_default_map,
     _project_constructor,
     _return_opcode,
+    _super_receiver,
     math_method,
 )
+
+
+def _super_init_receiver(node: ast.AST) -> ast.Call | None:
+    """Return the ``super(...)`` part of a ``super(...).__init__(...)`` call."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return None
+    if node.func.attr != "__init__":
+        return None
+    return _super_receiver(node.func.value)
+
+
+def _is_docstring(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def _first_super_init(body: list[ast.stmt]) -> ast.Call | None:
+    """Return the call when it is the first statement after any docstring."""
+    start = 1 if body and _is_docstring(body[0]) else 0
+    first = body[start] if len(body) > start else None
+    if not isinstance(first, ast.Expr):
+        return None
+    call = first.value
+    if not isinstance(call, ast.Call) or _super_init_receiver(call) is None:
+        return None
+    return call
+
+
+def _super_init_error(
+    node: ast.AST, allowed: ast.Call | None
+) -> tuple[ast.AST, str] | None:
+    """Find a ``super().__init__`` call in ``node`` that cannot compile.
+
+    ``allowed`` is the one call in a valid position. A nested class has its
+    own constructors, so the search does not enter it.
+    """
+    pending = deque(ast.iter_child_nodes(node))
+    while pending:
+        child = pending.popleft()
+        if isinstance(child, ast.ClassDef):
+            continue
+        pending.extend(ast.iter_child_nodes(child))
+        receiver = _super_init_receiver(child)
+        if receiver is None:
+            continue
+        if receiver.args or receiver.keywords:
+            return child, (
+                "super() with arguments is unsupported; call super().__init__(...)"
+            )
+        if child is not allowed:
+            return child, _SUPER_INIT_PLACEMENT
+    return None
 
 
 def _json_getter(descriptor: str) -> tuple[str, str, bool]:
@@ -1304,6 +1362,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _compile_method(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, constructor: bool
     ) -> None:
+        super_init = _first_super_init(node.body) if constructor else None
+        misplaced = _super_init_error(node, super_init)
+        if misplaced is not None:
+            raise self.error(*misplaced)
         if self._compile_special_method(node, constructor=constructor):
             return
         self.non_final_locals = _non_final_names(node)
@@ -1318,10 +1380,22 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         )
         self._classify_lists(node.body)
 
-        if constructor:
+        if constructor and super_init is None:
             self.instructions.extend(self._implicit_super_init(node))
         for statement in node.body:
-            self._statement(statement)
+            if (
+                super_init is not None
+                and isinstance(statement, ast.Expr)
+                and statement.value is super_init
+            ):
+                previous = self._pending_super_init
+                self._pending_super_init = super_init
+                try:
+                    self._statement(statement)
+                finally:
+                    self._pending_super_init = previous
+            else:
+                self._statement(statement)
         if signature.result == "V":
             self._instruction("return")
         else:
@@ -1376,6 +1450,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         owner = self.super_internal
         signature = _project_constructor(self.project, owner)
         if signature is None:
+            self._validate_implicit_super_init(node)
             return ["    aload_0", f"    invokespecial {owner}/<init>()V"]
         values = [
             signature.parameter_defaults.get(name)
@@ -1391,7 +1466,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(
                 node,
                 f"base class {owner} requires constructor argument {needed}; "
-                "the implicit base call passes none",
+                "call super().__init__(...)",
             )
         saved = self.instructions
         self.instructions = []

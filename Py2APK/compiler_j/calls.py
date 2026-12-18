@@ -22,6 +22,7 @@ from Py2APK.compiler_j.types import (
     _PARSE_METHODS,
     _STRING,
     _STRING_ARRAY,
+    _SUPER_INIT_PLACEMENT,
     _WIDEN,
     LocalType,
     _array_descriptor,
@@ -35,6 +36,7 @@ from Py2APK.compiler_j.types import (
     _project_constructor,
     _return_opcode,
     _static_matches,
+    _super_receiver,
     math_method,
 )
 
@@ -188,18 +190,52 @@ def _types_match(
     )
 
 
-def _bound_constructor(
-    compiler: _CompilerBase, owner: str, node: ast.Call
-) -> _MethodSignature:
+def _direct_catalog_constructor(
+    compiler: _CompilerBase,
+    owner: str,
+    node: ast.AST,
+) -> _MethodSignature | None:
+    call = node if isinstance(node, ast.Call) else None
+    arguments = compiler._argument_types(call) if call is not None else ()
+    candidates = _catalog_signatures(compiler, owner, "<init>", static=False)
+    previous_call = compiler._keyword_call
+    previous_failures = compiler._keyword_failures
+    compiler._keyword_call = call
+    compiler._keyword_failures = []
+    try:
+        found = _select_signature(compiler, candidates, arguments)
+    finally:
+        failure = compiler._keyword_failures
+        compiler._keyword_call = previous_call
+        compiler._keyword_failures = previous_failures
+    if found is None and failure and call is not None and call.keywords:
+        raise compiler.error(call, _failure_message(failure[0]))
+    if found is not None:
+        _reject_newer_api(compiler, node, "<init>", found)
+    return found
+
+
+def _direct_constructor(
+    compiler: _CompilerBase, owner: str, node: ast.AST
+) -> _MethodSignature | None:
+    """Return the constructor of ``owner`` itself, with its default values.
+
+    Inherited constructors do not count. When ``node`` is not a call, it is
+    the place of an implicit call with no arguments.
+    """
     local = _project_constructor(compiler.project, owner)
     if local is not None:
         return local
-    signature = compiler._find_method(
-        owner, "<init>", compiler._argument_types(node), static=False, call=node
-    )
-    if signature is None:
+    return _direct_catalog_constructor(compiler, owner, node)
+
+
+def _bound_constructor(
+    compiler: _CompilerBase, owner: str, node: ast.Call
+) -> _MethodSignature:
+    found = _direct_constructor(compiler, owner, node)
+    if found is None:
         raise compiler.error(node, f"unknown constructor {owner}")
-    return signature
+    return found
 
 
 def _reject_newer_member(
@@ -215,7 +251,7 @@ def _reject_newer_member(
 
 def _reject_newer_api(
     compiler: _CompilerBase,
-    node: ast.Call,
+    node: ast.AST,
     name: str,
     signature: _MethodSignature,
 ) -> None:
@@ -1395,13 +1431,8 @@ class _CallsMixin(_CompilerBase):
 
     @staticmethod
     def _is_super_call(node: ast.expr) -> bool:
-        return (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "super"
-            and not node.args
-            and not node.keywords
-        )
+        receiver = _super_receiver(node)
+        return receiver is not None and not receiver.args and not receiver.keywords
 
     def _find_method(
         self,
@@ -1427,6 +1458,20 @@ class _CallsMixin(_CompilerBase):
         if found is not None and call is not None:
             _reject_newer_api(self, call, name, found)
         return found
+
+    def _validate_implicit_super_init(self, node: ast.AST) -> None:
+        """Fail when the Java base class has no no-arg constructor."""
+        owner = self.super_internal
+        if owner == "java/lang/Object":
+            return
+        if not _catalog_signatures(self, owner, "<init>", static=False):
+            return
+        if _direct_catalog_constructor(self, owner, node) is None:
+            raise self.error(
+                node,
+                f"base class {owner} has no no-arg constructor; "
+                "call super().__init__(...)",
+            )
 
     def _search_method(
         self,
@@ -1549,9 +1594,35 @@ def _super_bridge(
     return bridge
 
 
+def _lower_super_init(compiler: _CallsMixin, node: ast.Call) -> str:
+    if compiler.lambda_body or node is not compiler._pending_super_init:
+        raise compiler.error(node, _SUPER_INIT_PLACEMENT)
+    compiler._pending_super_init = None
+    for part in ast.walk(node):
+        # The JVM rejects a read of `this` before the base constructor runs.
+        if isinstance(part, ast.Name) and part.id == "self":
+            raise compiler.error(
+                part, "super().__init__() arguments cannot use self"
+            )
+    signature = _direct_constructor(compiler, compiler.super_internal, node)
+    if signature is None:
+        raise compiler.error(
+            node, f"unknown super constructor {compiler.super_internal}"
+        )
+    ordered = _ordered_exprs(compiler, node, signature)
+    compiler._instruction("aload_0")
+    compiler._emit_arguments(node, signature.parameters, ordered)
+    compiler._instruction(
+        f"invokespecial {compiler.super_internal}/<init>{signature.descriptor}"
+    )
+    return "V"
+
+
 def _lower_super_call(
     compiler: _CallsMixin, node: ast.Call, name: str
 ) -> str:
+    if name == "__init__":
+        return _lower_super_init(compiler, node)
     signature = compiler._find_method(
         compiler.super_internal,
         name,
