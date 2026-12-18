@@ -7,7 +7,7 @@
   "spec_hash": "51c94c268d82fc0105283e1e53f1814e799f4b390af5b232fe91dfdf304b9f20",
   "subject": {
     "algorithm": "sha256",
-    "hash": "b60b22d36789aee3ffd85fca37d3aeba8b7f6f47a9c732f7f17ec92598b72531",
+    "hash": "4a6ecf76cdb0a72319764a4d850dc49e1a5b8811fdcd4aeb35dcf87719b685d3",
     "paths": [
       {
         "path": "Py2APK/compiler_j/base.py",
@@ -22,17 +22,17 @@
       {
         "path": "Py2APK/compiler_j/indexer.py",
         "kind": "file",
-        "hash": "4f7978104cb7c28c7cd7d15b54008f3f336e1a552ee4ebfa02fbc679388e6e1e"
+        "hash": "a9d85aa6363e2f7ab3e0359b8640e3ca11c7b6f36bf20c7621e1417e2ee61b3f"
       },
       {
         "path": "Py2APK/compiler_j/module.py",
         "kind": "file",
-        "hash": "f9fbf5639c38846e5eb8d10bce9b6c7c98f4175d68c5810a1e6c39df072f9fee"
+        "hash": "92db5b088f7b630dd015eedebd7a08b6e4a779ccc9974cf83285c13e7870b849"
       },
       {
         "path": "Py2APK/compiler_j/types.py",
         "kind": "file",
-        "hash": "a15eb33d9eb74beb176f66adb89d9a36e5c79986ae8b2f085afc9bb73bb114e4"
+        "hash": "42e02711c3998b3f05de76d116958116c0b4e5cd6753c23e14a12a8c7963e73b"
       },
       {
         "path": "Py2APK/stdlib/urllib/request.py",
@@ -82,7 +82,7 @@
       {
         "path": "tests/test_function_defaults.py",
         "kind": "file",
-        "hash": "b26f8881f11404755957ff0625cedb0b8f4515a763bc0f486fd5595721429dae"
+        "hash": "75af96bb079d7a819010b778d4fe594dcf68e1a04c7de983a43e5ba67469ac7b"
       },
       {
         "path": "tests/test_urlopen.py",
@@ -103,6 +103,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "ffc3bb6d7460139464d9f89c84c8b6f329c8c76afd3e08cf7210974fcfae7b22",
-  "verified_at": "2026-12-17T21:58:05Z"
+  "previous": "4830807642484f719622bed1a8939ece90e1654b92e10ff392cd9ade24d3c916",
+  "verified_at": "2026-12-18T03:55:11Z"
 }

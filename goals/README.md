@@ -55,6 +55,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | :--- | :---: | :--- | :---: | :--- | :--- |
 | [`socket`](socket/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `3b0d076` |
 | [`promise-runtime`](promise-runtime/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4a45a5c` |
-| [`function-defaults`](function-defaults/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `b024dc1` |
+| [`function-defaults`](function-defaults/goal.md) | `⚡ Indep` | 🚢 SHIP | verified 📜 | Git Commit | `4927e6c` |
 | [`async-await-trivial`](async-await-trivial/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4b1d03f` |
 | [`async-await-advanced`](async-await-advanced/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `9e3166c` |

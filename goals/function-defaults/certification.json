@@ -1,6 +1,6 @@
 {
   "goal_slug": "function-defaults",
-  "certified_at": "2026-12-17T21:58:05.382205398Z",
+  "certified_at": "2026-12-18T03:55:11.244103152Z",
   "certified_by": "agent",
   "evidence_file": "goals/function-defaults/evidence.md",
   "note": "certified from review document: evidence.md",
@@ -8,7 +8,7 @@
   "facts_passed": 1,
   "facts_total": 1,
   "evidence_kind": "review_document",
-  "commit_sha": "b024dc11a2a6493d7c922bc2aee97cbf685dbba6",
+  "commit_sha": "4927e6cf26b6eca4ab3f9b31aa4130274ce1b8c1",
   "memory_required": true,
   "memory_verified": true,
   "memory": {

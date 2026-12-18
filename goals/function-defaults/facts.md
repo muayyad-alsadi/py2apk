@@ -114,4 +114,4 @@ also unlock many stdlib and library APIs in the typed subset.
 ## Git Pin Points
 - goal claimed: `35e776e`
 - goal first verification passed: `347c01c`
-- goal last verification passed: `b024dc1`
+- goal last verification passed: `818f5bc`
