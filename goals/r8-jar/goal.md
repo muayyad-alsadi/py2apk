@@ -23,8 +23,6 @@ This delivers the requested `r8_jar` shrinker slice and depends on
 
 ## Files to Touch
 - Py2APK/cli_build.py
-- Py2APK/jar_index.py
-- Py2APK/cli_fetch_jars.py
 - tests/test_cli_build.py
 - README.md
 - docs/interals.md
