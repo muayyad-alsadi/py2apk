@@ -167,6 +167,11 @@ def _dataclass_default_constant(
     return constant
 
 
+def _dataclass_default_message(name: str) -> str:
+    """Return the error text for a dataclass field default that is not valid."""
+    return f"dataclass default for {name!r} must be a matching literal"
+
+
 def _parameter_default_map(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
     descriptors: dict[str, str],

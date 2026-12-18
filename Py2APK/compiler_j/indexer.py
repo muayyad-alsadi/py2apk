@@ -31,6 +31,7 @@ from Py2APK.compiler_j.types import (
     _callable_parts,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
+    _dataclass_default_message,
     _DefaultValueError,
     _descriptor,
     _function_type,
@@ -568,7 +569,9 @@ def _index_class_field(
     if item.value is not None:
         default = _dataclass_default_constant(item.value, descriptor)
         if default is None:
-            return
+            raise _DefaultValueError(
+                item.value, _dataclass_default_message(item.target.id)
+            )
         constructor_defaults[item.target.id] = default
     fields[item.target.id] = descriptor
     if is_dataclass:

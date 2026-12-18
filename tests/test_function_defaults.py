@@ -325,6 +325,12 @@ _CROSS_FILE_REJECTIONS: dict[str, tuple[str, str, str]] = {
         "from Base import B\ndef run(b: B) -> int:\n    return b.m()\n",
         "Base.py:2: default value on 'self' is unsupported",
     ),
+    "dataclass_field": (
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\nclass D:\n    n: int = 'bad'\n",
+        "from Base import D\ndef run() -> D:\n    return D()\n",
+        "Base.py:5: dataclass default for 'n' must be a matching literal",
+    ),
 }
 
 # Source, descriptor, and the constant value the dataclass rule keeps

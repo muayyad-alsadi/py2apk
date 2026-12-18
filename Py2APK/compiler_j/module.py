@@ -40,6 +40,7 @@ from Py2APK.compiler_j.types import (
     LocalType,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
+    _dataclass_default_message,
     _descriptor,
     _function_type,
     _internal_name,
@@ -1119,9 +1120,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return seen_default
         default = _dataclass_default_constant(item.value, descriptor)
         if default is None:
-            raise self.error(
-                item.value, f"dataclass default for {name!r} must be a matching literal"
-            )
+            raise self.error(item.value, _dataclass_default_message(name))
         self.fields[name] = descriptor
         dc_defaults[name] = default
         return True
