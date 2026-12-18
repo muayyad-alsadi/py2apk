@@ -36,8 +36,25 @@ Verdict: PASS
 - `just lint`: exit 0, `ruff check .` passed.
 - `python3 -m unittest discover -s tests -v`: 229 tests, exit 0, OK.
 - `api_table_version` reads a corrupt cache file as 0, so `fetch_platform` rebuilds it. A locked file, or one that cannot be opened, raises `sqlite3.OperationalError`.
-- `ripwire . --quality-delta --legend=compact`: exit 0, `regressions="0"`,
-  `gating="0"`.
+- Review round 3, `api_table_version`: it takes a keyword-only
+  `timeout: float = 5.0`, passed to `sqlite3.connect`. The default matches
+  sqlite's own busy timeout, so no caller changes. The test
+  `ApiTableVersionTests.test_table_locked_by_another_connection_raises` holds
+  `BEGIN EXCLUSIVE` on a second connection and sets `timeout=0.01`. It
+  asserts `sqlite3.OperationalError`. Run: `python3 -m unittest
+  tests.test_jars.ApiTableVersionTests` (4 tests, OK).
+- Review round 3, `_compile_java`: its six parameters are down to four. The
+  optional `api_levels`, `min_api`, and `fields` are grouped in the frozen
+  dataclass `_CatalogExtras` in `tests/test_cli_compile_calls.py`. Every
+  caller passes `extras=_CatalogExtras(...)`. Test behaviour is unchanged.
+  Run: `python3 -m unittest discover -s tests -p test_cli_compile_calls.py
+  -k MinApi -k KeywordCall` (16 tests, OK).
+- `just lint`: exit 0 after the review-round-3 edits. `just check`: exit 0.
+- `ripwire . --quality-delta --legend=compact`: after the review-round-3
+  edits, `gating="1"`. The one gating row is `short-horizon-churn` on
+  `MinApiFieldAndClassTests`, `churn="self"`. Its `was="0" now="2"` count
+  comes from this goal's own commits to that class. It is not a defect and
+  is not acknowledged. Duplication rows that the new tests created are fixed.
 - `ripwire . --edit-check` on `_reject_newer_class`, `_reject_newer_member`,
   and `api_table_version`: `status="unchanged"`, `incompatible="0"`.
 - `ripwire . --doc-drift --legend=compact`: last run exit 0, `drift="0"`.
