@@ -39,10 +39,12 @@ docstring can come before it. Its arguments cannot use `self`. When
 that call is present, the compiler omits the implicit no-arg
 `super().__init__()`. Constructor lookup inspects only the direct base
 class; inherited constructors are not searched. Project base calls
-support positional arguments, keyword arguments, and dataclass defaults.
-A generated default constructor or an explicit `__init__` without a
-first-statement `super().__init__(...)` validates that the direct base
-accepts zero arguments. In any other place, `super().__init__(...)` is an
+support positional arguments, keyword arguments, and the default values
+of the base, including dataclass defaults. A generated default
+constructor or an explicit `__init__` without a first-statement
+`super().__init__(...)` needs a direct base that accepts zero arguments.
+A project base accepts zero arguments when each parameter has a default
+value. In any other place, `super().__init__(...)` is an
 error at that line. This includes a later statement, a lambda, a nested
 function, a generator, and an async function. `super(Cls, self).__init__`
 is also an error.

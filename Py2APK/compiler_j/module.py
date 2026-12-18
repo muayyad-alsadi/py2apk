@@ -1466,7 +1466,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(
                 node,
                 f"base class {owner} requires constructor argument {needed}; "
-                "the implicit base call passes none",
+                "call super().__init__(...)",
             )
         saved = self.instructions
         self.instructions = []

@@ -217,19 +217,16 @@ def _direct_catalog_constructor(
 
 def _direct_constructor(
     compiler: _CompilerBase, owner: str, node: ast.AST
-) -> tuple[_MethodSignature, dict[str, ast.Constant] | None] | None:
-    """Return the constructor of ``owner`` itself, and its default values.
+) -> _MethodSignature | None:
+    """Return the constructor of ``owner`` itself, with its default values.
 
     Inherited constructors do not count. When ``node`` is not a call, it is
     the place of an implicit call with no arguments.
     """
     local = _project_constructor(compiler.project, owner)
     if local is not None:
-        return local, local.parameter_defaults
-    signature = _direct_catalog_constructor(compiler, owner, node)
-    if signature is None:
-        return None
-    return signature, None
+        return local
+    return _direct_catalog_constructor(compiler, owner, node)
 
 
 def _bound_constructor(
@@ -238,7 +235,7 @@ def _bound_constructor(
     found = _direct_constructor(compiler, owner, node)
     if found is None:
         raise compiler.error(node, f"unknown constructor {owner}")
-    return found[0]
+    return found
 
 
 def _reject_newer_member(
@@ -1463,25 +1460,16 @@ class _CallsMixin(_CompilerBase):
         return found
 
     def _validate_implicit_super_init(self, node: ast.AST) -> None:
+        """Fail when the Java base class has no no-arg constructor."""
         owner = self.super_internal
         if owner == "java/lang/Object":
             return
-        if owner not in self.project and not _catalog_signatures(
-            self, owner, "<init>", static=False
-        ):
+        if not _catalog_signatures(self, owner, "<init>", static=False):
             return
-        found = _direct_constructor(self, owner, node)
-        if found is None:
+        if _direct_catalog_constructor(self, owner, node) is None:
             raise self.error(
                 node,
                 f"base class {owner} has no no-arg constructor; "
-                "call super().__init__(...)",
-            )
-        signature, _ = found
-        if signature.parameters:
-            raise self.error(
-                node,
-                f"base class {owner} requires constructor arguments; "
                 "call super().__init__(...)",
             )
 
@@ -1616,13 +1604,12 @@ def _lower_super_init(compiler: _CallsMixin, node: ast.Call) -> str:
             raise compiler.error(
                 part, "super().__init__() arguments cannot use self"
             )
-    found = _direct_constructor(compiler, compiler.super_internal, node)
-    if found is None:
+    signature = _direct_constructor(compiler, compiler.super_internal, node)
+    if signature is None:
         raise compiler.error(
             node, f"unknown super constructor {compiler.super_internal}"
         )
-    signature, defaults = found
-    ordered = _ordered_named(compiler, node, signature.parameter_names, defaults)
+    ordered = _ordered_exprs(compiler, node, signature)
     compiler._instruction("aload_0")
     compiler._emit_arguments(node, signature.parameters, ordered)
     compiler._instruction(

@@ -36,6 +36,14 @@ _CATALOG_HOST = (
     "from java.lang import Runnable\n"
 )
 _INIT = "    def __init__(self, msg: str) -> None:\n"
+_DEFAULTED_BASE = (
+    "class Base:\n"
+    "    x: int\n"
+    "    label: str\n"
+    "    def __init__(self, x: int, y: int = 4, label: str = \"b\") -> None:\n"
+    "        self.x = x + y\n"
+    "        self.label = label\n"
+)
 
 # Each case: the source after _CATALOG_HOST, the text of the bad line, the error.
 _PLACEMENT_CASES: dict[str, tuple[str, str, str]] = {
@@ -468,6 +476,40 @@ class SuperInitCompileTests(unittest.TestCase):
                 ],
                 ["invokespecial Item/<init>()V"],
             ),
+            "project_base_omitted_default": (
+                {
+                    "Base.py": _DEFAULTED_BASE,
+                    "Host.py": (
+                        "from Base import Base\n"
+                        "class Host(Base):\n"
+                        "    def __init__(self, n: int) -> None:\n"
+                        "        super().__init__(n)\n"
+                    ),
+                },
+                "Host.j",
+                [
+                    "    aload_0\n    iload 1\n    iconst_4\n    ldc \"b\"\n"
+                    "    invokespecial Base/<init>(IILjava/lang/String;)V"
+                ],
+                [],
+            ),
+            "project_base_keyword_fills_earlier_default": (
+                {
+                    "Base.py": _DEFAULTED_BASE,
+                    "Host.py": (
+                        "from Base import Base\n"
+                        "class Host(Base):\n"
+                        "    def __init__(self, tag: str) -> None:\n"
+                        "        super().__init__(9, label=tag)\n"
+                    ),
+                },
+                "Host.j",
+                [
+                    "    bipush 9\n    iconst_4\n    aload 1\n"
+                    "    invokespecial Base/<init>(IILjava/lang/String;)V"
+                ],
+                [],
+            ),
             "legacy_empty_catalog_implicit_default": (
                 {
                     "Host.py": (
@@ -751,6 +793,18 @@ class SuperInitCompileTests(unittest.TestCase):
                 },
                 "has no no-arg constructor",
             ),
+            "missing_required_project_argument": (
+                {
+                    "Base.py": _DEFAULTED_BASE,
+                    "Host.py": (
+                        "from Base import Base\n"
+                        "class Host(Base):\n"
+                        "    def __init__(self) -> None:\n"
+                        "        super().__init__(label=\"z\")\n"
+                    ),
+                },
+                "Host.py:4: missing argument for parameter 'x'",
+            ),
             "missing_no_arg_project_default_constructor": (
                 {
                     "Base.py": (
@@ -764,7 +818,7 @@ class SuperInitCompileTests(unittest.TestCase):
                         "    pass\n"
                     ),
                 },
-                "requires constructor arguments",
+                "requires constructor argument 'msg'; call super().__init__(...)",
             ),
             "missing_no_arg_project_explicit_init": (
                 {
@@ -780,7 +834,7 @@ class SuperInitCompileTests(unittest.TestCase):
                         "        pass\n"
                     ),
                 },
-                "requires constructor arguments",
+                "requires constructor argument 'msg'; call super().__init__(...)",
             ),
         }
         for label, (files, expected) in cases.items():
@@ -911,6 +965,18 @@ class SuperInitJvmRoundTripTests(unittest.TestCase):
                 "        super().__init__(message)\n",
                 encoding="utf-8",
             )
+            _ = (source_root / "Base.py").write_text(
+                _DEFAULTED_BASE + "    def text(self) -> str:\n"
+                "        return f\"{self.x}:{self.label}\"\n",
+                encoding="utf-8",
+            )
+            _ = (source_root / "Host.py").write_text(
+                "from Base import Base\n"
+                "class Host(Base):\n"
+                "    def __init__(self, n: int) -> None:\n"
+                "        super().__init__(n)\n",
+                encoding="utf-8",
+            )
             _ = (source_root / "UseError.py").write_text(
                 "from py2apk import Error\n"
                 "def make_error() -> Error:\n"
@@ -954,6 +1020,7 @@ class SuperInitJvmRoundTripTests(unittest.TestCase):
                 "        } catch (Exception e) {\n"
                 "            System.out.println(e.getClass().getName());\n"
                 "        }\n"
+                "        System.out.println(new Host(3).text());\n"
                 "    }\n"
                 "}\n",
                 encoding="utf-8",
@@ -969,7 +1036,7 @@ class SuperInitJvmRoundTripTests(unittest.TestCase):
             self.assertEqual(result.stderr, "")
             self.assertEqual(
                 result.stdout.splitlines(),
-                ["CustomError:boom", "py2apk.Error"],
+                ["CustomError:boom", "py2apk.Error", "7:b"],
             )
 
 
