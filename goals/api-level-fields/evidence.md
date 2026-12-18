@@ -34,7 +34,7 @@ Verdict: PASS
 
 - `just check`: exit 0, `ty check --error-on-warning Py2APK tests` passed.
 - `just lint`: exit 0, `ruff check .` passed.
-- `python3 -m unittest discover -s tests -v`: 229 tests, exit 0, OK.
+- `python3 -m unittest discover -s tests -v`: 230 tests, exit 0, OK.
 - `api_table_version` reads a corrupt cache file as 0, so `fetch_platform` rebuilds it. A locked file, or one that cannot be opened, raises `sqlite3.OperationalError`.
 - Review round 3, `api_table_version`: it takes a keyword-only
   `timeout: float = 5.0`, passed to `sqlite3.connect`. The default matches
