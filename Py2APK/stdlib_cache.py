@@ -121,6 +121,8 @@ _RUNTIME_EXTRA_METHODS = (
     ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
+    ("java/net/URLConnection", "setConnectTimeout", "I", "V", 0, "invokevirtual"),
+    ("java/net/URLConnection", "setReadTimeout", "I", "V", 0, "invokevirtual"),
 )
 
 _RUNTIME_SOCKET_METHODS = (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip as py_gzip
 import http.server
+import re
 import socket
 import subprocess
 import tempfile
@@ -55,7 +56,7 @@ class _FixtureHandler(http.server.BaseHTTPRequestHandler):
 
 
 _EXPECTED_SAMPLE_JASMIN = (
-    "invokestatic urllib/request/urlopen(Ljava/lang/String;)Lurllib/request/HTTPResponse;",
+    "invokestatic urllib/request/urlopen(Ljava/lang/String;I)Lurllib/request/HTTPResponse;",
     "invokestatic gzip/decompress([B)[B",
     "invokestatic java/util/Arrays/copyOfRange([BII)[B",
     "CodingErrorAction/REPLACE",
@@ -68,10 +69,14 @@ _EXPECTED_SAMPLE_JASMIN = (
 
 _REJECTED_SNIPPETS: dict[str, str] = {
     "no_args": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen()\n",
-    "extra_args": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, u)\n",
+    "extra_args": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, 1000, 2000)\n",
+    "bad_timeout_str": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, u)\n",
+    "bad_timeout_kwarg_str": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, timeout='5')\n",
+    "bad_timeout_kwarg_float": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, timeout=1.5)\n",
+    "bad_timeout_kwarg_bool": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, timeout=True)\n",
+    "unknown_kwarg": "import urllib.request\ndef f(u: str) -> None:\n    urllib.request.urlopen(u, data=b'x')\n",
     "int_arg": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen(1)\n",
     "bytes_arg": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen(b'x')\n",
-    "timeout_kwarg": "import urllib.request\ndef f() -> None:\n    urllib.request.urlopen('http://x', timeout=5)\n",
     "request_attr": "import urllib.request\ndef f() -> None:\n    urllib.request.Request('http://x')\n",
     "request_from": "from urllib.request import Request\ndef f() -> None:\n    Request('http://x')\n",
     "headers_two_args": (
@@ -209,29 +214,106 @@ class UrlopenCompileTests(unittest.TestCase):
                 _ = _compiled_with_stdlib(snippet)
 
 
+_TIMEOUT_CALL_CASES: dict[str, tuple[str, str]] = {
+    "omitted": ("urllib.request.urlopen(url)", "iconst_0"),
+    "positional": ("urllib.request.urlopen(url, 2500)", "sipush 2500"),
+    "keyword": ("urllib.request.urlopen(url, timeout=1500)", "sipush 1500"),
+}
+
+
+class UrlopenTimeoutTests(unittest.TestCase):
+    def test_timeout_call_forms_and_setter_order(self) -> None:
+        descriptor = (
+            "invokestatic urllib/request/urlopen(Ljava/lang/String;I)"
+            "Lurllib/request/HTTPResponse;"
+        )
+        for label, (call_expr, expected_const) in _TIMEOUT_CALL_CASES.items():
+            source = (
+                "import urllib.request\n\n"
+                "def fetch(url: str) -> urllib.request.HTTPResponse:\n"
+                f"    return {call_expr}\n"
+            )
+            with self.subTest(case=label):
+                jasmin = _compiled_with_stdlib(source)
+                self.assertIn(expected_const, jasmin)
+                self.assertIn(descriptor, jasmin)
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "stdlib_j"
+            _ = ensure_stdlib_jasmin(cache=cache)
+            request_j = (cache / "urllib" / "request.j").read_text(encoding="utf-8")
+            response_idx = request_j.index("getResponseCode()I")
+            self.assertLess(request_j.index("setConnectTimeout(I)V"), response_idx)
+            self.assertLess(request_j.index("setReadTimeout(I)V"), response_idx)
+        start = request_j.index(".method public static urlopen")
+        body = request_j[start : request_j.index(".end method", start)]
+        # timeout is local 1 of the static urlopen(String, int).
+        for setter in ("setConnectTimeout(I)V", "setReadTimeout(I)V"):
+            with self.subTest(setter=setter):
+                self.assertRegex(
+                    body, rf"iload 1\n    invokevirtual \S+/{re.escape(setter)}"
+                )
+        self._assert_setup_failure_disconnects(body)
+
+    def _assert_setup_failure_disconnects(self, body: str) -> None:
+        catch = re.search(
+            r"\.catch java/lang/Throwable from (\S+) to (\S+) using (\S+)", body
+        )
+        self.assertIsNotNone(catch)
+        if catch is None:
+            return
+        start, end, handler = (body.index(f"{label}:") for label in catch.groups())
+        self.assertLess(start, body.index("setConnectTimeout(I)V"))
+        self.assertLess(body.index("getResponseCode()I"), end)
+        handler_body = body[handler : body.index("athrow", handler)]
+        self.assertIn("disconnect()V", handler_body)
+
+
+def _run_main_source(
+    test: unittest.TestCase, source: str, *args: str
+) -> subprocess.CompletedProcess[str]:
+    tools = _find_jvm_tools()
+    if tools is None:
+        test.skipTest("jasmin or JDK not available")
+    jasmin_jar, _javac_bin, java_bin = tools
+    with tempfile.TemporaryDirectory() as temporary:
+        classes = _compile_and_assemble(Path(temporary), source, jasmin_jar, java_bin)
+        return subprocess.run(  # noqa: S603
+            [java_bin, "-Xverify:all", "-cp", str(classes), "Main", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+
+class UrlopenNegativeTimeoutTests(unittest.TestCase):
+    def test_jvm_negative_timeout_raises(self) -> None:
+        source = "\n".join(
+            (
+                "import urllib.request",
+                "",
+                "def main(args: list[str]) -> None:",
+                "    with urllib.request.urlopen(args[0], -1) as response:",
+                "        print(response.status)",
+                "",
+            )
+        )
+        url = f"http://127.0.0.1:{_unused_loopback_port()}/plain"
+        res = _run_main_source(self, source, url)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("IllegalArgumentException", res.stderr)
+
+
 class UrlopenJvmRoundTripTests(unittest.TestCase):
     def test_jvm_urllib_parse_quote_regression(self) -> None:
-        tools = _find_jvm_tools()
-        if tools is None:
-            self.skipTest("jasmin or JDK not available")
-        jasmin_jar, _javac_bin, java_bin = tools
         source = (
             "import urllib.parse\n"
             "\n"
             "def main(args: list[str]) -> None:\n"
             '    print(urllib.parse.quote("a b"))\n'
         )
-        with tempfile.TemporaryDirectory() as temporary:
-            classes = _compile_and_assemble(
-                Path(temporary), source, jasmin_jar, java_bin
-            )
-            res = subprocess.run(  # noqa: S603
-                [java_bin, "-Xverify:all", "-cp", str(classes), "Main"],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res.stdout.strip(), "a%20b")
+        res = _run_main_source(self, source)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "a%20b")
 
     def test_jvm_round_trip_http_cases(self) -> None:
         tools = _find_jvm_tools()

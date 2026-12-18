@@ -32,10 +32,32 @@ from Py2APK.compiler_j.types import (
     _list_element,
     _MethodSignature,
     _parse_function_type,
+    _project_constructor,
     _return_opcode,
     _static_matches,
     math_method,
 )
+
+
+def _positional_compatible(
+    compiler: _CompilerBase,
+    signature: _MethodSignature,
+    arguments: tuple[str, ...],
+) -> bool:
+    if len(arguments) > len(signature.parameters):
+        return False
+    if len(arguments) < len(signature.parameters):
+        if not signature.parameter_defaults:
+            return False
+        omitted = signature.parameter_names[len(arguments) :]
+        if len(omitted) != len(signature.parameters) - len(arguments):
+            return False
+        if not all(name in signature.parameter_defaults for name in omitted):
+            return False
+    return all(
+        compiler._argument_compatible(actual, wanted)
+        for actual, wanted in zip(arguments, signature.parameters, strict=False)
+    )
 
 
 def _best_signature(
@@ -61,6 +83,16 @@ def _best_signature(
         return compatible[0]
     if exact:
         return exact[0]
+    defaulted = [
+        item
+        for item in candidates
+        if len(item.parameters) > len(arguments)
+        and _positional_compatible(compiler, item, arguments)
+    ]
+    if len(defaulted) == 1:
+        return defaulted[0]
+    if defaulted and len({(item.parameters, item.result) for item in defaulted}) == 1:
+        return defaulted[0]
     return None
 
 
@@ -159,15 +191,9 @@ def _types_match(
 def _bound_constructor(
     compiler: _CompilerBase, owner: str, node: ast.Call
 ) -> _MethodSignature:
-    local = compiler.project.get(owner)
+    local = _project_constructor(compiler.project, owner)
     if local is not None:
-        return _MethodSignature(
-            local.constructor,
-            "V",
-            "invokespecial",
-            owner,
-            local.constructor_names,
-        )
+        return local
     signature = compiler._find_method(
         owner, "<init>", compiler._argument_types(node), static=False, call=node
     )
@@ -215,7 +241,12 @@ def _guard_builtin_keywords(compiler: _CompilerBase, node: ast.Call) -> None:
 def _ordered_exprs(
     compiler: _CompilerBase, node: ast.Call, signature: _MethodSignature
 ) -> tuple[ast.expr, ...]:
-    return _ordered_named(compiler, node, signature.parameter_names)
+    return _ordered_named(
+        compiler,
+        node,
+        signature.parameter_names,
+        signature.parameter_defaults or None,
+    )
 
 
 def _ordered_named(
@@ -263,7 +294,12 @@ def _select_keywords(
 ) -> _MethodSignature | None:
     matches: list[tuple[_MethodSignature, tuple[str, ...]]] = []
     for signature in candidates:
-        ordered = _order_arguments(call.args, call.keywords, signature.parameter_names)
+        ordered = _order_arguments(
+            call.args,
+            call.keywords,
+            signature.parameter_names,
+            signature.parameter_defaults or None,
+        )
         if isinstance(ordered, str):
             _note_failure(compiler._keyword_failures, ordered)
             continue
@@ -1102,15 +1138,13 @@ class _CallsMixin(_CompilerBase):
             self._instruction(f"invokespecial {owner}/<init>(Ljava/lang/Object;)V")
             return _descriptor(owner)
         signature = _bound_constructor(self, owner, node)
-        local = self.project.get(owner)
-        defaults = local.constructor_defaults if local is not None else None
         parameters = signature.parameters
         self._instruction(f"new {owner}")
         self._instruction("dup")
         self._emit_arguments(
             node,
             parameters,
-            _ordered_named(self, node, signature.parameter_names, defaults),
+            _ordered_exprs(self, node, signature),
         )
         self._instruction(f"invokespecial {owner}/<init>({''.join(parameters)})V")
         return _descriptor(owner)

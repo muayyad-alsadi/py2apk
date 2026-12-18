@@ -40,6 +40,7 @@ from Py2APK.compiler_j.types import (
     LocalType,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
+    _dataclass_default_message,
     _descriptor,
     _function_type,
     _internal_name,
@@ -49,6 +50,8 @@ from Py2APK.compiler_j.types import (
     _list_element,
     _MethodSignature,
     _module_constant_literal,
+    _parameter_default_map,
+    _project_constructor,
     _return_opcode,
     math_method,
 )
@@ -62,6 +65,22 @@ def _json_getter(descriptor: str) -> tuple[str, str, bool]:
     if descriptor == "F":
         return "getDouble", "D", True
     return "getBoolean", "Z", False
+
+
+def _rebind_signature_return(
+    signature: _MethodSignature,
+    result: str,
+    *,
+    owner: str | None = None,
+) -> _MethodSignature:
+    return _MethodSignature(
+        signature.parameters,
+        result,
+        opcode=signature.opcode,
+        owner=signature.owner if owner is None else owner,
+        parameter_names=signature.parameter_names,
+        parameter_defaults=dict(signature.parameter_defaults),
+    )
 
 
 class _ModuleBaseMixin(_CompilerBase):
@@ -89,10 +108,15 @@ class _ModuleBaseMixin(_CompilerBase):
         if node.returns is None:
             raise self.error(node, "methods require a return annotation")
         names = tuple(argument.arg for argument in node.args.args[1:])
+        param_tuple = tuple(parameters)
+        defaults = _parameter_default_map(
+            node, dict(zip(names, param_tuple, strict=True)), has_self=True
+        )
         return _MethodSignature(
-            tuple(parameters),
+            param_tuple,
             self._annotation(node.returns),
             parameter_names=names,
+            parameter_defaults=defaults,
         )
 
     def _function_signature(
@@ -117,12 +141,17 @@ class _ModuleBaseMixin(_CompilerBase):
         if node.returns is None:
             raise self.error(node, "functions require a return annotation")
         names = tuple(argument.arg for argument in node.args.args)
+        param_tuple = tuple(parameters)
+        defaults = _parameter_default_map(
+            node, dict(zip(names, param_tuple, strict=True)), has_self=False
+        )
         return _MethodSignature(
-            tuple(parameters),
+            param_tuple,
             self._annotation(node.returns),
             opcode="invokestatic",
             owner=self.class_internal,
             parameter_names=names,
+            parameter_defaults=defaults,
         )
 
     def _constructor_signature(
@@ -210,24 +239,20 @@ class _ModuleBaseMixin(_CompilerBase):
             self.async_generator_defs[synthetic] = element
             self.async_generator_elements[synthetic] = element
             current = self.methods[function.name]
-            self.methods[function.name] = _MethodSignature(
-                current.parameters,
+            self.methods[function.name] = _rebind_signature_return(
+                current,
                 _descriptor(synthetic),
-                opcode=current.opcode,
                 owner=current.owner or self.class_internal,
-                parameter_names=current.parameter_names,
             )
 
     def _promise_signature(
         self, base: _MethodSignature
     ) -> tuple[_MethodSignature, str]:
         return (
-            _MethodSignature(
-                base.parameters,
+            _rebind_signature_return(
+                base,
                 _descriptor(_PY2APK_PROMISE),
-                opcode=base.opcode,
                 owner=self.class_internal,
-                parameter_names=base.parameter_names,
             ),
             base.result,
         )
@@ -637,7 +662,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if constants:
             self.lines.append("")
             self._emit_clinit(constants)
-        self._emit_default_constructor()
+        self._emit_default_constructor(self.tree)
         self._bind_generators(functions)
         self._bind_context_managers(functions)
         self._bind_async_generators(functions)
@@ -1011,6 +1036,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             signature.result,
             owner=self.class_internal,
             parameter_names=signature.parameter_names,
+            parameter_defaults=dict(signature.parameter_defaults),
         )
 
     def _emit_class_constructors(
@@ -1035,7 +1061,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(node, "multiple constructors are unsupported")
         if is_dataclass:
             dc_fields = list(self.fields.items())
-            self._emit_dataclass_constructor(dc_fields)
+            self._emit_dataclass_constructor(node, dc_fields)
             self.methods["from_json"] = _MethodSignature(
                 (_STRING,),
                 f"L{self.class_internal};",
@@ -1059,10 +1085,14 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             )
             return
         if not constructors:
-            self._emit_default_constructor()
+            self._emit_default_constructor(node)
             return
         if _has_yield(constructors[0]):
             raise self.error(constructors[0], "yield is unsupported in a constructor")
+        ctor_signature = self._constructor_signature(constructors[0])
+        local = self.project.get(self.class_internal)
+        if local is not None:
+            local.constructor_defaults = dict(ctor_signature.parameter_defaults)
         self._compile_method(constructors[0], constructor=True)
 
     def _record_dataclass_field(
@@ -1090,22 +1120,20 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return seen_default
         default = _dataclass_default_constant(item.value, descriptor)
         if default is None:
-            raise self.error(
-                item.value, f"dataclass default for {name!r} must be a matching literal"
-            )
+            raise self.error(item.value, _dataclass_default_message(name))
         self.fields[name] = descriptor
         dc_defaults[name] = default
         return True
 
     def _emit_dataclass_constructor(
-        self, dc_fields: list[tuple[str, str]]
+        self, node: ast.ClassDef, dc_fields: list[tuple[str, str]]
     ) -> None:
         params = "".join(descriptor for _, descriptor in dc_fields)
+        base_call = self._implicit_super_init(node)
         self.lines.append(f".method public <init>({params})V")
-        self.lines.append("    .limit stack 4")
+        self.lines.append(f"    .limit stack {max(4, len(base_call) - 1)}")
         self.lines.append(f"    .limit locals {1 + len(dc_fields)}")
-        self.lines.append("    aload_0")
-        self.lines.append(f"    invokespecial {self.super_internal}/<init>()V")
+        self.lines.extend(base_call)
         for slot, (name, descriptor) in enumerate(dc_fields, start=1):
             self.lines.append("    aload_0")
             self.lines.append(f"    {self._load_opcode(descriptor)} {slot}")
@@ -1215,13 +1243,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             synthetic = f"{self.class_internal}$gen${serial}"
             self.generator_names[function.name] = synthetic
             self.generator_elements[synthetic] = element
-            current = self.methods[function.name]
-            self.methods[function.name] = _MethodSignature(
-                current.parameters,
-                _descriptor(synthetic),
-                opcode=current.opcode,
-                owner=current.owner,
-                parameter_names=current.parameter_names,
+            self.methods[function.name] = _rebind_signature_return(
+                self.methods[function.name], _descriptor(synthetic)
             )
 
     def _bind_context_managers(
@@ -1242,13 +1265,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             synthetic = f"{self.class_internal}$cm${serial}"
             self.context_names[function.name] = synthetic
             self.context_elements[synthetic] = element
-            current = self.methods[function.name]
-            self.methods[function.name] = _MethodSignature(
-                current.parameters,
-                _descriptor(synthetic),
-                opcode=current.opcode,
-                owner=current.owner,
-                parameter_names=current.parameter_names,
+            self.methods[function.name] = _rebind_signature_return(
+                self.methods[function.name], _descriptor(synthetic)
             )
             self.project[synthetic] = _context_manager_type(synthetic, element)
 
@@ -1301,8 +1319,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._classify_lists(node.body)
 
         if constructor:
-            self._instruction("aload_0")
-            self._instruction(f"invokespecial {self.super_internal}/<init>()V")
+            self.instructions.extend(self._implicit_super_init(node))
         for statement in node.body:
             self._statement(statement)
         if signature.result == "V":
@@ -1336,19 +1353,55 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.lines.append(".end method")
         self.lines.append("")
 
-    def _emit_default_constructor(self) -> None:
+    def _emit_default_constructor(self, node: ast.AST) -> None:
+        base_call = self._implicit_super_init(node)
         self.lines.extend(
             (
                 ".method public <init>()V",
-                "    .limit stack 1",
+                f"    .limit stack {max(1, len(base_call) - 1)}",
                 "    .limit locals 1",
-                "    aload_0",
-                f"    invokespecial {self.super_internal}/<init>()V",
+                *base_call,
                 "    return",
                 ".end method",
                 "",
             )
         )
+
+    def _implicit_super_init(self, node: ast.AST) -> list[str]:
+        """Return the base constructor call of a source with no explicit one.
+
+        A project base receives its own default values. A base parameter
+        with no default is an error at ``node``.
+        """
+        owner = self.super_internal
+        signature = _project_constructor(self.project, owner)
+        if signature is None:
+            return ["    aload_0", f"    invokespecial {owner}/<init>()V"]
+        values = [
+            signature.parameter_defaults.get(name)
+            for name in signature.parameter_names
+        ]
+        if len(values) != len(signature.parameters) or None in values:
+            missing = [
+                name
+                for name in signature.parameter_names
+                if name not in signature.parameter_defaults
+            ]
+            needed = repr(missing[0]) if missing else "values"
+            raise self.error(
+                node,
+                f"base class {owner} requires constructor argument {needed}; "
+                "the implicit base call passes none",
+            )
+        saved = self.instructions
+        self.instructions = []
+        self._instruction("aload_0")
+        for value in values:
+            if value is not None:
+                _ = self._constant(value)
+        self._instruction(f"invokespecial {owner}/<init>{signature.descriptor}")
+        emitted, self.instructions = self.instructions, saved
+        return emitted
 
     def _protocol(self, owner: str, name: str, node: ast.AST) -> _MethodSignature:
         typed = self.project.get(owner)

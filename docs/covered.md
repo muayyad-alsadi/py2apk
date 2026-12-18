@@ -62,6 +62,18 @@ value of its annotated type. One class per file is the style used by
 the templates. The compiler also accepts several classes in one file,
 and a file that is only functions.
 
+Project functions, instance methods, explicit `__init__` constructors,
+`async def` functions and methods, generators, async generators, and
+`@contextmanager` callables support trailing literal default parameter
+values. Supported literal types are `int`, `float`, `bool`, and `str`
+(including unary `-` on `int` and `float`). Project call sites fill
+omitted trailing positional arguments and missing keyword arguments in
+parameter order, including filling an earlier default when a later
+keyword is supplied. Defaults are not applied to Java catalog methods
+or lambdas. A class with no `super().__init__` call runs the
+constructor of its project base with that base's default values. The
+compiler rejects the class when a base parameter has no default.
+
 `while` compiles. Its test is the same `bool` or `int` condition as
 `if`, including `<`, `<=`, `>`, and `>=` on `int`. `while else` runs
 only when the loop ends without `break`. `a + b`, `a - b`, `a * b`,
@@ -344,16 +356,20 @@ returns 4 `bytes`; `inet_ntoa(packed)` validates 4 `bytes` and returns
 `connect(host, port)`, `send(data)`, `recv(size)`, `close()`, and
 `settimeout(seconds)` (positive `int` seconds, `1..2147483`).
 
-`urllib.request.urlopen(url)` opens one blocking HTTP or HTTPS GET on
-`java.net.HttpURLConnection`, sends `Accept-Encoding: identity`, and
+`urllib.request.urlopen(url, timeout=0)` opens one blocking HTTP or
+HTTPS GET on `java.net.HttpURLConnection`, sets connect and read
+timeouts via `setConnectTimeout(timeout)` and `setReadTimeout(timeout)`
+before `getResponseCode()`, sends `Accept-Encoding: identity`, and
 returns an `HTTPResponse` with `headers.get(name)` (returning `None`
 when absent), `read() -> bytes` (buffered and closed in `finally`),
 `status`, `getcode()`, `url`, `geturl()`, `close()`, and `with`
-(`__enter__` / `__exit__` calling `disconnect()`). Non-HTTP URLs and
+(`__enter__` / `__exit__` calling `disconnect()`). `timeout` is in
+milliseconds (not CPython seconds); `0` means no timeout, and negative
+values keep Java `URLConnection` behavior. Non-HTTP URLs and
 HTTP status codes of 400 or higher raise `java.io.IOException`. On
 Android, apps need `android.permission.INTERNET`, must call `urlopen`
-off the main thread (`NetworkOnMainThreadException`), face cleartext
-`http://` blocks on API 28+, and have no default socket timeout yet.
+off the main thread (`NetworkOnMainThreadException`), and face
+cleartext `http://` blocks on API 28+.
 
 `islice(source, stop)` yields `stop` values
 from a generator. `bisect_left` takes the array and the exclusive
