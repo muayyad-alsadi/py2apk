@@ -161,6 +161,7 @@ _RUNTIME_FORMAT_METHODS = (
     ("java/lang/String", "offsetByCodePoints", "II", "I", 0, "invokevirtual"),
     ("java/lang/String", "indexOf", _STRING + "I", "I", 0, "invokevirtual"),
     ("java/lang/String", "startsWith", _STRING, "Z", 0, "invokevirtual"),
+    ("java/lang/String", "endsWith", _STRING, "Z", 0, "invokevirtual"),
     ("java/lang/String", "toUpperCase", _LOCALE, _STRING, 0, "invokevirtual"),
     ("java/lang/StringBuilder", "appendCodePoint", "I", _BUILDER, 0, "invokevirtual"),
     ("java/lang/Character", "charCount", "I", "I", 1, "invokestatic"),
