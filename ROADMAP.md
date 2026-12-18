@@ -46,10 +46,11 @@ possible optimizer for that Smali, not part of the current pipeline.
   are not implemented yet. There is no event loop or coroutine scheduler.
   The runtime Promise, executor, and async iterator interfaces are
   present.
-* API availability beyond invokes: field reads (`getstatic`/`getfield`),
-  class-only references, extension SDK levels, and `deprecated` and
-  `removed` diagnostics. Method, constructor, static, and `super()` invokes
-  already reject APIs newer than `minSdkVersion`; see `docs/covered.md`.
+* API availability beyond invokes, static fields, and class references:
+  extension SDK levels and `deprecated` and `removed` diagnostics.
+  Invokes, catalog static field reads (`getstatic`), and platform class
+  references already reject APIs newer than `minSdkVersion`; see
+  `docs/covered.md`.
 * A distinct `compileSdkVersion`. Resolution follows the platform jar
   for `targetSdkVersion`.
 * A separate system or hidden API surface. The stub jar is the public

@@ -1,0 +1,58 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "r8-keep-rules",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "fc41b849b98075ec5904451ff336f5f8f79963cd07b0dde333653d7948657678",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "c282cf771ffd17601cdc2a47798770fcc6c57866ab825286c03115a3422f9dac",
+    "paths": [
+      {
+        "path": "Py2APK/r8_rules.py",
+        "kind": "file",
+        "hash": "ccc6aebcca25045e644d1ef75e79f2e41c3371d115209c48a6200c21b4edc1ac"
+      },
+      {
+        "path": "docs/interals.md",
+        "kind": "file",
+        "hash": "23123fb454c13e12a35803880457017b59bd91c39f3ecb6bfc4679c0f11f14d4"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/test_r8_rules.py",
+        "kind": "file",
+        "hash": "3b6b453b5034a15af9e2cb9c3fe1180d5ce62afcefb6fcb39429e9ceda1a7903"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.4",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.2",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "previous": "14442d19dee7b8b6b725835f9bd4c4d91a9565cd465240a889b9858561fcc06f",
+  "verified_at": "2026-12-17T21:27:01Z"
+}

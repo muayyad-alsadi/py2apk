@@ -229,11 +229,11 @@ declared, and `private` and `final` are not emitted.
 
 ## API levels not checked
 
-The `minSdkVersion` check does not cover:
+The `minSdkVersion` check covers invokes, catalog static field reads
+(`getstatic`), and platform class references. It does not cover:
 
-- Field reads (`getstatic` and `getfield`). A field newer than
-  `minSdkVersion` still compiles.
-- Class-only references, where no member of a newer class is invoked.
+- Catalog instance field reads (`getfield` is not emitted for catalog
+  fields).
 - Extension SDK levels (`<sdk id=... shortname=...-ext>`).
 - `deprecated` and `removed` diagnostics.
 - A separate `compileSdkVersion`.
