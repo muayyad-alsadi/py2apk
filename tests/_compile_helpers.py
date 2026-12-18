@@ -17,6 +17,11 @@ from Py2APK.compiler_j import (
     index_project_types,
 )
 from Py2APK.jar_index import MEMBER_SCHEMA, JarCatalog
+from Py2APK.stdlib_cache import (
+    _RUNTIME_DECIMAL_METHODS,
+    _RUNTIME_FIELDS,
+    _RUNTIME_FORMAT_METHODS,
+)
 
 T = TypeVar("T")
 
@@ -309,6 +314,11 @@ def _math_double_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
     return tuple(rows)
 
 
+def _format_runtime_rows() -> tuple[tuple[str, str, str, str, int, str], ...]:
+    """The runtime format rows, shared so the test catalog cannot drift."""
+    return (*_RUNTIME_FORMAT_METHODS, *_RUNTIME_DECIMAL_METHODS)
+
+
 def _alias_catalog(database: Path) -> None:
     string = "Ljava/lang/String;"
     builder = "Ljava/lang/StringBuilder;"
@@ -401,17 +411,28 @@ def _alias_catalog(database: Path) -> None:
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        *_format_runtime_rows(),
         ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     )
     _ = connection.executemany(
         "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
         (
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+            ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
+            ("java/util/Locale", "java/lang/Object", 0),
+            ("java/math/BigDecimal", "java/lang/Object", 0),
+            ("java/math/BigInteger", "java/lang/Object", 0),
+            ("java/math/MathContext", "java/lang/Object", 0),
+            ("java/math/RoundingMode", "java/lang/Object", 0),
         ),
     )
     _ = connection.executemany(
         "INSERT INTO methods (owner, name, params, result, is_static, opcode) VALUES (?, ?, ?, ?, ?, ?)",
         methods,
+    )
+    _ = connection.executemany(
+        "INSERT INTO fields (owner, name, descriptor, is_static) VALUES (?, ?, ?, ?)",
+        _RUNTIME_FIELDS,
     )
     connection.commit()
     connection.close()

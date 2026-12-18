@@ -102,19 +102,17 @@ from the 134 KB stub without that patch.
 
 ## Format specs not covered
 
-An f-string with no format spec lowers to `java.lang.StringBuilder.append`.
-`:s`, `:d`, a decimal width on `d` (`:04d`, `:2d`), and a precision on `f`
-(`:.2f`, `:10.2f`) lower to `java.lang.String.format`. Everything else is
-left out on purpose. The format mini-language is its own phase: alignment
-and fill (`:<10`, `:^10`, `:*<8`), sign (`:+d`), grouping (`:,`), alternate
-form (`:#x`), conversion flags (`!r`, `!s`, `!a`), nested fields
-(`{i:{width}d}`), attribute and index fields (`{user.name}`, `{seq[0]}`),
-and the other type codes (`x`, `o`, `b`, `e`, `g`, `%`). Each one is a
-separate lowering, and several need `repr` or an expression interpreter.
-Doing that means another roadmap, then phases, then another planning pass.
-Call `String.format` directly for those cases. `%` formatting is in this
-same gap. A literal `%` inside a specced f-string is already emitted as
-`%%`.
+F-string format specs (alignment and fill `<`/`>`/`=`/`^`, sign `+`/`-`/` `,
+`#`, `0`, literal and nested `int` width and precision, `,`/`_` grouping,
+types `s`, `d`, `b`, `o`, `x`, `X`, `e`, `E`, `f`, `F`, `g`, `G`, `%`, `c`,
+omitted type, and `!s`/`!r`/`!a` conversions on supported scalars), attribute,
+index, and call fields, and constant-template `%` formatting now compile
+through `String.format(Locale.ROOT, ...)` and `py2apk` helpers.
+
+Still out of scope: `str.format`, the `format()` builtin, `%(name)s` mapping
+formatting, `*` width or precision, dynamic `%` templates, `z` and `n` format
+options, `%b` in `%` formatting, formatting `bytes`, and `!r`/`!a` (or `%r`/`%a`)
+on floats, bytes, objects, arrays, or tuples.
 
 ## Names that stay Java
 

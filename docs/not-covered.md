@@ -95,18 +95,44 @@ diagnosed. `a, b = b, a`
 is an assignment, not a tuple value.
 
 ```python
-text = f"{count:+d}"
-text = f"{count!r}"
-text = f"{user.name}"
-text = f"{count:{width}d}"
-text = "n=%04d" % count
+text = f"{count:n}"
+text = f"{rate:z.2f}"
+text = f"{rate!r}"
+text = "{0:04d}".format(count)
+text = "%(name)s" % mapping
+text = "%*d" % (4, count)
+text = tmpl % count
 ```
 
-Format specs outside `:s`, `:d`, a decimal width on `d`, and a precision
-on `f` are rejected. That includes alignment, fill, sign, grouping,
-`!r`, `!s`, `!a`, nested fields, and attribute or index fields. `%`
-formatting is not implemented. The full mini-language is its own later
-phase. Call `String.format` for a pattern this subset does not lower.
+`str.format`, the `format()` builtin, `z` and `n` format options, nested
+fields outside width and precision, `%(name)s` mapping formatting, `*` width
+or precision, dynamic `%` templates, `%b`, formatting `bytes`, and `!r`/`!a`
+(or `%r`/`%a`) for floats, bytes, objects, arrays, or tuples are rejected.
+No-spec `float`/`double` text keeps Java `StringBuilder.append` output, and
+`!s` and `%s` on `float`/`double` keep Java `String.valueOf` text (`1.0E7`,
+not `10000000.0`).
+
+A literal width or precision above 1000000 is rejected at compile time. A
+nested width or precision above 1000000 raises `IllegalArgumentException` at
+run time. Python has no such limit.
+
+An omitted-type float spec, such as `f"{rate:20}"`, uses the Python `repr`
+layout. The digits come from `Double.toString`. A `float` value first widens
+through `Float.toString`, so `0.1` prints as `0.1`. These digits are the
+shortest on JDK 19 and newer. An older runtime, such as some Android
+versions, can print more digits for some values. For a subnormal value, Java
+prints at least two digits (`4.9e-324`, not `5e-324`).
+
+Float types `e`, `f`, `g`, `%`, and the omitted type with a precision round
+the exact binary value half to even through `BigDecimal`, as CPython does
+(`f"{2.5:.0f}"` is `2`, `f"{1e22:.1f}"` prints every digit). A `float` value
+widens through its shortest decimal text first, so `f"{x:.20f}"` on `0.1`
+prints the digits of the `double` `0.1`, not of the 32-bit value.
+
+`!r`, `!a`, `%r`, and `%a` escape the characters that Python's
+`str.isprintable` rejects. The check uses `Character.getType`. For a code
+point that one Unicode version assigns and the other does not, the escape
+can differ from CPython.
 
 ## Calls and types that are not aliases
 
