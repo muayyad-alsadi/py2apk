@@ -1,3 +1,5 @@
+from typing import overload
+
 from java.util import Locale
 
 class Object: ...
@@ -36,6 +38,13 @@ class String(Object):
     @staticmethod
     def format(locale: Locale, pattern: str, args: list[Object]) -> str: ...
     @staticmethod
+    @overload
+    def valueOf(value: int) -> str: ...
+    @staticmethod
+    @overload
+    def valueOf(value: float) -> str: ...
+    @staticmethod
+    @overload
     def valueOf(value: object) -> str: ...
 
 

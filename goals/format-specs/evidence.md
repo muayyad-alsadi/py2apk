@@ -68,6 +68,8 @@ Verdict: PASS
 - `Locale.ROOT`, `String.format`, and `String.valueOf` go through `jars.db`
   (`_emit_locale_root`, `_emit_static_call`). `String.valueOf(F)` has a
   runtime row; the test catalog reuses `_RUNTIME_FORMAT_METHODS`.
+  `ty-stubs/java/lang.pyi` has `String.valueOf` overloads for `int`,
+  `float`, and `object`, one for each catalog row (`I`, `D`, `F`).
 - A nested width or precision now runs after the value is stored in a local
   (`_hold_nested_spec`). Width and precision share `_emit_spec_size`.
 - Results after the follow-up: `just check` exit 0, `just lint` exit 0,
@@ -124,7 +126,7 @@ Verdict: PASS
   ],
   "memos": [],
   "lessons": [{"id": "fact_726d9ed4"}, {"id": "fact_4e8450d1"}],
-  "cases": [{"id": "fact_faffaf07"}],
+  "cases": [{"id": "<SILA_ID>", "files": ["Py2APK/compiler_j/types.py", "Py2APK/compiler_j/expr.py", "Py2APK/stdlib/py2apk.py", "tests/test_cli_compile_fstring.py"]}],
   "facts_verify": {
     "exit_code": 0
   },

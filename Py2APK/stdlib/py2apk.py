@@ -438,7 +438,7 @@ def _strip_g_zeros(text: str) -> str:
     if dot_pos < 0:
         return text
     end = j_man.length()
-    while end > dot_pos + 1 and j_man.substring(end - 1, end) == "0":
+    while end > dot_pos + 1 and j_man.codePointAt(end - 1) == 48:
         end = end - 1
     if end == dot_pos + 1:
         end = dot_pos
