@@ -12,7 +12,7 @@ from unittest import mock
 from _compile_helpers import FakeProgress, _alias_catalog
 
 from Py2APK.cli_compile import compile_project
-from Py2APK.jar_index import API_SCHEMA
+from Py2APK.jar_index import API_CLASS_MEMBER, API_SCHEMA
 
 _LENGTH_SOURCE = "\n".join(
     (
@@ -23,11 +23,35 @@ _LENGTH_SOURCE = "\n".join(
     )
 )
 
+_FIELD_SOURCE = "\n".join(
+    (
+        "from demo import Feature",
+        "",
+        "class Host:",
+        "    def run(self) -> int:",
+        "        return Feature.FLAG",
+        "",
+    )
+)
 
-def _api_project(root: Path, min_sdk: int | None) -> None:
+_CLASS_SOURCE = "\n".join(
+    (
+        "from demo import NewType",
+        "",
+        "class Host:",
+        "    def run(self, value: NewType) -> None:",
+        "        pass",
+        "",
+    )
+)
+
+
+def _api_project(
+    root: Path, min_sdk: int | None, source: str = _LENGTH_SOURCE
+) -> None:
     _ = (root / "AndroidManifest.xml").write_text("<manifest />")
     (root / "src" / "com" / "example").mkdir(parents=True)
-    _ = (root / "src" / "com" / "example" / "Host.py").write_text(_LENGTH_SOURCE)
+    _ = (root / "src" / "com" / "example" / "Host.py").write_text(source)
     if min_sdk is not None:
         _ = (root / "apktool.yml").write_text(
             f"apkFileName: app.apk\nsdkInfo:\n  minSdkVersion: {min_sdk}\n"
@@ -35,28 +59,70 @@ def _api_project(root: Path, min_sdk: int | None) -> None:
     database = root / "jars.db"
     _alias_catalog(database)
     connection = sqlite3.connect(database)
-    _ = connection.executescript(API_SCHEMA)
+    _ = connection.executemany(
+        "INSERT INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+        (
+            ("demo/Feature", "java/lang/Object", 0),
+            ("demo/NewType", "java/lang/Object", 0),
+        ),
+    )
     _ = connection.execute(
+        "INSERT INTO fields (owner, name, descriptor, is_static) VALUES (?, ?, ?, ?)",
+        ("demo/Feature", "FLAG", "I", 1),
+    )
+    _ = connection.executescript(API_SCHEMA)
+    _ = connection.executemany(
         "INSERT INTO api_levels (owner, member, since) VALUES (?, ?, ?)",
-        ("java/lang/String", "length()I", 26),
+        (
+            ("java/lang/String", "length()I", 26),
+            ("demo/Feature", "FLAG", 26),
+            ("demo/NewType", API_CLASS_MEMBER, 26),
+        ),
     )
     connection.commit()
     connection.close()
 
 
+def _run_compiler(root: Path) -> tuple[int, str, str]:
+    output = io.StringIO()
+    errors = io.StringIO()
+    FakeProgress.descriptions = []
+    FakeProgress.initial_descriptions = []
+    with (
+        mock.patch("Py2APK.cli_compile.tqdm", new=FakeProgress),
+        contextlib.redirect_stdout(output),
+        contextlib.redirect_stderr(errors),
+    ):
+        status = compile_project(root)
+    return status, output.getvalue(), errors.getvalue()
+
+
+def _compile_after_lowering_min_sdk(
+    source: str,
+) -> tuple[tuple[int, str], bool, tuple[int, str]]:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        _api_project(root, min_sdk=26, source=source)
+        first_status, _out, first_errors = _run_compiler(root)
+        output_file = root / ".py2apk" / "j" / "com" / "example" / "Host.j"
+        existed = output_file.is_file()
+        config = root / "apktool.yml"
+        _ = config.write_text(
+            "apkFileName: app.apk\nsdkInfo:\n  minSdkVersion: 21\n"
+        )
+        stamp = output_file.stat().st_mtime_ns
+        os.utime(config, ns=(stamp + 1_000_000_000, stamp + 1_000_000_000))
+        os.utime(
+            root / "src" / "com" / "example" / "Host.py",
+            ns=(stamp - 1_000_000_000, stamp - 1_000_000_000),
+        )
+        second_status, _out, second_errors = _run_compiler(root)
+    return (first_status, first_errors), existed, (second_status, second_errors)
+
+
 class MinApiCompileTests(unittest.TestCase):
     def run_compiler(self, root: Path) -> tuple[int, str, str]:
-        output = io.StringIO()
-        errors = io.StringIO()
-        FakeProgress.descriptions = []
-        FakeProgress.initial_descriptions = []
-        with (
-            mock.patch("Py2APK.cli_compile.tqdm", new=FakeProgress),
-            contextlib.redirect_stdout(output),
-            contextlib.redirect_stderr(errors),
-        ):
-            status = compile_project(root)
-        return status, output.getvalue(), errors.getvalue()
+        return _run_compiler(root)
 
     def test_rejects_an_invoke_newer_than_min_sdk(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -92,28 +158,41 @@ class MinApiCompileTests(unittest.TestCase):
             self.assertEqual(errors, "")
 
     def test_lowering_min_sdk_recompiles_and_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            _api_project(root, min_sdk=26)
-            status, _output, errors = self.run_compiler(root)
-            self.assertEqual((status, errors), (0, ""))
-            output_file = root / ".py2apk" / "j" / "com" / "example" / "Host.j"
-            self.assertTrue(output_file.is_file())
+        cases = (
+            ("invoke", _LENGTH_SOURCE, "requires API 26, minSdkVersion is 21"),
+            (
+                "field",
+                _FIELD_SOURCE,
+                "demo.Feature.FLAG requires API 26, minSdkVersion is 21",
+            ),
+        )
+        for label, source, expected in cases:
+            with self.subTest(label):
+                first, existed, (status, errors) = _compile_after_lowering_min_sdk(
+                    source
+                )
+                self.assertEqual(first, (0, ""))
+                self.assertTrue(existed)
+                self.assertEqual(status, 1)
+                self.assertIn(expected, errors)
 
-            config = root / "apktool.yml"
-            _ = config.write_text(
-                "apkFileName: app.apk\nsdkInfo:\n  minSdkVersion: 21\n"
-            )
-            later = output_file.stat().st_mtime_ns + 1_000_000_000
-            os.utime(config, ns=(later, later))
-            source = root / "src" / "com" / "example" / "Host.py"
-            old = output_file.stat().st_mtime_ns - 1_000_000_000
-            os.utime(source, ns=(old, old))
 
-            status, _output, errors = self.run_compiler(root)
-
-            self.assertEqual(status, 1)
-            self.assertIn("requires API 26, minSdkVersion is 21", errors)
+class MinApiFieldAndClassCompileTests(unittest.TestCase):
+    def test_rejects_field_read_and_class_reference_newer_than_min_sdk(self) -> None:
+        cases = (
+            ("field", _FIELD_SOURCE, "Host.py:5:", "demo.Feature.FLAG requires API 26"),
+            ("class", _CLASS_SOURCE, "Host.py:4:", "demo.NewType requires API 26"),
+        )
+        for label, source, location, detail in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _api_project(root, min_sdk=21, source=source)
+                status, _output, errors = _run_compiler(root)
+                self.assertEqual(status, 1)
+                self.assertEqual(errors.count("error: "), 1)
+                self.assertIn(detail, errors)
+                self.assertIn("minSdkVersion is 21", errors)
+                self.assertIn(location, errors)
 
 
 class CompileCommandTests(unittest.TestCase):

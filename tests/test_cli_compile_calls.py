@@ -6,6 +6,7 @@ import ast
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 from _compile_helpers import (
@@ -18,54 +19,80 @@ from _compile_helpers import (
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j, index_project_types
 from Py2APK.compiler_j.calls import _guard_builtin_keywords
 from Py2APK.compiler_j.compiler import _Compiler
-from Py2APK.jar_index import API_SCHEMA, JarCatalog
+from Py2APK.jar_index import API_CLASS_MEMBER, API_SCHEMA, JarCatalog
 
 _STRING = "Ljava/lang/String;"
+
+
+def _seed_java_catalog(
+    database: Path,
+    methods: list[tuple[object, ...]],
+    api_levels: list[tuple[str, str, int]] | None,
+    fields: list[tuple[str, str, str, int]] | None,
+) -> None:
+    _alias_catalog(database)
+    connection = sqlite3.connect(database)
+    _ = connection.executemany(
+        "INSERT INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
+        (
+            ("demo/Builder", "java/lang/Object", 0),
+            ("demo/Base", "java/lang/Object", 0),
+            ("demo/Outer", "java/lang/Object", 0),
+            ("demo/Outer$Inner", "java/lang/Object", 0),
+            ("demo/Problem", "java/lang/Exception", 0),
+            ("java/lang/String", "java/lang/Object", 0),
+            ("java/lang/CharSequence", "java/lang/Object", 1),
+            ("java/lang/Appendable", "java/lang/Object", 1),
+        ),
+    )
+    _ = connection.executemany(
+        "INSERT INTO class_interfaces (owner, interface) VALUES (?, ?)",
+        (
+            ("java/lang/String", "java/lang/CharSequence"),
+            ("java/lang/String", "java/lang/Appendable"),
+        ),
+    )
+    _ = connection.executemany(
+        "INSERT INTO methods "
+        "(owner, name, params, result, is_static, opcode, param_names) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        methods,
+    )
+    if fields:
+        _ = connection.executemany(
+            "INSERT INTO fields (owner, name, descriptor, is_static) VALUES (?, ?, ?, ?)",
+            fields,
+        )
+    if api_levels is not None:
+        _ = connection.executescript(API_SCHEMA)
+        _ = connection.executemany(
+            "INSERT INTO api_levels (owner, member, since) VALUES (?, ?, ?)",
+            api_levels,
+        )
+    connection.commit()
+    connection.close()
+
+
+@dataclass(frozen=True)
+class _CatalogExtras:
+    """Optional catalog rows and the minimum API for one compile."""
+
+    api_levels: list[tuple[str, str, int]] | None = None
+    min_api: int | None = None
+    fields: list[tuple[str, str, str, int]] | None = None
 
 
 def _compile_java(
     source_text: str,
     methods: list[tuple[object, ...]],
     extra: dict[str, str] | None = None,
-    api_levels: list[tuple[str, str, int]] | None = None,
-    min_api: int | None = None,
+    extras: _CatalogExtras | None = None,
 ) -> str:
+    options = extras or _CatalogExtras()
     with tempfile.TemporaryDirectory() as temporary_directory:
         root = Path(temporary_directory)
         database = root / "jars.db"
-        _alias_catalog(database)
-        connection = sqlite3.connect(database)
-        _ = connection.executemany(
-            "INSERT INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
-            (
-                ("demo/Builder", "java/lang/Object", 0),
-                ("demo/Base", "java/lang/Object", 0),
-                ("java/lang/String", "java/lang/Object", 0),
-                ("java/lang/CharSequence", "java/lang/Object", 1),
-                ("java/lang/Appendable", "java/lang/Object", 1),
-            ),
-        )
-        _ = connection.executemany(
-            "INSERT INTO class_interfaces (owner, interface) VALUES (?, ?)",
-            (
-                ("java/lang/String", "java/lang/CharSequence"),
-                ("java/lang/String", "java/lang/Appendable"),
-            ),
-        )
-        _ = connection.executemany(
-            "INSERT INTO methods "
-            "(owner, name, params, result, is_static, opcode, param_names) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            methods,
-        )
-        if api_levels is not None:
-            _ = connection.executescript(API_SCHEMA)
-            _ = connection.executemany(
-                "INSERT INTO api_levels (owner, member, since) VALUES (?, ?, ?)",
-                api_levels,
-            )
-        connection.commit()
-        connection.close()
+        _seed_java_catalog(database, methods, options.api_levels, options.fields)
         source = root / "src" / "Host.py"
         source.parent.mkdir(parents=True)
         _ = source.write_text(source_text)
@@ -77,7 +104,7 @@ def _compile_java(
         project = index_project_types(root / "src")
         catalog = JarCatalog(database)
         try:
-            compile_py2j(source, output, catalog, project, min_api)
+            compile_py2j(source, output, catalog, project, options.min_api)
         finally:
             catalog.close()
         return output.read_text()
@@ -362,16 +389,21 @@ def _min_api_source(body: str, base: bool = False) -> str:
 
 
 class MinApiTests(unittest.TestCase):
-    def test_rejects_a_method_newer_than_min_api(self) -> None:
+    def _rejection(self, source: str, api_levels: list[tuple[str, str, int]]) -> str:
         with self.assertRaises(JasminCompilerError) as raised:
             _ = _compile_java(
-                _min_api_source("builder.setTitle(label)"),
+                source,
                 _builder_methods(),
-                api_levels=[("demo/Builder", _BUILDER_SET_TITLE, 26)],
-                min_api=21,
+                extras=_CatalogExtras(api_levels=api_levels, min_api=21),
             )
+        return str(raised.exception)
 
-        message = str(raised.exception)
+    def test_rejects_a_method_newer_than_min_api(self) -> None:
+        message = self._rejection(
+            _min_api_source("builder.setTitle(label)"),
+            [("demo/Builder", _BUILDER_SET_TITLE, 26)],
+        )
+
         self.assertIn(
             "demo.Builder.setTitle requires API 26, minSdkVersion is 21", message
         )
@@ -381,8 +413,10 @@ class MinApiTests(unittest.TestCase):
         text = _compile_java(
             _min_api_source("builder.setTitle(label)"),
             _builder_methods(),
-            api_levels=[("demo/Builder", _BUILDER_SET_TITLE, 26)],
-            min_api=26,
+            extras=_CatalogExtras(
+                api_levels=[("demo/Builder", _BUILDER_SET_TITLE, 26)],
+                min_api=26,
+            ),
         )
 
         self.assertIn("invokevirtual demo/Builder/setTitle", text)
@@ -391,8 +425,10 @@ class MinApiTests(unittest.TestCase):
         text = _compile_java(
             _min_api_source("builder.setTitle(label)"),
             _builder_methods(),
-            api_levels=[("demo/Builder", "unrelated()V", 26)],
-            min_api=1,
+            extras=_CatalogExtras(
+                api_levels=[("demo/Builder", "unrelated()V", 26)],
+                min_api=1,
+            ),
         )
 
         self.assertIn("invokevirtual demo/Builder/setTitle", text)
@@ -401,44 +437,37 @@ class MinApiTests(unittest.TestCase):
         text = _compile_java(
             _min_api_source("builder.setTitle(label)"),
             _builder_methods(),
-            api_levels=[("demo/Builder", _BUILDER_SET_TITLE, 26)],
-            min_api=None,
+            extras=_CatalogExtras(
+                api_levels=[("demo/Builder", _BUILDER_SET_TITLE, 26)],
+                min_api=None,
+            ),
         )
 
         self.assertIn("invokevirtual demo/Builder/setTitle", text)
 
     def test_checks_constructors(self) -> None:
-        with self.assertRaises(JasminCompilerError) as raised:
-            _ = _compile_java(
-                _min_api_source('made = Builder(title="hi")'),
-                _builder_methods(),
-                api_levels=[("demo/Builder", _BUILDER_INIT, 26)],
-                min_api=21,
-            )
+        message = self._rejection(
+            _min_api_source('made = Builder(title="hi")'),
+            [("demo/Builder", _BUILDER_INIT, 26)],
+        )
 
-        self.assertIn("demo.Builder.<init> requires API 26", str(raised.exception))
+        self.assertIn("demo.Builder.<init> requires API 26", message)
 
     def test_checks_static_calls(self) -> None:
-        with self.assertRaises(JasminCompilerError) as raised:
-            _ = _compile_java(
-                _min_api_source('label = Builder.format("n", 4)'),
-                _builder_methods(),
-                api_levels=[("demo/Builder", _BUILDER_FORMAT, 26)],
-                min_api=21,
-            )
+        message = self._rejection(
+            _min_api_source('label = Builder.format("n", 4)'),
+            [("demo/Builder", _BUILDER_FORMAT, 26)],
+        )
 
-        self.assertIn("demo.Builder.format requires API 26", str(raised.exception))
+        self.assertIn("demo.Builder.format requires API 26", message)
 
     def test_checks_super_calls(self) -> None:
-        with self.assertRaises(JasminCompilerError) as raised:
-            _ = _compile_java(
-                _min_api_source("super().greet(label)", base=True),
-                _builder_methods(),
-                api_levels=[("demo/Base", _BASE_GREET, 26)],
-                min_api=21,
-            )
+        message = self._rejection(
+            _min_api_source("super().greet(label)", base=True),
+            [("demo/Base", _BASE_GREET, 26)],
+        )
 
-        self.assertIn("demo.Base.greet requires API 26", str(raised.exception))
+        self.assertIn("demo.Base.greet requires API 26", message)
 
     def test_never_checks_project_local_methods(self) -> None:
         text = _compile_java(
@@ -454,8 +483,251 @@ class MinApiTests(unittest.TestCase):
                 )
             ),
             [],
-            api_levels=[("Host", "paint(Ljava/lang/String;)V", 99)],
-            min_api=21,
+            extras=_CatalogExtras(
+                api_levels=[("Host", "paint(Ljava/lang/String;)V", 99)],
+                min_api=21,
+            ),
         )
 
         self.assertIn("invokevirtual Host/paint(Ljava/lang/String;)V", text)
+
+
+_FIELD_CASES: tuple[
+    tuple[str, str, list[tuple[str, str, int]], int | None, str | None], ...
+] = (
+    (
+        "rejects newer static field read",
+        "value: int = Builder.FLAG",
+        [("demo/Builder", "FLAG", 26)],
+        21,
+        "Host.py:6: demo.Builder.FLAG requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "rejects newer static field read in type query",
+        "value = Builder.FLAG",
+        [("demo/Builder", "FLAG", 26)],
+        21,
+        "Host.py:6: demo.Builder.FLAG requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "accepts static field at min_api",
+        "value: int = Builder.FLAG",
+        [("demo/Builder", "FLAG", 26)],
+        26,
+        None,
+    ),
+    (
+        "accepts static field absent from table",
+        "value: int = Builder.OLD_FLAG",
+        [("demo/Builder", "FLAG", 26)],
+        1,
+        None,
+    ),
+    (
+        "skips field check without min_api",
+        "value: int = Builder.FLAG",
+        [("demo/Builder", "FLAG", 26)],
+        None,
+        None,
+    ),
+    (
+        "non-static catalog field behavior unchanged",
+        "value: int = Builder.INSTANCE",
+        [("demo/Builder", "INSTANCE", 30)],
+        21,
+        "unknown static field demo/Builder.INSTANCE",
+    ),
+)
+
+_CLASS_CASES: tuple[
+    tuple[str, str, list[tuple[str, str, int]], int | None, str | None], ...
+] = (
+    (
+        "parameter annotation",
+        "from demo import Builder\n\nclass Host:\n    def run(self, builder: Builder) -> None:\n        pass\n",
+        [("demo/Builder", API_CLASS_MEMBER, 26)],
+        21,
+        "Host.py:4: demo.Builder requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "return annotation",
+        "from java.lang import Object\nfrom demo import Builder\n\nclass Host:\n    def run(self, raw: Object) -> Builder:\n        return raw\n",
+        [("demo/Builder", API_CLASS_MEMBER, 26)],
+        21,
+        "Host.py:5: demo.Builder requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "typing cast",
+        "from typing import cast\nfrom java.lang import Object\nfrom demo import Builder\n\nclass Host:\n    def run(self, raw: Object) -> None:\n        item = cast(Builder, raw)\n",
+        [("demo/Builder", API_CLASS_MEMBER, 26)],
+        21,
+        "Host.py:7: demo.Builder requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "class base",
+        "from demo import Base\n\nclass Host(Base):\n    def run(self) -> None:\n        pass\n",
+        [("demo/Base", API_CLASS_MEMBER, 26)],
+        21,
+        "Host.py:3: demo.Base requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "except type",
+        "from demo import Problem\n\nclass Host:\n    def run(self) -> None:\n        try:\n            pass\n        except Problem:\n            pass\n",
+        [("demo/Problem", API_CLASS_MEMBER, 26)],
+        21,
+        "Host.py:7: demo.Problem requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "string annotation preserves source line",
+        'from demo import Builder\n\nclass Host:\n    def ok(self) -> None:\n        pass\n\n    def run(self, builder: "Builder") -> None:\n        pass\n',
+        [("demo/Builder", API_CLASS_MEMBER, 26)],
+        21,
+        "Host.py:7: demo.Builder requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "class error wins before member error",
+        _min_api_source("builder.setTitle(label)"),
+        [
+            ("demo/Builder", API_CLASS_MEMBER, 26),
+            ("demo/Builder", _BUILDER_SET_TITLE, 28),
+        ],
+        21,
+        "Host.py:5: demo.Builder requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "nested class checks outermost only when newer",
+        "from demo import Outer\n\nclass Host:\n    def run(self, item: Outer.Inner) -> None:\n        pass\n",
+        [("demo/Outer$Inner", API_CLASS_MEMBER, 26)],
+        21,
+        "Host.py:4: demo.Outer$Inner requires API 26, minSdkVersion is 21",
+    ),
+    (
+        "nested class ignores intermediate qualifier",
+        "from demo import Outer\n\nclass Host:\n    def run(self, item: Outer.Inner) -> None:\n        pass\n",
+        [
+            ("demo/Outer", API_CLASS_MEMBER, 30),
+            ("demo/Outer$Inner", API_CLASS_MEMBER, 21),
+        ],
+        21,
+        None,
+    ),
+    (
+        "accepts class at min_api",
+        "from demo import Builder\n\nclass Host:\n    def run(self, builder: Builder) -> None:\n        pass\n",
+        [("demo/Builder", API_CLASS_MEMBER, 26)],
+        26,
+        None,
+    ),
+    (
+        "accepts class absent from table",
+        "from demo import Builder\n\nclass Host:\n    def run(self, builder: Builder) -> None:\n        pass\n",
+        [("demo/Base", API_CLASS_MEMBER, 26)],
+        1,
+        None,
+    ),
+    (
+        "skips class check without min_api",
+        "from demo import Builder\n\nclass Host:\n    def run(self, builder: Builder) -> None:\n        pass\n",
+        [("demo/Builder", API_CLASS_MEMBER, 26)],
+        None,
+        None,
+    ),
+)
+
+
+@dataclass(frozen=True)
+class _ApiCheck:
+    """One min_api case: the source, its catalog rows and the expected result."""
+
+    source: str
+    api_levels: list[tuple[str, str, int]]
+    min_api: int | None
+    expected_error: str | None
+    expected_jasmin: str
+    fields: list[tuple[str, str, str, int]] | None = None
+
+
+class MinApiFieldAndClassTests(unittest.TestCase):
+    def _check_case(self, check: _ApiCheck) -> None:
+        if check.expected_error is not None:
+            with self.assertRaises(JasminCompilerError) as raised:
+                _ = _compile_java(
+                    check.source,
+                    _builder_methods(),
+                    extras=_CatalogExtras(
+                        api_levels=check.api_levels,
+                        min_api=check.min_api,
+                        fields=check.fields,
+                    ),
+                )
+            self.assertIn(check.expected_error, str(raised.exception))
+            return
+        text = _compile_java(
+            check.source,
+            _builder_methods(),
+            extras=_CatalogExtras(
+                api_levels=check.api_levels,
+                min_api=check.min_api,
+                fields=check.fields,
+            ),
+        )
+        self.assertIn(check.expected_jasmin, text)
+
+    def test_field_reads(self) -> None:
+        fields = [
+            ("demo/Builder", "FLAG", "I", 1),
+            ("demo/Builder", "OLD_FLAG", "I", 1),
+            ("demo/Builder", "INSTANCE", "I", 0),
+        ]
+        for label, statement, api_levels, min_api, expected_error in _FIELD_CASES:
+            with self.subTest(label):
+                self._check_case(
+                    _ApiCheck(
+                        _min_api_source(statement),
+                        api_levels,
+                        min_api,
+                        expected_error,
+                        "getstatic demo/Builder/",
+                        fields,
+                    )
+                )
+
+    def test_class_references(self) -> None:
+        for label, source, api_levels, min_api, expected_error in _CLASS_CASES:
+            with self.subTest(label):
+                self._check_case(
+                    _ApiCheck(
+                        source,
+                        api_levels,
+                        min_api,
+                        expected_error,
+                        ".class public Host",
+                    )
+                )
+
+    def test_never_checks_project_local_fields_or_classes(self) -> None:
+        text = _compile_java(
+            "import Constants\nfrom Helper import Helper\n\nclass Host:\n"
+            "    def run(self, item: Helper) -> int:\n"
+            "        return Constants.FLAG + item.count\n",
+            [],
+            extra={
+                "Constants.py": "FLAG: int = 1\n",
+                "Helper.py": (
+                    "class Helper:\n    count: int\n\n"
+                    "    def value(self) -> int:\n        return self.count\n"
+                ),
+            },
+            extras=_CatalogExtras(
+                api_levels=[
+                    ("Constants", API_CLASS_MEMBER, 99),
+                    ("Constants", "FLAG", 99),
+                    ("Helper", API_CLASS_MEMBER, 99),
+                    ("Helper", "count", 99),
+                    ("Host", API_CLASS_MEMBER, 99),
+                ],
+                min_api=21,
+            ),
+        )
+        self.assertIn("getstatic Constants/FLAG I", text)
+        self.assertIn("getfield Helper/count I", text)

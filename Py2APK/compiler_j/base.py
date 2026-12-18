@@ -30,7 +30,39 @@ from Py2APK.compiler_j.types import (
     _MethodSignature,
     _package_for,
 )
-from Py2APK.jar_index import JarCatalog
+from Py2APK.jar_index import API_CLASS_MEMBER, JarCatalog
+
+
+def _copy_node_location(parsed: ast.AST, source: ast.AST) -> None:
+    """Copy ``source`` line metadata onto every node in ``parsed``."""
+    for item in ast.walk(parsed):
+        _ = ast.copy_location(item, source)
+
+
+def reject_newer_member(
+    compiler: _CompilerCore,
+    node: ast.AST,
+    owner: str,
+    member_key: str,
+    display_name: str = "",
+) -> None:
+    """Fail when a catalog owner or member is newer than ``compiler.min_api``.
+
+    An empty ``display_name`` reports the owner class itself.
+    """
+    if compiler.min_api is None or not owner:
+        return
+    if owner == compiler.class_internal or owner in compiler.project:
+        return
+    since = compiler.catalog.api_since(owner, member_key)
+    if since is None or since <= compiler.min_api:
+        return
+    dotted = owner.replace("/", ".")
+    name = f"{dotted}.{display_name}" if display_name else dotted
+    raise compiler.error(
+        node,
+        f"{name} requires API {since}, minSdkVersion is {compiler.min_api}",
+    )
 
 
 def _colliding_short_names(project: dict[str, LocalType]) -> set[str]:
@@ -467,6 +499,7 @@ class _CompilerCore:
                 raise self.error(
                     node, f"invalid string annotation {node.value!r}"
                 ) from exc
+            _copy_node_location(parsed, node)
             return self._annotation(parsed)
         if self._raw_async_annotation(node):
             raise self.error(
@@ -514,7 +547,11 @@ class _CompilerCore:
         target = local.reexports.get(name)
         return target if target in self.project else None
 
-    def _resolve_type_name(self, node: ast.expr) -> str:
+    def _reject_newer_class(self, node: ast.AST, internal: str) -> None:
+        """Fail when a platform class reference is newer than ``self.min_api``."""
+        reject_newer_member(self, node, internal, API_CLASS_MEMBER)
+
+    def _resolve_type_name_raw(self, node: ast.expr) -> str:
         if isinstance(node, ast.Name):
             if node.id == self.class_name:
                 return self.class_internal
@@ -526,7 +563,7 @@ class _CompilerCore:
             module = self.dotted_modules.get(ast.unparse(node))
             if module is not None:
                 return module
-            parent = self._resolve_type_name(node.value)
+            parent = self._resolve_type_name_raw(node.value)
             candidate = f"{parent}/{node.attr}"
             if candidate in self.project:
                 return candidate
@@ -535,6 +572,11 @@ class _CompilerCore:
                 return reexported
             return f"{parent}${node.attr}"
         raise self.error(node, f"expected a type name, got {type(node).__name__}")
+
+    def _resolve_type_name(self, node: ast.expr) -> str:
+        internal = self._resolve_type_name_raw(node)
+        self._reject_newer_class(node, internal)
+        return internal
 
     def _label(self, prefix: str) -> str:
         self.label_counter += 1

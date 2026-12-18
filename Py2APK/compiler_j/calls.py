@@ -7,7 +7,7 @@ import json
 from typing import Any, ClassVar
 
 from Py2APK.classfile import parameter_descriptors
-from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.base import _CompilerBase, reject_newer_member
 from Py2APK.compiler_j.generators import (
     _NULLCONTEXT,
     _SUPPRESS,
@@ -176,27 +176,28 @@ def _bound_constructor(
     return signature
 
 
+def _reject_newer_member(
+    compiler: _CompilerBase,
+    node: ast.AST,
+    owner: str,
+    display_name: str,
+    member_key: str,
+) -> None:
+    """Fail when a catalog member is newer than ``compiler.min_api``."""
+    reject_newer_member(compiler, node, owner, member_key, display_name)
+
+
 def _reject_newer_api(
     compiler: _CompilerBase,
     node: ast.Call,
     name: str,
     signature: _MethodSignature,
 ) -> None:
-    """Fail when a catalog member is newer than ``compiler.min_api``."""
-    if compiler.min_api is None or not signature.owner:
+    """Fail when a catalog method or constructor is newer than ``compiler.min_api``."""
+    if not signature.owner:
         return
-    if (
-        signature.owner == compiler.class_internal
-        or signature.owner in compiler.project
-    ):
-        return
-    since = compiler.catalog.api_since(signature.owner, name + signature.descriptor)
-    if since is None or since <= compiler.min_api:
-        return
-    dotted = signature.owner.replace("/", ".")
-    raise compiler.error(
-        node,
-        f"{dotted}.{name} requires API {since}, minSdkVersion is {compiler.min_api}",
+    _reject_newer_member(
+        compiler, node, signature.owner, name, name + signature.descriptor
     )
 
 
@@ -1005,6 +1006,7 @@ class _CallsMixin(_CompilerBase):
         found = self.catalog.field(owner, node.attr)
         if found is None or not found[1]:
             raise self.error(node, f"unknown static field {owner}.{node.attr}")
+        _reject_newer_member(self, node, owner, node.attr, node.attr)
         self._instruction(f"getstatic {owner}/{node.attr} {found[0]}")
         return found[0]
 
@@ -1151,6 +1153,8 @@ class _CallsMixin(_CompilerBase):
         found = self.catalog.field(owner, node.attr)
         if found is None:
             raise self.error(node, f"unknown static field {node.attr}")
+        if found[1]:
+            _reject_newer_member(self, node, owner, node.attr, node.attr)
         return found[0]
 
     def _project_static_field(self, owner: str, name: str) -> str | None:
