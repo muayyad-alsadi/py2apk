@@ -126,7 +126,7 @@ Verdict: PASS
   ],
   "memos": [],
   "lessons": [{"id": "fact_726d9ed4"}, {"id": "fact_4e8450d1"}],
-  "cases": [{"id": "<SILA_ID>", "files": ["Py2APK/compiler_j/types.py", "Py2APK/compiler_j/expr.py", "Py2APK/stdlib/py2apk.py", "tests/test_cli_compile_fstring.py"]}],
+  "cases": [{"id": "fact_faffaf07"}, {"id": "fact_9f8f30cc"}],
   "facts_verify": {
     "exit_code": 0
   },
@@ -135,3 +135,10 @@ Verdict: PASS
   }
 }
 ```
+
+Case `fact_9f8f30cc` (recorded 2026-12-18, `Grounding: grounded`) is
+grounded to `Py2APK/compiler_j/types.py`, `Py2APK/compiler_j/expr.py`,
+`Py2APK/stdlib/py2apk.py`, and `tests/test_cli_compile_fstring.py`. The
+older case `fact_faffaf07` has no file grounding; the new case replaces it as
+the grounded record. Full suite after the stub and `_strip_g_zeros` change:
+235 tests, OK.
