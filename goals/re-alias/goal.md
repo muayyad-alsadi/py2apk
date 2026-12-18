@@ -6,10 +6,16 @@ Ship a conservative Python `re` implementation over `java.util.regex`
 with the documented semantic corrections: Python anchors map `match` to
 `lookingAt`, `search` to `find`, and `fullmatch` to `matches`;
 replacement strings translate Python `\1`/`\g<name>` to Java `$1`/`${name}`;
-named groups `(?P<name>...)` translate to `(?<name>...)`; Unicode `\d`
-uses `UNICODE_CHARACTER_CLASS`; split preserves captured groups; return an
-immutable `Match` wrapper instead of exposing stateful `Matcher`; provide
-`findall` shape and `escape` via `Pattern.quote`.
+named groups `(?P<name>...)` (including underscores, which Java regex
+rejects) map through synthetic Java group names; Unicode `\d` uses
+`UNICODE_CHARACTER_CLASS`; `sub` supports arbitrary `count` via
+`StringBuffer` `appendReplacement`/`appendTail` (Android API 1+); `split`
+preserves captured groups; return an immutable `Match` wrapper instead of
+exposing stateful `Matcher`; provide `findall`, `finditer`, `Match.expand`,
+single-letter flag aliases (`I`/`M`/`S`/`U`/`A`/`L`/`X`), `endpos`, and
+`escape` via `Pattern.quote`. Enable `T | None` nullable reference
+annotations and `return None` for reference return types in `compiler_j`
+so `Py2APK/stdlib/re.py` and callers pass `ty` (`just check`) cleanly.
 
 This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 
@@ -22,10 +28,13 @@ This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 - **Memory Protocol**: required
 
 ## Files to Touch
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/indexer.py
+- Py2APK/compiler_j/module.py
 - Py2APK/stdlib/re.py
 - Py2APK/stdlib_cache.py
+- ty-stubs/java/lang.pyi
 - ty-stubs/java/util/regex.pyi
-- Py2APK/compiler_j/module.py
 - tests/test_re_stdlib.py
 - docs/covered.md
 - docs/not-covered.md

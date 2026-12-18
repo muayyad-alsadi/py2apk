@@ -7,8 +7,11 @@ Replace the D8-only packaging step with `com.android.tools.r8.R8` in
 release mode, passing app class files and dependency jars as program inputs,
 the platform jar as `--lib`, `--min-api`, the generated
 `.py2apk/r8.pro` keep rules, and a mapping output. R8 removes unused
-dependency and app code and writes the shrunk `classes.dex` that apktool
-packages.
+dependency and app code and writes the shrunk `classes.dex` (and any
+multidex `classesN.dex` outputs) that apktool packages. Add a `--debug`
+flag to `py2apk build` that runs R8 with `--debug --no-tree-shaking
+--no-minification` as a fast diagnostic escape hatch while keeping release
+shrinking as the default.
 
 This delivers the requested `r8_jar` shrinker slice and depends on
 `r8-keep-rules`.
@@ -22,7 +25,9 @@ This delivers the requested `r8_jar` shrinker slice and depends on
 - **Memory Protocol**: required
 
 ## Files to Touch
+- Py2APK/cli.py
 - Py2APK/cli_build.py
+- tests/test_cli.py
 - tests/test_cli_build.py
 - README.md
 - docs/interals.md
