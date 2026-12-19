@@ -159,6 +159,9 @@ These replace the statements above.
   warning`. Without tree shaking, R8 reports each missing compile-only class as
   an error. Debug reads no `-dontwarn` rule, so the `weather` template could not
   build in debug.
+- The dex sidecar helpers in `Py2APK/cli_fetch_jars.py` and their direct tests
+  are removed. The plan kept them for now. The code review of PR #16 asked to
+  remove them, because no code used them.
 
 ## Git Pin Points
 - goal claimed: `cc8576a`

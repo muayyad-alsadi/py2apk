@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import unittest
 import zipfile
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -510,6 +511,17 @@ class R8PackagingTests(_BuildTestCase):
         )
         self.assertEqual(mapping.read_bytes(), b"new mapping")
 
+    def _assert_rejected(self, cases: Sequence[tuple[Callable[[Path, Path], None], str]]) -> None:
+        """Each case breaks a project. The build stops before R8 and writes no link target."""
+        for prepare, message in cases:
+            with self.subTest(message=message, prepare=prepare, debug=self.debug):
+                root = self._ready_project()
+                victim = root / "victim"
+                _ = victim.write_bytes(b"keep me")
+                prepare(root, victim)
+                self._assert_build_fails(root, message)
+                self.assertEqual(victim.read_bytes(), b"keep me")
+
     def test_bad_keep_rule_inputs_stop_release_before_r8(self) -> None:
         def bad_manifest(root: Path, _victim: Path) -> None:
             _ = (root / "AndroidManifest.xml").write_text("<manifest>")
@@ -523,20 +535,12 @@ class R8PackagingTests(_BuildTestCase):
         def linked_config(root: Path, victim: Path) -> None:
             (root / ".py2apk/r8.pro").symlink_to(victim)
 
-        cases = [
+        self._assert_rejected([
             (bad_manifest, "malformed XML"),
             (linked_override, "proguard-rules.pro must not be a symlink"),
             (large_override, "larger than"),
             (linked_config, "r8.pro must not be a symlink"),
-        ]
-        for prepare, message in cases:
-            with self.subTest(case=prepare.__name__):
-                root = self._ready_project()
-                victim = root / "victim"
-                _ = victim.write_bytes(b"keep me")
-                prepare(root, victim)
-                self._assert_build_fails(root, message)
-                self.assertEqual(victim.read_bytes(), b"keep me")
+        ])
 
     def test_unsafe_mapping_path_stops_both_modes_before_r8(self) -> None:
         def linked_work(root: Path, _victim: Path) -> None:
@@ -559,14 +563,7 @@ class R8PackagingTests(_BuildTestCase):
             (directory_mapping, "r8-mapping.txt must be a regular file"),
         ]
         for self.debug in (False, True):
-            for prepare, message in cases:
-                with self.subTest(case=prepare.__name__, debug=self.debug):
-                    root = self._ready_project()
-                    victim = root / "victim"
-                    _ = victim.write_bytes(b"keep me")
-                    prepare(root, victim)
-                    self._assert_build_fails(root, message)
-                    self.assertEqual(victim.read_bytes(), b"keep me")
+            self._assert_rejected(cases)
 
     def test_r8_failure_removes_partial_mapping(self) -> None:
         root = self._ready_project()

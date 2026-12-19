@@ -23,15 +23,19 @@ Verdict: PASS
   `META-INF/proguard/*.pro` from jars. It does. `--pg-conf-output` listed
   `gson.pro` and `okhttp3.pro`. The docs and `facts.md` are corrected.
 - An `apktool.yml` that is not a mapping is now a build error, not a traceback.
+- The dex sidecar helpers and their three direct tests are removed after the
+  code review of PR #16. The plan kept them for now, but no code used them.
 
 ## Verification Results
 
-- `python3 -m unittest discover -s tests -v`: 297 tests, OK. Before: 282.
+- `python3 -m unittest discover -s tests`: 294 tests, OK. Before this goal: 282.
+  The review fix removed three tests of the deleted helpers.
 - The real R8 test ran, it was not skipped. Release keeps the manifest class
   and the layout view and removes the unused class. Debug keeps all three.
 - `just check`: exit 0. `just lint`: exit 0.
 - `ripwire . --doc-drift --legend=compact`: exit 0, `drift="0"`.
-- `ripwire . --quality-delta --legend=compact`: exit 2, `gating="3"`. See below.
+- `ripwire . --quality-delta --legend=compact`: exit 0 after the review fix, no
+  gating row.
 - `sila facts verify`: exit 0, 88 / 88 blocks verified.
 
 Real builds from `py2apk init`, with apktool and signing. Sizes are in bytes:
@@ -45,10 +49,7 @@ Real builds from `py2apk init`, with apktool and signing. Sizes are in bytes:
 
 ## Open points
 
-- The three gating quality rows are `dead-code` for `_dex_linked_jars`,
-  `jar_needs_dex`, and `project_dex_files` in `Py2APK/cli_fetch_jars.py`. The
-  plan says to keep these helpers for now. No row was acknowledged.
-- The `chart` template does not compile: `unknown constructor
+- Issue #17: the `chart` template does not compile: `unknown constructor
   com/github/mikephil/charting/data/Entry`. Commit `cc8576a` gives the same
   error, so this goal did not cause it. Its jars pass R8 in both modes.
 - No APK was installed on a device.

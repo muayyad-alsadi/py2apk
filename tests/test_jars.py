@@ -8,7 +8,6 @@ import io
 import os
 import sqlite3
 import struct
-import subprocess
 import sys
 import unittest
 import zipfile
@@ -26,7 +25,6 @@ from Py2APK.cli_fetch_jars import (
     _extract_classes_jar,
     describe_repositories,
     fetch_jars,
-    link_jar_dex,
 )
 from Py2APK.cli_fetch_platform import (
     api_levels_from_xml,
@@ -1044,103 +1042,13 @@ class FetchWithoutDexTests(unittest.TestCase):
                     "Py2APK.cli_fetch_jars._link_maven_jars",
                     return_value=[(link, "direct", "g:demo:1")],
                 ),
-                mock.patch("Py2APK.cli_fetch_jars._dex_linked_jars") as dex_linked,
-                mock.patch("Py2APK.cli_fetch_jars.subprocess.run") as run,
+                mock.patch("subprocess.run") as run,
             ):
                 self.assertEqual(fetch_jars(root, cache=root / "cache"), 0)
 
-            dex_linked.assert_not_called()
             run.assert_not_called()
             self.assertEqual(list(jars.glob("*.dex")), [])
             self.assertEqual(dex_jars(root / "jars.db"), [link])
-
-
-class DependencyDexTests(unittest.TestCase):
-    def test_cached_dex_is_linked_once(self) -> None:
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            cached = root / "cache" / "demo.jar"
-            cached.parent.mkdir()
-            _ = cached.write_bytes(b"jar")
-            platform = root / "android.jar"
-            r8 = root / "r8.jar"
-            _ = platform.write_bytes(b"android")
-            _ = r8.write_bytes(b"r8")
-            link = root / "proj" / "jars" / "demo.jar"
-            link.parent.mkdir(parents=True)
-            link.symlink_to(cached)
-            calls: list[list[str]] = []
-
-            def run(command: list[str], check: bool = False) -> subprocess.CompletedProcess[bytes]:
-                _ = check
-                calls.append(command)
-                output = Path(command[command.index("--output") + 1])
-                _ = (output / "classes.dex").write_bytes(b"dex")
-                _ = (output / "classes2.dex").write_bytes(b"dex2")
-                return subprocess.CompletedProcess(command, 0)
-
-            with mock.patch("Py2APK.cli_fetch_jars.subprocess.run", side_effect=run):
-                first = link_jar_dex(link, min_api=23, platform_jar=platform, r8_jar=r8)
-                second = link_jar_dex(link, min_api=23, platform_jar=platform, r8_jar=r8)
-
-            self.assertEqual(len(calls), 1)
-            command = calls[0]
-            self.assertIn("--intermediate", command)
-            self.assertEqual(command[command.index("--min-api") + 1], "23")
-            self.assertEqual(command[command.index("--lib") + 1], str(platform))
-            self.assertEqual(command[-1], str(cached.resolve()))
-            primary = root / "cache" / "demo.min23.dex"
-            extra = root / "cache" / "demo.min23-2.dex"
-            self.assertEqual(first, [primary, extra])
-            self.assertEqual(primary.read_bytes(), b"dex")
-            self.assertEqual(extra.read_bytes(), b"dex2")
-            self.assertEqual((root / "proj" / "jars" / "demo.dex").resolve(), primary.resolve())
-            self.assertEqual((root / "proj" / "jars" / "demo-2.dex").resolve(), extra.resolve())
-            self.assertEqual(second, first)
-
-    def test_metadata_only_jar_is_not_dexed(self) -> None:
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            cached = root / "cache" / "okio.jar"
-            cached.parent.mkdir()
-            with zipfile.ZipFile(cached, "w") as archive:
-                archive.writestr("okio/Buffer.kotlin_metadata", b"meta")
-            platform = root / "android.jar"
-            r8 = root / "r8.jar"
-            _ = platform.write_bytes(b"android")
-            _ = r8.write_bytes(b"r8")
-            link = root / "proj" / "jars" / "okio.jar"
-            link.parent.mkdir(parents=True)
-            link.symlink_to(cached)
-
-            with mock.patch("Py2APK.cli_fetch_jars.subprocess.run") as run:
-                dexes = link_jar_dex(link, min_api=23, platform_jar=platform, r8_jar=r8)
-
-            run.assert_not_called()
-            self.assertEqual(dexes, [])
-            self.assertFalse((root / "proj" / "jars" / "okio.dex").exists())
-
-    def test_module_info_jar_is_not_dexed(self) -> None:
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            cached = root / "cache" / "lib.jar"
-            cached.parent.mkdir()
-            with zipfile.ZipFile(cached, "w") as archive:
-                archive.writestr("module-info.class", b"module")
-                archive.writestr("com/example/package-info.class", b"package")
-            platform = root / "android.jar"
-            r8 = root / "r8.jar"
-            _ = platform.write_bytes(b"android")
-            _ = r8.write_bytes(b"r8")
-            link = root / "proj" / "jars" / "lib.jar"
-            link.parent.mkdir(parents=True)
-            link.symlink_to(cached)
-
-            with mock.patch("Py2APK.cli_fetch_jars.subprocess.run") as run:
-                dexes = link_jar_dex(link, min_api=23, platform_jar=platform, r8_jar=r8)
-
-            run.assert_not_called()
-            self.assertEqual(dexes, [])
 
 
 class StubTests(unittest.TestCase):
