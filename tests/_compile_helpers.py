@@ -376,6 +376,8 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/AutoCloseable", "close", "", "V", 0, "invokeinterface"),
         ("java/lang/Integer", "parseInt", string, "I", 1, "invokestatic"),
         ("java/lang/Integer", "valueOf", "I", "Ljava/lang/Integer;", 1, "invokestatic"),
+        ("java/lang/Float", "valueOf", "F", "Ljava/lang/Float;", 1, "invokestatic"),
+        ("java/lang/Boolean", "valueOf", "Z", "Ljava/lang/Boolean;", 1, "invokestatic"),
         ("java/lang/Float", "parseFloat", string, "F", 1, "invokestatic"),
         ("java/lang/Double", "parseDouble", string, "D", 1, "invokestatic"),
         ("java/lang/Double", "valueOf", "D", "Ljava/lang/Double;", 1, "invokestatic"),

@@ -353,6 +353,11 @@ the plan checks its limits again.
 - `write_stubs` links the packaged `re.py` into `typings/`, so `py2apk check`
   knows `group_name`.
 
+- Phase 7 adds three things to the compiler that `re` callers need:
+  `name := value`, `T | None` fields in a `@dataclass`, and a field read from
+  each expression. `json.dumps` writes `JSONObject.NULL` for `None`, because
+  `JSONObject.put` removes the key for a Java null.
+
 ## Git Pin Points
 - goal claimed: `86c81b5`
 - goal first verification passed: `056ced4`

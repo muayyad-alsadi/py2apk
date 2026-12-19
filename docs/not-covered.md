@@ -75,6 +75,9 @@ both sides are `int` or `float`. `double`, `bool`, and unary minus on
 `float` do not, so `latitude / 2` is rejected when `latitude` is
 `double`. An index compiles, including `items[0]`. A slice expression
 copies. Slice assignment, `slice()`, and a comma slice stay rejected.
+`name := value` compiles, but a name that only a comprehension stores
+is not known after the comprehension. `item.text = value` is rejected:
+only a field of `self` takes a new value.
 `and` and `or`
 store `0` or `1`, and so do `==`, `!=`, and `not`. An ordered compare
 still accepts only `int` and `bool`. `in` inside a chained comparison is

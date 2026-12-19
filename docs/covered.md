@@ -53,12 +53,16 @@ is also an error.
 `from dataclasses import dataclass` or `import dataclasses`) lowers at
 compile time without compiling host `dataclasses.py`. Annotated `str`,
 `int`, `float`, and `bool` fields may have zero or more trailing literal
-defaults (including unary `-` on numbers). The compiler emits `<init>`
+defaults (including unary `-` on numbers). A field can also be
+`str | None`, `int | None`, `float | None`, or `bool | None`, and its
+default can be `None`. The compiler emits `<init>`
 assigning each field, keeps normal user methods, and fills omitted
 trailing defaults on both positional and keyword constructor calls.
 Each basic `@dataclass` also gets a static `from_json(text: str)`
 constructor backed by `org.json.JSONObject` (omitted or `null` keys
-use the recorded default). `json.dumps` (and `from json import dumps`)
+use the recorded default). For a field `T | None`, a `null` key gives
+`None`, as in Python, and an omitted key without a default is an error.
+`json.dumps` writes `None` as `null`. `json.dumps` (and `from json import dumps`)
 serializes a basic `@dataclass` via `org.json.JSONObject` (with
 optional `indent: int`) or a `str`/`int`/`float`/`bool` scalar.
 
@@ -660,6 +664,18 @@ a jump. Stored `==`, `!=`, `and`, `or`, and `not` leave `0` or `1`.
 message = f"Hello, {name}" if name else "Hello, world"
 ```
 
+```python
+if (found := re.search("[0-9]+", text)) is not None:
+    print(found.group())
+while (left := left - 1) > 0:
+    print(left)
+```
+
+`name := value` stores a local and leaves the value. It works in each
+place that takes an expression. The name follows the rules of a normal
+assignment: it keeps one type, and a `lambda` cannot capture it when it
+gets a value again. In a `lambda`, the name is local to the `lambda`.
+
 A conditional expression leaves one value. Both arms must be
 compatible. Two numbers widen to the wider type. `if name` is the same
 truth test as `if not name`.
@@ -769,7 +785,9 @@ client.newCall(request).enqueue(WeatherCallback(self))
 
 Constructors, instance methods, static methods, and static fields are
 the Java members `jars.db` already has. Chaining works when each call
-returns an object. A call may name parameters.
+returns an object. A field of a project class can be read from each
+expression that has that type: `items[1].text`, `self.page.title`, and
+`load().size`. The expression runs one time. A call may name parameters.
 `Builder(title="Hello")` and `builder.setTitle(title="Hello")` pass
 those values in JVM parameter order. Names come from the class file
 for a `jars.db` method, and from the Python parameters for a project

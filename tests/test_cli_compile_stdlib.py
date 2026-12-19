@@ -724,6 +724,9 @@ package org.json;
 import java.util.LinkedHashMap;
 import java.util.Map;
 public class JSONObject {
+    public static final Object NULL = new Object() {
+        public String toString() { return "null"; }
+    };
     private final Map<String, Object> map = new LinkedHashMap<>();
     public JSONObject() {}
     public JSONObject(String text) {
@@ -762,13 +765,20 @@ public class JSONObject {
     public JSONObject put(String k, boolean v) { map.put(k, v); return this; }
     public JSONObject put(String k, double v) { map.put(k, v); return this; }
     public JSONObject put(String k, int v) { map.put(k, v); return this; }
-    public JSONObject put(String k, Object v) { map.put(k, v); return this; }
+    public JSONObject put(String k, Object v) {
+        if (v == null) map.remove(k); else map.put(k, v);
+        return this;
+    }
     public boolean has(String k) { return map.containsKey(k); }
     public boolean isNull(String k) { return !map.containsKey(k) || map.get(k) == null; }
-    public String getString(String k) { return (String) map.get(k); }
-    public int getInt(String k) { return ((Number) map.get(k)).intValue(); }
-    public double getDouble(String k) { return ((Number) map.get(k)).doubleValue(); }
-    public boolean getBoolean(String k) { return (Boolean) map.get(k); }
+    public String getString(String k) { return need(k).toString(); }
+    private Object need(String k) {
+        if (!map.containsKey(k)) throw new RuntimeException("No value for " + k);
+        return String.valueOf(map.get(k)).equals("null") ? "null" : map.get(k);
+    }
+    public int getInt(String k) { return ((Number) need(k)).intValue(); }
+    public double getDouble(String k) { return ((Number) need(k)).doubleValue(); }
+    public boolean getBoolean(String k) { return (Boolean) need(k); }
     public static String quote(String s) {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
@@ -935,7 +945,8 @@ class JsonValuesLoweringTests(unittest.TestCase):
             with self.subTest(case=label):
                 _expect_compile_error(self, source, expected)
 
-    def test_jvm_round_trip_with_json_shim(self) -> None:
+    def _drive(self, outputs: dict[str, str], *steps: str) -> list[str]:
+        """Run the Java ``steps`` with the compiled classes, and return the lines."""
         import shutil
         import subprocess
 
@@ -945,6 +956,34 @@ class JsonValuesLoweringTests(unittest.TestCase):
         java_bin = shutil.which("java")
         if jasmin_jar is None or javac_bin is None or java_bin is None:
             self.skipTest("jasmin or JDK not available")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shim_dir = root / "org" / "json"
+            shim_dir.mkdir(parents=True)
+            _ = (shim_dir / "JSONObject.java").write_text(_ORG_JSON_SHIM, encoding="utf-8")
+            subprocess.run([javac_bin, str(shim_dir / "JSONObject.java"), "-d", str(root)], check=True)  # noqa: S603
+            for filename, content in outputs.items():
+                j_path = root / filename
+                _ = j_path.write_text(content, encoding="utf-8")
+                subprocess.run([java_bin, "-jar", str(jasmin_jar), "-d", str(root), str(j_path)], check=True, capture_output=True)  # noqa: S603
+            driver = root / "Driver.java"
+            _ = driver.write_text(
+                "\n".join(
+                    (
+                        "public class Driver {",
+                        "    public static void main(String[] args) {",
+                        *steps,
+                        "    }",
+                        "}",
+                    )
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run([javac_bin, "-cp", str(root), str(driver), "-d", str(root)], check=True)  # noqa: S603
+            run = subprocess.run([java_bin, "-Xverify:all", "-cp", str(root), "Driver"], check=True, capture_output=True, text=True)  # noqa: S603
+            return run.stdout.splitlines()
+
+    def test_jvm_round_trip_with_json_shim(self) -> None:
         outputs = _compiled_outputs(
             "\n".join(
                 (
@@ -974,42 +1013,59 @@ class JsonValuesLoweringTests(unittest.TestCase):
                 )
             )
         )
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            shim_dir = root / "org" / "json"
-            shim_dir.mkdir(parents=True)
-            _ = (shim_dir / "JSONObject.java").write_text(_ORG_JSON_SHIM, encoding="utf-8")
-            subprocess.run([javac_bin, str(shim_dir / "JSONObject.java"), "-d", str(root)], check=True)  # noqa: S603
-            for filename, content in outputs.items():
-                j_path = root / filename
-                _ = j_path.write_text(content, encoding="utf-8")
-                subprocess.run([java_bin, "-jar", str(jasmin_jar), "-d", str(root), str(j_path)], check=True, capture_output=True)  # noqa: S603
-            driver = root / "Driver.java"
-            _ = driver.write_text(
-                "\n".join(
-                    (
-                        "public class Driver {",
-                        "    public static void main(String[] args) {",
-                        "        Caller h = new Caller();",
-                        '        InventoryItem a = new InventoryItem("bolt", 2.5f, 3, false);',
-                        "        String raw = h.dump(a);",
-                        "        InventoryItem b = h.load(raw);",
-                        '        if (!b.name.equals("bolt") || b.unit_price != 2.5f || b.quantity != 3 || b.active) throw new AssertionError(raw);',
-                        r'        InventoryItem c = h.load("{\"name\":\"nut\",\"unit_price\":1.25,\"quantity\":null}");',
-                        '        if (!c.name.equals("nut") || c.unit_price != 1.25f || c.quantity != 7 || !c.active) throw new AssertionError("defaults");',
-                        "        String pretty = h.dump_indent(a);",
-                        r'        if (!pretty.contains("\n")) throw new AssertionError(pretty);',
-                        r'        if (!h.dump_scalar().equals("\"ok\"|42")) throw new AssertionError(h.dump_scalar());',
-                        '        System.out.println("JVM_JSON_OK");',
-                        "    }",
-                        "}",
-                    )
-                ),
-                encoding="utf-8",
+        printed = self._drive(
+            outputs,
+            "        Caller h = new Caller();",
+            '        InventoryItem a = new InventoryItem("bolt", 2.5f, 3, false);',
+            "        String raw = h.dump(a);",
+            "        InventoryItem b = h.load(raw);",
+            '        if (!b.name.equals("bolt") || b.unit_price != 2.5f || b.quantity != 3 || b.active) throw new AssertionError(raw);',
+            r'        InventoryItem c = h.load("{\"name\":\"nut\",\"unit_price\":1.25,\"quantity\":null}");',
+            '        if (!c.name.equals("nut") || c.unit_price != 1.25f || c.quantity != 7 || !c.active) throw new AssertionError("defaults");',
+            "        String pretty = h.dump_indent(a);",
+            r'        if (!pretty.contains("\n")) throw new AssertionError(pretty);',
+            r'        if (!h.dump_scalar().equals("\"ok\"|42")) throw new AssertionError(h.dump_scalar());',
+            '        System.out.println("JVM_JSON_OK");',
+        )
+        self.assertEqual(printed, ["JVM_JSON_OK"])
+
+    def test_jvm_keeps_none_in_an_optional_field(self) -> None:
+        outputs = _compiled_outputs(
+            "\n".join(
+                (
+                    "import json",
+                    "from dataclasses import dataclass",
+                    "",
+                    "@dataclass",
+                    "class Draft:",
+                    "    count: int | None",
+                    "    title: str | None",
+                    "    rate: float | None = 1.5",
+                    "    sent: bool | None = None",
+                    "",
+                    "class Caller:",
+                    "    def again(self, text: str) -> str:",
+                    "        return json.dumps(Draft.from_json(text))",
+                    "",
+                )
             )
-            subprocess.run([javac_bin, "-cp", str(root), str(driver), "-d", str(root)], check=True)  # noqa: S603
-            run = subprocess.run([java_bin, "-Xverify:all", "-cp", str(root), "Driver"], check=True, capture_output=True, text=True)  # noqa: S603
-            self.assertEqual(run.stdout.strip(), "JVM_JSON_OK")
+        )
+        printed = self._drive(
+            outputs,
+            "        Caller h = new Caller();",
+            r'        System.out.println(h.again("{\"count\":null,\"title\":null}"));',
+            r'        System.out.println(h.again("{\"count\":2,\"title\":\"a\",\"rate\":null,\"sent\":true}"));',
+            r'        try { h.again("{\"title\":\"a\"}"); throw new AssertionError("missing"); }',
+            r'        catch (RuntimeException e) { System.out.println(e.getMessage()); }',
+        )
+        self.assertEqual(
+            printed,
+            [
+                '{"count":null,"title":null,"rate":1.5,"sent":null}',
+                '{"count":2,"title":"a","rate":null,"sent":true}',
+                "No value for count",
+            ],
+        )
 
 
 class ModuleConstantsTests(unittest.TestCase):

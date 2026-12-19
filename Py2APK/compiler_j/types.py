@@ -170,6 +170,15 @@ def _dataclass_default_constant(
     return constant
 
 
+def _field_default(item: ast.AnnAssign, descriptor: str) -> ast.Constant | None:
+    """Return the literal default of a dataclass field, or ``None``."""
+    if item.value is None:
+        return None
+    if _is_none(item.value) and _optional_member(item.annotation) is not None:
+        return ast.copy_location(ast.Constant(None), item.value)
+    return _dataclass_default_constant(item.value, _unboxed(descriptor))
+
+
 def _dataclass_default_message(name: str) -> str:
     """Return the error text for a dataclass field default that is not valid."""
     return f"dataclass default for {name!r} must be a matching literal"

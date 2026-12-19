@@ -33,6 +33,7 @@ from Py2APK.compiler_j.types import (
     _internal_name,
     _is_function_type,
     _java_method_name,
+    _jvm_descriptor,
     _MethodSignature,
     _Number,
     _parameters_label,
@@ -1140,24 +1141,29 @@ class _CallsMixin(_CompilerBase):
             self._instruction(opcode)
         return target
 
-    def _instance_field(self, name: str) -> tuple[str, dict[str, str]] | None:
-        local = self.locals.get(name)
-        if local is None or not local[1].startswith("L"):
+    def _value_field(self, node: ast.Attribute) -> tuple[str, str] | None:
+        """Return the class and the type of a field on a value.
+
+        Return ``None`` when ``node`` is not a field of a project object. Then
+        it can be a static field, such as ``View.GONE``.
+        """
+        value = node.value
+        named = isinstance(value, ast.Name)
+        if named and value.id not in self.locals:
             return None
-        owner = _internal_name(local[1])
+        if not named and self._is_type_reference(value):
+            return None
+        descriptor = _jvm_descriptor(self._type_of(value))
+        owner = _internal_name(descriptor) if descriptor.startswith("L") else ""
         typed = self.project.get(owner)
-        if typed is None or not typed.fields:
+        field_type = None if typed is None else typed.fields.get(node.attr)
+        if field_type is not None:
+            return owner, field_type
+        if named:
             return None
-        return owner, typed.fields
+        raise self.error(node, f"unknown field {node.attr!r} of {descriptor}")
 
     def _attribute(self, node: ast.Attribute) -> str:
-        if isinstance(node.value, ast.Name) and node.value.id != "self":
-            found = self._instance_field(node.value.id)
-            if found is not None and node.attr in found[1]:
-                self._load_local(node.value.id)
-                field_type = found[1][node.attr]
-                self._instruction(f"getfield {found[0]}/{node.attr} {field_type}")
-                return field_type
         if isinstance(node.value, ast.Name) and node.value.id == "self":
             field_type = self.fields.get(node.attr)
             if field_type is None:
@@ -1174,6 +1180,11 @@ class _CallsMixin(_CompilerBase):
                 f"getfield {self.class_internal}/{node.attr} {field_type}"
             )
             return field_type
+        held = self._value_field(node)
+        if held is not None:
+            _ = self._expression(node.value)
+            self._instruction(f"getfield {held[0]}/{node.attr} {held[1]}")
+            return held[1]
 
         owner = self._resolve_type_name(node.value)
         project_field = self._project_static_field(owner, node.attr)
@@ -1318,10 +1329,6 @@ class _CallsMixin(_CompilerBase):
         return None
 
     def _type_of_attribute(self, node: ast.Attribute) -> str:
-        if isinstance(node.value, ast.Name) and node.value.id != "self":
-            found = self._instance_field(node.value.id)
-            if found is not None and node.attr in found[1]:
-                return found[1][node.attr]
         if isinstance(node.value, ast.Name) and node.value.id == "self":
             field_type = self.fields.get(node.attr)
             if field_type is None and node.attr in self.methods:
@@ -1329,6 +1336,9 @@ class _CallsMixin(_CompilerBase):
             if field_type is None:
                 raise self.error(node, f"unknown field {node.attr!r}")
             return field_type
+        held = self._value_field(node)
+        if held is not None:
+            return held[1]
         owner = self._resolve_type_name(node.value)
         project_field = self._project_static_field(owner, node.attr)
         if project_field is not None:
@@ -1518,7 +1528,11 @@ class _CallsMixin(_CompilerBase):
             if field_desc == "F":
                 self._instruction("f2d")
                 put_desc = "D"
-            elif field_desc == _STRING:
+            elif field_desc.startswith("L"):
+                # ``put`` removes the key for a Java null.
+                self._replace_null(
+                    f"getstatic {_JSON_OBJECT}/NULL Ljava/lang/Object;"
+                )
                 put_desc = "Ljava/lang/Object;"
             else:
                 put_desc = field_desc

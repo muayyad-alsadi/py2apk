@@ -16,13 +16,16 @@ Verdict: PASS
   `typings/`, so `py2apk check` knows `group_name`.
 - Phase 6 follows the type system of PR #18, which is newer than the plan. It
   adds `Match.groupdict` and `Match.__bool__`, and tests the new idioms.
+- Phase 7 removes three limits of `compiler_j`: `name := value` compiles, a
+  `@dataclass` field can be `T | None` with the default `None`, and a field can
+  be read from each expression, such as `items[1].text`.
 - "Departures from this design" in `goals/re-alias/facts.md` lists each point
   that is different from the plan, with the reason.
 
 ## Verification Results
 
 - `just check`: exit 0. `just lint`: exit 0.
-- `python3 -m unittest discover -s tests`: 335 tests, OK. Before: 320.
+- `python3 -m unittest discover -s tests`: 339 tests, OK. Before: 320.
 - `tests/test_re_stdlib.py` runs the same case tables on the JVM with
   `-Xverify:all` and in CPython 3.15.2, and compares the results. It also
   compiles and type checks a project against the real `android.jar` with
@@ -31,12 +34,24 @@ Verdict: PASS
   and CPython rejected the same patterns. 41 results were different, and all
   41 come from the empty-match rule in `docs/not-covered.md`. This ran before
   Phase 6, which adds two methods to `Match` and does not change a pattern.
-- `ripwire . --quality-delta`: no gating rows.
+- `tests/test_python_idioms.py` and `tests/test_cli_compile_stdlib.py` run the
+  Phase 7 code on the JVM with `-Xverify:all`. The same programs also ran in
+  CPython. One line is different: a local that was a `float` first keeps that
+  type, so `(wide := 2) + wide` prints `4.0`, and CPython prints `4`.
+- `ripwire . --quality-delta`: one gating row, `short-horizon-churn` on the
+  class `_ModuleCoreMixin`. It counts recent edits. It does not name a defect.
 - `ripwire . --doc-drift`: `drift="0"`.
-- `sila facts verify`: exit 0, 101 / 101 blocks.
+- `sila facts verify`: exit 0, 103 / 103 blocks.
+
+## Found, Not Fixed
+
+- `finally` does not run when the body of `try` returns. The commit before
+  Phase 7 has the same result.
 
 ## Not Verified
 
+- The JSON test uses a small copy of `org.json.JSONObject`, not the Android
+  class.
 - No test ran on an Android device or emulator. Android uses ICU, and the tests
   use the regular expressions of OpenJDK 25.
 
@@ -55,9 +70,9 @@ Verdict: PASS
     {"query": "stdlib cache stale", "matches": 5}
   ],
   "memos": [],
-  "lessons": [{"id": "fact_c4515f1b"}],
+  "lessons": [{"id": "fact_c4515f1b"}, {"id": "fact_2dc906ee"}],
   "cases": [{"id": "fact_1d206128"}],
   "facts_verify": {"exit_code": 0},
-  "handoff": {"id": "hoff_1c661f4b755a"}
+  "handoff": {"id": "hoff_7e6182048868"}
 }
 ```

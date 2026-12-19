@@ -318,6 +318,7 @@ class _ExprMixin(_CompilerBase):
 
 
     def _conditional_type(self, node: ast.IfExp) -> str:
+        self._declare_named(node.test)
         return self._common_type(
             node, self._type_of(node.body), self._type_of(node.orelse)
         )

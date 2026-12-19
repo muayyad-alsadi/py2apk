@@ -193,3 +193,16 @@ phase checks each limit of the plan again, and uses what compiles now.
 These stay out, because the new type system does not have them: `span`,
 `groups`, and `subn` (tuple types), and `group("name")` (`str | int`).
 `lastindex` stays out, because Java does not tell which group closed last.
+
+## Phase 7 — Compiler limits left from the type system change
+
+Phase 6 found three limits in `compiler_j`. They are not part of `re`, but
+code that uses `re` meets them. The user asked to fix them in this goal.
+
+- [x] Compile `name := value` in a condition, a loop test, a comprehension, a
+      `lambda`, a generator, and with `await`.
+- [x] Accept `T | None` and the default `None` for a `@dataclass` field. Keep
+      `None` in `from_json` and `json.dumps`.
+- [x] Read a field from each expression that has a project class type, such as
+      `items[1].text`, `self.page.title`, and `load().size`.
+- [x] Add tests that run on the JVM, rejection tests, and the docs.
