@@ -4,7 +4,7 @@
   "level": "L1",
   "outcome": "passed",
   "method": "evidence",
-  "spec_hash": "58b34978dc443ebb02100471f00fe9de54f2fad3ba66e1e042abdac867309805",
+  "spec_hash": "87abb7f108391c0c5eb35f0428c0b65a7349d0a4adecc00d570236fa350ffec6",
   "subject": {
     "algorithm": "sha256",
     "hash": "e1217fdc3f3b262ea01930765471566584a00148408ec45cb2ad51d634749865",
@@ -88,6 +88,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "26b430b4de89cb22eec56a054fb648b409b405d22118b3cae307950e39cbc1ad",
-  "verified_at": "2026-12-19T11:13:10Z"
+  "previous": "5e3307e314f25144a1299f1c595b9a3a6d0331a56f7f3cfd97fec875a151a9eb",
+  "verified_at": "2026-12-19T11:23:14Z"
 }
