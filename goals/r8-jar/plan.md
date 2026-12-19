@@ -10,7 +10,7 @@ default; `--debug` is the diagnostic escape hatch.
       goal. Run `ripwire . --impact=SYM --legend=compact` for
       `build_project`, `_package_apk`, `_needs_fetch`, `_run_command`,
       `_render_keep_rules`, `write_r8_config`, `fetch_jars`,
-      `_dex_linked_jars`, and `min_sdk`.
+      _dex_linked_jars (now removed), and `min_sdk`.
 - [x] In `Py2APK/cli.py`, add optional `--debug` flag to the `build`
       subparser and forward `debug=args.debug` to `build_project`. Keep
       default `py2apk build` behavior as release shrinking.

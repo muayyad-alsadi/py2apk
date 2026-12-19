@@ -53,7 +53,7 @@ which is already shipped.
 - Templates ship `minSdkVersion: 21`. R8 keep rules currently cover only
   manifest classes; a custom `android.view.View` subclass inflated from a
   layout is invisible to R8 and can be removed or renamed in release.
-- `fetch_jars` calls `_dex_linked_jars` to run D8 once per dependency and
+- `fetch_jars` calls _dex_linked_jars (now removed) to run D8 once per dependency and
   creates `jars/<stem>.dex` sidecars. After the R8 build change no caller
   uses those sidecars during build, so the D8 pass is redundant.
 - `min_sdk` can raise `RuntimeError` for missing keys or `TypeError` /
@@ -120,7 +120,7 @@ which is already shipped.
   and signing. Catch `OSError` from removal or copying and report it.
 - Update `_needs_fetch` to check that recorded dependency JAR symlinks and
   platform JARs are real files. Do not require dependency `.dex` sidecars
-  for build. Stop calling `_dex_linked_jars` from `fetch_jars` so
+  for build. Stop calling _dex_linked_jars from `fetch_jars` so
   `fetch_jars` no longer runs D8 or creates unused `jars/*.dex` sidecars.
   Keep the existing helper functions and their direct tests for now.
 - Keep platform JAR recovery, broken dependency JAR recovery, missing

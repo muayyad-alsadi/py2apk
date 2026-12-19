@@ -34,8 +34,8 @@ Verdict: PASS
   and the layout view and removes the unused class. Debug keeps all three.
 - `just check`: exit 0. `just lint`: exit 0.
 - `ripwire . --doc-drift --legend=compact`: exit 0, `drift="0"`.
-- `ripwire . --quality-delta --legend=compact`: exit 0 after the review fix, no
-  gating row.
+- `ripwire . --quality-delta=cc8576a..HEAD --legend=compact`: exit 0 after the
+  review fix, `gating="0"`.
 - `sila facts verify`: exit 0, 88 / 88 blocks verified.
 
 Real builds from `py2apk init`, with apktool and signing. Sizes are in bytes:
