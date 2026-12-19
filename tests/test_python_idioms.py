@@ -227,6 +227,116 @@ out
 b true
 '''
 
+_NULLABLE_NUMBER = '''from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+
+
+class Box:
+    size: int | None
+    ratio: float | None
+
+    def __init__(self, size: int | None = None, name: str | None = None) -> None:
+        self.size = size
+        self.ratio = None
+        self.name_of = name
+
+    name_of: str | None
+
+    def put(self, size: int | None) -> None:
+        self.size = size
+
+    def grow(self) -> None:
+        if self.size is not None:
+            self.size += 1
+        self.ratio = 2
+
+
+def find(items: list[int], wanted: int) -> int | None:
+    for index, item in enumerate(items):
+        if item == wanted:
+            return index
+    return None
+
+
+def twice(n: int) -> int:
+    return n * 2
+
+
+def halves(n: int) -> Iterator[int | None]:
+    yield n
+    yield None
+
+
+def scale(x: float | None, by: int = 2) -> float:
+    return 0.0 if x is None else x * by
+
+
+def pick(flag: bool) -> int | None:
+    return 7 if flag else None
+
+
+def main(args: list[str]) -> None:
+    items = [5, 6, 7]
+    at = find(items, 6)
+    print(at, find(items, 9))
+    if at is not None:
+        print(twice(at), items[at], at + 1, -at, at < 5, 0 < at < 2, at % 2)
+    print(at == 1, at == 2, 1 == at, at != 1, at is None, find(items, 9) == 1)
+    print(find(items, 6) == find(items, 6), f"{at} {find(items, 9)} {at:03d} {at!s}")
+    box = Box()
+    print(box.size, box.ratio, box.name_of is None)
+    box.put(4)
+    box.grow()
+    print(box.size, box.ratio)
+    three = Box(3)
+    named = Box(name="x")
+    print(three.size, named.size, named.name_of)
+    count: int | None = 3
+    count = None
+    count = 9
+    count += 1
+    print(count)
+    big: double | None = 2
+    print(big, scale(1.5), scale(None), scale(3, by=3))
+    for value in halves(1):
+        print(value)
+    zero: int | None = 0
+    print("yes" if zero else "no", "yes" if count else "no", "yes" if pick(False) else "no")
+    while count:
+        count = None
+    print(pick(True), pick(False))
+    text: str | None = "a"
+    text = None
+    print(text is None)
+    call: Callable[[int | None], int | None] = lambda v: v
+    print(call(5), call(None))
+    print(str(at) + "!", str(find(items, 9)), abs(at), max(at, 4), float(at), int(at), items[:at][0])
+    items[at] = 60
+    print(items[1], len([x for x in range(at)]))
+    print("done")
+'''
+
+_NULLABLE_NUMBER_OUTPUT = '''1 None
+2 6 2 -1 true true 1
+true false true false false false
+true 1 None 001 1
+None None true
+5 2.0
+3 None x
+10
+2.0 3.0 0.0 9.0
+1
+None
+no yes no
+7 None
+true
+5 None
+1! None 1 4 1.0 1 5
+60 1
+done
+'''
+
 _LIST_FIELD = '''class Host:
     names: list[str]
     def keep(self, given: list[str]) -> None:
@@ -269,8 +379,8 @@ _REJECTED = (
         "def f() -> None:\n    n = 1\n    n += 1\n    g = lambda: n\n",
         "captured local 'n' is reassigned",
     ),
-    ("def f(x: int | None) -> None:\n    pass\n", "a number and a bool cannot"),
-    ("def f() -> int:\n    return None\n", "return type null does not match I"),
+    ("def f() -> int:\n    return None\n", "write int | None"),
+    ("def f(x: int = None) -> None:\n    pass\n", "None default"),
 )
 
 _JSON = '''import json
@@ -325,6 +435,9 @@ class PythonIdiomTests(unittest.TestCase):
 
     def test_optional_types_and_list_of_a_generator(self) -> None:
         self.assertEqual(self._run(_OPTIONAL_AND_LIST), _OPTIONAL_AND_LIST_OUTPUT)
+
+    def test_an_optional_number_is_a_java_box(self) -> None:
+        self.assertEqual(self._run(_NULLABLE_NUMBER), _NULLABLE_NUMBER_OUTPUT)
 
     def test_a_list_field_takes_a_grown_list(self) -> None:
         self.assertEqual(self._run(_LIST_FIELD), "1\n2\n3\n")

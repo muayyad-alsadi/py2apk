@@ -32,14 +32,20 @@ From the project directory, after `py2apk fetch_jars`:
 py2apk check
 ```
 
-`check` does not compile, dex, or write an APK. It writes `.pyi` stubs
-for every Java package in `jars.db`, about 8 MB, then runs:
+`check` does not compile, dex, or write an APK. It links the `.pyi` stubs
+of each jar into `typings/`, then runs:
 
 ```sh
 ty check -q --extra-search-path typings --project . src
 ```
 
-The stubs change only when `jars.db` changes. A clean project exits 0 and
+All your projects share the stubs. `check` writes the stubs of a jar one
+time, in `~/.cache/py2apk/` beside the jar. The stubs of Android are 7 MB and
+take about 2 seconds. After that, a project with the same jar only gets
+links: `typings/` uses a few KB, and `py2apk stubs` takes 0.4 seconds.
+When you change a jar, `check` writes the stubs of that jar only.
+
+A clean project exits 0 and
 prints nothing. Type errors still print. `-qq` is not used, because that
 would hide them.
 
@@ -62,7 +68,8 @@ For a project from an older template, copy `justfile` and `pyproject.toml`
 from a new project.
 
 Run `just check` once so `typings/` exists. The editor does not
-generate those files. Do not commit `typings/`.
+generate those files. Do not commit `typings/`. Its links are for your
+computer only. The `.gitignore` of a new project has it.
 
 ### VS Code and Cursor
 
@@ -110,8 +117,33 @@ https://docs.astral.sh/ruff/editors/setup/.
 
 Hover and errors for `setText` come from `ty`. A Java `String` is
 `str`, and a Java `String[]` result is `list[str]`. A `lambda` fits an
-interface when its number of arguments fits. `None` fits each parameter of
-a class type.
+interface when its number of arguments fits.
+
+### `None` and null
+
+Java has `int`, which cannot be null, and `Integer`, which can. In this
+language, `int` is the first and `int | None` is the second. The same is true
+for `float`, `double`, `long`, and `bool`. Each other Java type can be null, so
+`str | None` and `str` are the same type for Java. The annotations of the Java
+library tell `ty` more:
+
+| Java | `None` as an argument | The result |
+| --- | --- | --- |
+| `@NonNull`, `@NotNull` | An error | `T` |
+| `@Nullable` | Accepted | `T \| None`: test it before you use it |
+| No annotation | Accepted | `T`: nobody knows, so read the Java docs |
+| `@NullMarked` on the class or package | An error | `T` |
+
+This is the rule of Kotlin too. For example, `getStringExtra` is `@Nullable`:
+
+```python
+name = intent.getStringExtra("name")
+if name is None:
+    return
+print(name.upper())
+```
+
+### What passes ty
 
 Some mistakes pass `ty`, and `py2apk compile` finds them:
 

@@ -937,7 +937,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         actual = self._expression_as(node.value, element)
         if actual != element:
             if (
-                actual.startswith(("L", "["))
+                actual.startswith(("L", "[", "null"))
                 and element.startswith(("L", "["))
                 and self._compatible(actual, element)
             ):

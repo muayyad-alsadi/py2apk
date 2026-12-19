@@ -23,6 +23,7 @@ from Py2APK.compiler_j.indexer import (
 from Py2APK.compiler_j.lambdas import _non_final_names
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERATOR_DESCRIPTOR,
+    _BOX_METHODS,
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
     _DATACLASS_FIELD_TYPES,
@@ -38,6 +39,8 @@ from Py2APK.compiler_j.types import (
     _PY2APK_PROMISE,
     _STRING,
     _SUPER_INIT_PLACEMENT,
+    _TYPE_LABELS,
+    _UNBOXED,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
@@ -1612,6 +1615,11 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self._instruction("areturn")
             return
         actual = self._expression_as(node.value, self.method_result)
+        if actual == "null" and self.method_result in _BOX_METHODS:
+            name = _TYPE_LABELS[self.method_result]
+            raise self.error(
+                node, f"the result type {name} has no None; write {name} | None"
+            )
         if actual != self.method_result and not self._compatible(
             actual, self.method_result
         ):
@@ -1676,7 +1684,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             and target.value.id == "self"
         ):
             declared = self.fields.get(target.attr)
-        return declared if declared in {"J", "F", "D"} else None
+        held = declared in {"J", "F", "D"} or declared in _UNBOXED
+        return declared if held else None
 
     def _store(self, target: ast.expr, descriptor: str) -> None:
         stored = _jvm_descriptor(descriptor)
@@ -1703,6 +1712,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         local = self.locals.get(target.id)
         if local is not None:
             stored = self._widen(stored, local[1])
+            if stored == "null" and local[1].startswith(("L", "[")):
+                stored = local[1]
         if local is None:
             local = (self.next_local, stored)
             self.locals[target.id] = local

@@ -68,7 +68,7 @@ class _CollectionsMixin(_CompilerBase):
         if isinstance(node.slice, ast.Slice):
             return self._subscript_slice_load(node)
         sequence = self._expression(node.value)
-        index = self._expression(node.slice)
+        index = self._number(node.slice)
         if index != "I":
             raise self.error(node.slice, "a subscript index must be int")
         if sequence == _STRING:
@@ -103,7 +103,7 @@ class _CollectionsMixin(_CompilerBase):
         held = self._hold_temp(produced)
         _ = self._expression(target.value)
         sequence_name = self._hold_temp(sequence)
-        index = self._expression(target.slice)
+        index = self._number(target.slice)
         if index != "I":
             raise self.error(target.slice, "a subscript index must be int")
         index_name = self._hold_temp("I")

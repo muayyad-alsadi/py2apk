@@ -89,6 +89,7 @@ from android.app import Activity, AlertDialog
 from android.content import Intent
 from android.os import Bundle
 from android.widget import Button, TextView
+from java.lang import Integer
 from java.util import ArrayList
 
 
@@ -103,6 +104,8 @@ class Right(Activity):
 def right(button: Button, activity: Activity) -> None:
     button.setPadding(left=1, top=2, right=3, bottom=4)
     button.setOnClickListener(None)
+    size: int | None = Integer.valueOf(3)
+    Integer.valueOf(3 if size is None else size)
     button.setOnClickListener(lambda view: view.getId())
     label: TextView = activity.findViewById(1)
     label.setText(button.getText())
@@ -136,7 +139,7 @@ class TemplateTests(unittest.TestCase):
                 _run_tool(self, root, "ruff", "format", "--check", ".")
 
     def test_the_templates_share_the_tool_files(self) -> None:
-        for name in ("justfile", "pyproject.toml"):
+        for name in ("justfile", "pyproject.toml", ".gitignore"):
             texts = {
                 (_TEMPLATES / template / name).read_text(encoding="utf-8")
                 for template in _template_names()

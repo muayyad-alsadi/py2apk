@@ -204,7 +204,10 @@ def _parameter_default_map(
         descriptor = descriptors.get(argument.arg)
         if descriptor is None:
             continue
-        constant, reason = _default_literal(expr, descriptor)
+        if _is_none(expr) and _optional_member(argument.annotation) is not None:
+            defaults[argument.arg] = ast.copy_location(ast.Constant(None), expr)
+            continue
+        constant, reason = _default_literal(expr, _unboxed(descriptor))
         if constant is None:
             raise _DefaultValueError(
                 expr, f"default for parameter {argument.arg!r}: {reason}"
@@ -347,6 +350,25 @@ _UNBOX_METHODS = {
     "D": ("java/lang/Double", "doubleValue", "()D"),
     "J": ("java/lang/Long", "longValue", "()J"),
 }
+
+_BOXED = {kind: f"L{owner};" for kind, (owner, _name) in _BOX_METHODS.items()}
+_UNBOXED = {boxed: kind for kind, boxed in _BOXED.items()}
+
+
+def _unboxed(descriptor: str) -> str:
+    """Return ``I`` for ``Integer``, and the same type for a type of no number."""
+    return _UNBOXED.get(descriptor, descriptor)
+
+
+def _converts_box(actual: str, wanted: str) -> bool:
+    """Return whether ``int`` to ``int | None``, or the reverse, joins the types."""
+    if (actual in _BOXED) == (wanted in _BOXED):
+        return False
+    source, target = _unboxed(actual), _unboxed(wanted)
+    if source not in _BOXED or target not in _BOXED:
+        return False
+    return source == target or (source, target) in _WIDEN
+
 
 _NUMERIC_CASTS = {
     ("I", "I"): "",
@@ -978,11 +1000,24 @@ def _optional_member(node: ast.expr | None) -> ast.expr | None:
 
 
 def _optional_descriptor(descriptor: str) -> str:
-    if not descriptor.startswith(("L", "[")):
-        raise JasminCompilerError(
-            "only a class, a str, or a list can be None; a number and a bool cannot"
-        )
-    return descriptor
+    """Return the type of ``T | None``. For ``int`` that is ``Integer``."""
+    if descriptor.startswith(("L", "[")):
+        return descriptor
+    boxed = _BOXED.get(descriptor)
+    if boxed is None:
+        raise JasminCompilerError("this type cannot be None")
+    return boxed
+
+
+class _Number(ast.expr):
+    """The number in ``value``, also when its type is ``int | None``."""
+
+    _fields = ("value",)
+
+    def __init__(self, value: ast.expr) -> None:
+        super().__init__()
+        self.value = value
+        ast.copy_location(self, value)
 
 
 def _is_none(node: ast.expr) -> bool:

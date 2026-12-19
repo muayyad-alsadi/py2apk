@@ -109,8 +109,13 @@ item. `a += b` follows the rules of `a = a + b`, and `+=` also joins two
 `str`. `items[next_index()] += 1` evaluates the index one time.
 
 `X | None` is a type when `X` is a class, a `str`, or a list. It is the
-same Java type as `X`, because each Java reference can be null. An `int`,
-a `float`, and a `bool` cannot be `None`.
+same Java type as `X`, because each Java reference can be null.
+
+`int | None`, `float | None`, and `bool | None` are `Integer`, `Float`, and
+`Boolean` in Java. `double` and `long` work in the same way. A value of this
+type is a number where the code needs a number. If it is `None` there, Java
+raises `NullPointerException`, so test it first. A plain `int` is the Java
+`int`, which cannot be `None`.
 
 ## Constants
 

@@ -143,17 +143,29 @@ rules in `proguard-rules.pro`.
 ## Typecheck stubs
 
 `py2apk check` calls `cli_stubs.write_stubs`, then `ty check` when `ty`
-is on `PATH`. The writer reads all of `jars.db` and emits one
-`typings/<package>/__init__.pyi` per Java package. A folder and not a
+is on `PATH`. The writer emits one `<package>/__init__.pyi` per Java
+package. A folder and not a
 `<package>.pyi` file, because `android.content` has classes and also the
 package `android.content.pm`. A nested class such as `AlertDialog.Builder`
 is inside its outer class.
 
-`typings/.py2apk` holds the stub version and the time of `jars.db`. The
-writer runs again when one of them changes. It deletes only the files that
-start with its own mark, so a stub that a person adds stays. Increase
-`STUBS_VERSION` in `cli_stubs.py` when the text of the stubs changes. A
-missing index exits with a `fetch_jars` hint.
+Projects share the stubs. `jar_stubs` writes the stubs of one jar in
+`<jar>.stubs-<version>/` beside the real jar in `~/.cache/py2apk/`, one
+time. It writes a temporary folder and renames it, so two processes cannot
+see half of it. `_link_stubs` puts a link for each package in `typings/`.
+When two jars have the same package, it makes a real folder with the two
+stubs joined. `typings/.py2apk` lists the stub folders that the links use. The
+links change when that list changes. The writer deletes only links and
+the files that start with its own mark, so a stub that a person adds
+stays. Increase `STUBS_VERSION` in `cli_stubs.py` when the text of the stubs
+changes. A missing index exits with a `fetch_jars` hint.
+
+A shared stub knows its own jar only. It cannot see if a class of another
+jar is an interface. So the stub of each class `Name` has a second name
+`_Name`, which is what a parameter of that type accepts: the class and, for
+an interface, a matching function. A folder with no class of its own gets no
+`__init__.pyi`, because `com` is also in `src`.
+
 `ty` is not a project dependency. `shutil.which` finds the binary.
 Without it, `check` still writes the stubs, then prints
 `python3 -m pip install ty`.
@@ -167,12 +179,20 @@ compiler accepts:
 
 | Java | Stub |
 | --- | --- |
-| A parameter of a class type | Accepts `None` too |
+| A parameter of a class type | Accepts `None` too, but not with `@NonNull` |
+| A `@Nullable` result | `T \| None` |
+| `Integer`, `Long`, `Float`, `Double`, `Boolean` | `int \| None` and so on |
 | A parameter of an interface type | Accepts a matching `lambda` too |
 | A `CharSequence` parameter | Accepts `str` too |
 | A `List` or `Map` parameter | Accepts a `list` or `dict` too |
 | An `Object` parameter | `object`, so any value fits |
 | An `Object` result, `findViewById` | `Any`, so a typed name can hold it |
+
+`classfile.py` reads the null annotations by their last name, so
+`android.annotation`, `androidx`, JetBrains, and JSpecify all work. The index
+of a jar keeps one mark for each parameter and one for the result:
+`!` is not null, `?` can be null, `.` is unknown. `@NullMarked` on a
+class, an outer class, or `package-info` changes each `.` to `!`.
 
 An app overrides a callback with its own parameter names. So the
 parameters of an interface method, and of a method whose name starts with

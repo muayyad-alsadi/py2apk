@@ -13,6 +13,7 @@ from pathlib import Path
 from tqdm.auto import tqdm
 
 from Py2APK.classfile import (
+    UNKNOWN,
     ClassFileError,
     ParsedClass,
     parameter_descriptors,
@@ -24,7 +25,8 @@ MEMBER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS classes (
     internal TEXT PRIMARY KEY,
     super_internal TEXT,
-    is_interface INTEGER NOT NULL
+    is_interface INTEGER NOT NULL,
+    null_default TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS class_interfaces (
     owner TEXT NOT NULL,
@@ -37,7 +39,8 @@ CREATE TABLE IF NOT EXISTS methods (
     result TEXT NOT NULL,
     is_static INTEGER NOT NULL,
     opcode TEXT NOT NULL,
-    param_names TEXT NOT NULL DEFAULT ''
+    param_names TEXT NOT NULL DEFAULT '',
+    nullness TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS fields (
     owner TEXT NOT NULL,
@@ -166,7 +169,7 @@ def index_jar(jar_path: Path) -> Path:
             stray.replace(database_path)
         elif stray.is_file():
             stray.unlink()
-    if database_path.is_file() and not _sqlite_has_param_names(database_path):
+    if database_path.is_file() and not _index_is_current(database_path):
         database_path.unlink()
     if (
         database_path.is_file()
@@ -237,6 +240,8 @@ class JavaMethod:
     result: str
     is_static: bool
     parameter_names: tuple[str, ...]
+    # One mark of `classfile` for each parameter, and then one for the result.
+    nullness: str
 
 
 @dataclass
@@ -246,9 +251,70 @@ class JavaClass:
     internal: str
     super_name: str | None
     is_interface: bool
+    null_default: str
     interfaces: list[str] = field(default_factory=list)
     methods: list[JavaMethod] = field(default_factory=list)
     fields: list[tuple[str, str]] = field(default_factory=list)
+
+
+def jar_classes(jar_path: Path) -> dict[str, JavaClass]:
+    """Return the classes of one jar from its index, which the cache shares."""
+    connection = sqlite3.connect(index_jar(jar_path))
+    try:
+        return _read_classes(connection)
+    finally:
+        connection.close()
+
+
+def _null_default(classes: dict[str, JavaClass], internal: str) -> str:
+    """Return the mark of the nearest `@NullMarked`: a class, or its package."""
+    name = internal
+    while name:
+        java = classes.get(name)
+        if java is not None and java.null_default:
+            return java.null_default
+        outer, _dollar, _inner = name.rpartition("$")
+        name = outer
+    package = classes.get(internal.rpartition("/")[0] + "/package-info")
+    return package.null_default or UNKNOWN if package is not None else UNKNOWN
+
+
+def _read_classes(connection: sqlite3.Connection) -> dict[str, JavaClass]:
+    classes = {
+        str(internal): JavaClass(internal, super_name, bool(is_interface), null_default)
+        for internal, super_name, is_interface, null_default in connection.execute(
+            "SELECT internal, super_internal, is_interface, null_default "
+            "FROM classes ORDER BY internal"
+        )
+    }
+    for owner, interface in connection.execute(
+        "SELECT owner, interface FROM class_interfaces ORDER BY rowid"
+    ):
+        classes[owner].interfaces.append(interface)
+    for owner, name, params, result, is_static, names, nullness in connection.execute(
+        "SELECT owner, name, params, result, is_static, param_names, nullness "
+        "FROM methods WHERE name != '<clinit>' ORDER BY owner, name, params"
+    ):
+        parameters = parameter_descriptors(params)
+        marks = [
+            _null_default(classes, owner) if mark == UNKNOWN else mark
+            for mark in nullness or UNKNOWN * (len(parameters) + 1)
+        ]
+        classes[owner].methods.append(
+            JavaMethod(
+                name,
+                parameters,
+                result,
+                bool(is_static),
+                _split_param_names(names),
+                "".join(marks),
+            )
+        )
+    for owner, name, descriptor in connection.execute(
+        "SELECT owner, name, descriptor FROM fields ORDER BY owner, name"
+    ):
+        classes[owner].fields.append((name, descriptor))
+    return classes
 
 
 class JarCatalog:
@@ -344,46 +410,7 @@ class JarCatalog:
             return None
         return str(row[0]), bool(row[1])
 
-    def every_class(self) -> dict[str, JavaClass]:
-        """Read the whole index. When two jars have a class, the first one wins."""
-        classes: dict[str, JavaClass] = {}
-        jars: dict[str, int] = {}
-        for jar, internal, super_name, is_interface in self.connection.execute(
-            "SELECT jar_id, internal, super_internal, is_interface "
-            "FROM classes ORDER BY jar_id, internal"
-        ):
-            if internal in classes:
-                continue
-            jars[internal] = jar
-            classes[internal] = JavaClass(internal, super_name, bool(is_interface))
-        for jar, owner, interface in self.connection.execute(
-            "SELECT jar_id, owner, interface FROM class_interfaces ORDER BY rowid"
-        ):
-            if jars.get(owner) == jar:
-                classes[owner].interfaces.append(interface)
-        names = "param_names" if self._has_param_names else "''"
-        for jar, owner, name, params, result, is_static, parameter_names in (
-            self.connection.execute(
-                "SELECT jar_id, owner, name, params, result, is_static, "
-                f"{names} FROM methods ORDER BY owner, name, params"
-            )
-        ):
-            if jars.get(owner) == jar and name != "<clinit>":
-                classes[owner].methods.append(
-                    JavaMethod(
-                        name,
-                        parameter_descriptors(params),
-                        result,
-                        bool(is_static),
-                        _split_param_names(parameter_names),
-                    )
-                )
-        for jar, owner, name, descriptor in self.connection.execute(
-            "SELECT jar_id, owner, name, descriptor FROM fields ORDER BY owner, name"
-        ):
-            if jars.get(owner) == jar:
-                classes[owner].fields.append((name, descriptor))
-        return classes
+
 
     def methods_of(self, owner: str) -> list[tuple[str, str, str, bool]]:
         """Return ``(name, params, result, is_static)`` for one class."""
@@ -540,8 +567,15 @@ def _insert_class(connection: sqlite3.Connection, parsed: ParsedClass, jar_id: i
     columns = "" if jar_id is None else "jar_id, "
     marks = "" if jar_id is None else "?, "
     _ = connection.execute(
-        f"INSERT INTO classes ({columns}internal, super_internal, is_interface) VALUES ({marks}?, ?, ?)",
-        (*prefix, parsed.internal, parsed.super_internal, int(parsed.is_interface)),
+        f"INSERT INTO classes ({columns}internal, super_internal, is_interface, null_default) "
+        f"VALUES ({marks}?, ?, ?, ?)",
+        (
+            *prefix,
+            parsed.internal,
+            parsed.super_internal,
+            int(parsed.is_interface),
+            parsed.null_default,
+        ),
     )
     _ = connection.executemany(
         f"INSERT INTO class_interfaces ({columns}owner, interface) VALUES ({marks}?, ?)",
@@ -560,11 +594,12 @@ def _insert_class(connection: sqlite3.Connection, parsed: ParsedClass, jar_id: i
                 int(method.is_static),
                 method.opcode,
                 _join_param_names(method.param_names),
+                method.nullness,
             )
         )
     _ = connection.executemany(
-        f"INSERT INTO methods ({columns}owner, name, params, result, is_static, opcode, param_names) "
-        f"VALUES ({marks}?, ?, ?, ?, ?, ?, ?)",
+        f"INSERT INTO methods ({columns}owner, name, params, result, is_static, opcode, param_names, nullness) "
+        f"VALUES ({marks}?, ?, ?, ?, ?, ?, ?, ?)",
         method_rows,
     )
     _ = connection.executemany(
@@ -581,10 +616,10 @@ def _table_has_column(connection: sqlite3.Connection, table: str, column: str) -
     return any(str(row[1]) == column for row in rows)
 
 
-def _sqlite_has_param_names(database_path: Path) -> bool:
+def _index_is_current(database_path: Path) -> bool:
     connection = sqlite3.connect(database_path)
     try:
-        return _table_has_column(connection, "methods", "param_names")
+        return _table_has_column(connection, "methods", "nullness")
     except sqlite3.DatabaseError:
         return False
     finally:

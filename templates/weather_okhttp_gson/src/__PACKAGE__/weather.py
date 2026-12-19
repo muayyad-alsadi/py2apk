@@ -41,6 +41,7 @@ async def fetch_weather(
     request = Request.Builder().url(url).build()
     response = client.newCall(request).execute()
     with closing(response):
-        if not response.isSuccessful():
+        body = response.body()
+        if body is None or not response.isSuccessful():
             raise IOException(f"HTTP {response.code()}")
-        return parse_weather(response.body().string())
+        return parse_weather(body.string())

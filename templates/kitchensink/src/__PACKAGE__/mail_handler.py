@@ -22,4 +22,6 @@ class MailHandler(Handler):
         self.sendMessage(message)
 
     def handleMessage(self, message: Message) -> None:
-        self.on_notice(message.getData().getString("notice"))
+        notice = message.getData().getString("notice")
+        if notice is not None:
+            self.on_notice(notice)

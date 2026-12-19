@@ -17,11 +17,14 @@ from Py2APK.compiler_j.types import (
     _JAVA_ITERATOR,
     _STRING,
     _STRING_BUILDER,
+    _UNBOX_METHODS,
+    _UNBOXED,
     _WIDEN,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
     _callable_parts,
+    _converts_box,
     _descriptor,
     _float_text,
     _function_type,
@@ -34,6 +37,7 @@ from Py2APK.compiler_j.types import (
     _optional_descriptor,
     _optional_member,
     _package_for,
+    _unboxed,
     _wide_literal,
     _yielded_type,
 )
@@ -428,13 +432,47 @@ class _CompilerCore:
     def _argument_compatible(self, actual: str, wanted: str) -> bool:
         if self._compatible(actual, wanted) or (actual, wanted) in _WIDEN:
             return True
+        if _converts_box(actual, wanted):
+            return True
         return wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
+
+    def _unbox(self, actual: str) -> str:
+        """Change an ``Integer`` on the stack to an ``int``. ``None`` raises."""
+        kind = _unboxed(actual)
+        if kind != actual:
+            owner, name, descriptor = _UNBOX_METHODS[kind]
+            self._instruction(f"invokevirtual {owner}/{name}{descriptor}")
+        return kind
+
+    def _name_none(self, actual: str) -> None:
+        """Change a null ``int | None`` on the stack to the text ``None``."""
+        if actual not in _UNBOXED:
+            return
+        known = self._label("known")
+        self._instruction("dup")
+        self._instruction(f"ifnonnull {known}")
+        self._instruction("pop")
+        self._instruction('ldc "None"')
+        self._instruction(f"{known}:", indented=False)
+
+    def _number_type(self, node: ast.expr) -> str:
+        """Return the type of ``node`` where the program needs its number."""
+        return _unboxed(self._type_of(node))
+
+    def _number(self, node: ast.expr) -> str:
+        return self._unbox(self._expression(node))
 
     def _widen(self, actual: str, wanted: str) -> str:
         """Widen the number on the stack to ``wanted``. Return the new type.
 
-        A value that Java does not widen stays as it is.
+        It also boxes an ``int`` for ``int | None``, and the reverse. A value
+        that Java does not widen stays as it is.
         """
+        if _converts_box(actual, wanted):
+            number = self._widen(self._unbox(actual), _unboxed(wanted))
+            if number != wanted:
+                self._box(number)
+            return wanted
         opcode = _WIDEN.get((actual, wanted))
         if opcode is None:
             return actual
@@ -448,7 +486,7 @@ class _CompilerCore:
         This is the one place that widens a number for its destination. The
         caller still checks the result, because other types do not change.
         """
-        if isinstance(node, ast.IfExp) and wanted in {"J", "F", "D"}:
+        if isinstance(node, ast.IfExp) and (wanted in {"J", "F", "D"} or wanted in _UNBOXED):
             return self._conditional(node, wanted)
         literal = _wide_literal(node, wanted)
         if literal is not None:
@@ -690,7 +728,7 @@ class _CompilerCore:
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
             self._emit_int_expr(node.operand)
             return
-        actual = self._expression(node)
+        actual = self._number(node)
         if actual != "I":
             raise self.error(node, "slice bound must be int")
 

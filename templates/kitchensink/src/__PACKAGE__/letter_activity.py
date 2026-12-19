@@ -13,7 +13,11 @@ from .widgets import MATCH, column, label
 class LetterActivity(Activity):
     def onCreate(self, state: Bundle) -> None:
         super().onCreate(state)
-        letter = Letter(**json.loads(self.getIntent().getStringExtra("letter")))
+        data = self.getIntent().getStringExtra("letter")
+        if data is None:
+            self.finish()
+            return
+        letter = Letter(**json.loads(data))
 
         text = column(self)
         text.setPadding(32, 24, 32, 32)

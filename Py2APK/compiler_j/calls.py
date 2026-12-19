@@ -25,18 +25,22 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _STRING_ARRAY,
     _SUPER_INIT_PLACEMENT,
+    _UNBOXED,
     LocalType,
+    _converts_box,
     _descriptor,
     _internal_name,
     _is_function_type,
     _java_method_name,
     _MethodSignature,
+    _Number,
     _parameters_label,
     _parse_function_type,
     _project_constructor,
     _return_opcode,
     _static_matches,
     _super_receiver,
+    _unboxed,
     _wider_number,
     math_method,
 )
@@ -63,9 +67,14 @@ def _positional_compatible(
     )
 
 
+# These builtins need a number. Python raises for None, and so does the app.
+_NUMBER_CALLS = {"abs", "chr", "double", "float", "int", "max", "min", "range"}
+
+
 def _needs_boxing(parameters: tuple[str, ...], arguments: tuple[str, ...]) -> bool:
     return any(
-        wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
+        _converts_box(actual, wanted)
+        or (wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS)
         for actual, wanted in zip(arguments, parameters, strict=True)
     )
 
@@ -689,7 +698,7 @@ def _emit_print_call(
         zip(node.args, descriptors, strict=True)
     ):
         compiler._instruction(_SYSTEM_OUT)
-        _ = compiler._expression(argument)
+        compiler._name_none(compiler._expression(argument))
         method = "println" if index == last else "print"
         compiler._instruction(f"invokevirtual {_PRINT_STREAM}/{method}({desc})V")
         if index < last:
@@ -1033,7 +1042,7 @@ class _CallsMixin(_CompilerBase):
         signature = self._math_signature(
             owner,
             java_name,
-            self._argument_types(node),
+            tuple(map(_unboxed, self._argument_types(node))),
             node,
             row[2],
         )
@@ -1066,9 +1075,34 @@ class _CallsMixin(_CompilerBase):
         higher = self._dispatch_higher_order(node, emit=emit)
         if higher is not None:
             return higher
+        node = self._number_call(node)
         if emit:
             return self._builtin_call_body(node)
         return self._builtin_result_body(node)
+
+    def _number_call(self, node: ast.Call) -> ast.Call:
+        """Return the call with a number for each ``int | None`` argument."""
+        name = node.func.id if isinstance(node.func, ast.Name) else ""
+        if name != "str" and name not in _NUMBER_CALLS:
+            return node
+        boxed = [
+            not isinstance(item, ast.Lambda | ast.Starred)
+            and self._argument_type(item) in _UNBOXED
+            for item in node.args
+        ]
+        if not any(boxed):
+            return node
+        if name == "str":
+            if len(node.args) != 1:
+                return node
+            text = ast.JoinedStr([ast.FormattedValue(node.args[0], -1)])
+            arguments: list[ast.expr] = [ast.copy_location(text, node)]
+        else:
+            arguments = [
+                _Number(item) if wrap else item
+                for item, wrap in zip(node.args, boxed, strict=True)
+            ]
+        return ast.copy_location(ast.Call(node.func, arguments, node.keywords), node)
 
     def _builtin_result_body(self, node: ast.Call) -> str:
         if not isinstance(node.func, ast.Name):

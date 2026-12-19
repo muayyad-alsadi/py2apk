@@ -51,7 +51,8 @@ reassignment, and cross-module constant re-exports stay rejected.
 Default parameter values on project functions, methods, and
 constructors accept only trailing `int`, `float`, `bool`, and `str`
 literals (including unary `-` on numbers). Non-literal defaults, names,
-calls, expressions, mutable or container defaults, `bytes`, `None`,
+calls, expressions, mutable or container defaults, `bytes`, `None`
+without `| None` in the type,
 `double`/`long`/class/array/generic defaults, defaults on `self`,
 keyword-only parameters, positional-only parameters, `*args`,
 `**kwargs`, and default filling on Java catalog methods or lambdas stay

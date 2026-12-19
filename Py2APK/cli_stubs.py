@@ -1,26 +1,41 @@
-"""Write type stubs for every Java class that a project can import.
+"""Write type stubs for the Java classes that a project can import.
 
-Each Java package becomes ``typings/<package>/__init__.pyi``. A nested class
-such as ``AlertDialog.Builder`` stays inside its outer class. The stubs agree
-with the compiler: where it accepts a ``lambda`` for an interface, or a
-``str`` for a ``CharSequence``, the stub accepts it too.
+The stubs of a jar depend only on that jar. So they are written one time,
+beside the jar in the cache, and every project shares them. ``typings/`` in a
+project holds only symlinks to them.
+
+Each Java package becomes ``<package>/__init__.pyi``. A nested class such as
+``AlertDialog.Builder`` stays inside its outer class. The stubs agree with the
+compiler: where it accepts a ``lambda`` for an interface, or a ``str`` for a
+``CharSequence``, the stub accepts it too.
 """
 
 from __future__ import annotations
 
+import glob
 import keyword
+import os
 import re
+import shutil
 import sys
+import tempfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from Py2APK.jar_index import JarCatalog, JavaClass, JavaMethod
+from Py2APK.classfile import CAN_BE_NULL, NOT_NULL
+from Py2APK.jar_index import (
+    JavaClass,
+    JavaMethod,
+    dex_jars,
+    jar_classes,
+    library_jars,
+)
 
 # Change this number when the text of the stubs changes.
-STUBS_VERSION = 1
+STUBS_VERSION = 3
 STAMP = ".py2apk"
-MARK = "# Written by py2apk. Run `py2apk stubs` to write it again.\n"
+MARK = "# Written by py2apk. Do not edit it: the projects share this file.\n"
 
 _OBJECT = "java/lang/Object"
 _SIMPLE_TYPES = {
@@ -35,6 +50,12 @@ _SIMPLE_TYPES = {
     "C": "_b.str",
     "[B": "_b.bytes",
     "Ljava/lang/String;": "_b.str",
+    # The compiler reads `int | None` as Integer.
+    "Ljava/lang/Integer;": "_b.int | None",
+    "Ljava/lang/Long;": "_b.int | None",
+    "Ljava/lang/Float;": "_b.float | None",
+    "Ljava/lang/Double;": "_b.float | None",
+    "Ljava/lang/Boolean;": "_b.bool | None",
 }
 # The other Python values that the compiler accepts for a Java parameter.
 _ALSO_ACCEPTED = {
@@ -57,38 +78,107 @@ _CONTAINERS = {"java/util/Collection", "java/util/Map"}
 
 
 def write_stubs(project_root: Path) -> int:
-    """Write ``typings/`` from ``jars.db``, when the database is newer."""
+    """Link ``typings/`` to the shared stubs of the jars of this project."""
     database = project_root / "jars.db"
     if not database.is_file():
         print("jars.db is missing. Run py2apk fetch_jars.", file=sys.stderr)
         return 1
+    jars = [*library_jars(database), *dex_jars(database)]
+    missing = next((jar for jar in jars if not jar.is_file()), None)
+    if missing is not None:
+        print(f"{missing} is missing. Run py2apk fetch_jars.", file=sys.stderr)
+        return 1
+    roots = [jar_stubs(jar) for jar in jars]
     typings = project_root / "typings"
     stamp = typings / STAMP
-    state = f"{STUBS_VERSION} {database.stat().st_mtime_ns}\n"
+    state = "".join(f"{root}\n" for root in roots)
     if stamp.is_file() and stamp.read_text(encoding="utf-8") == state:
         return 0
-    catalog = JarCatalog(database)
-    try:
-        classes = catalog.every_class()
-    finally:
-        catalog.close()
     _remove_old_stubs(typings)
-    for package, text in _render_packages(classes):
-        destination = typings / package / "__init__.pyi"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        _ = destination.write_text(text, encoding="utf-8")
     typings.mkdir(exist_ok=True)
+    _link_stubs(roots, typings)
     _ = stamp.write_text(state, encoding="utf-8")
     return 0
 
 
+def jar_stubs(jar_path: Path) -> Path:
+    """Return the folder with the stubs of one jar. Write it when it is missing."""
+    jar = jar_path.resolve()
+    folder = jar.with_suffix(f".stubs-{STUBS_VERSION}")
+    if folder.is_dir() and folder.stat().st_mtime_ns >= jar.stat().st_mtime_ns:
+        return folder
+    # Another project can do the same now. So write aside, and rename once.
+    aside = Path(tempfile.mkdtemp(prefix=f"{jar.stem}.", suffix=".part", dir=jar.parent))
+    try:
+        for package, text in _render_packages(jar_classes(jar)):
+            destination = aside / package / "__init__.pyi"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _ = destination.write_text(text, encoding="utf-8")
+        aside.chmod(0o755)
+        os.utime(aside)
+        for old in jar.parent.glob(f"{glob.escape(jar.stem)}.stubs-*"):
+            shutil.rmtree(old, ignore_errors=True)
+        _ = aside.rename(folder)
+    except OSError:
+        # The other project was first. Its folder has the same content.
+        if not folder.is_dir():
+            raise
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
+    return folder
+
+
+def _link_stubs(sources: list[Path], target: Path) -> None:
+    """Link each name in ``sources`` below ``target``.
+
+    A package of one jar is one link. When many jars have the same package,
+    its folder is real, and its ``__init__.pyi`` has the classes of them all.
+    """
+    found: dict[str, list[Path]] = {}
+    for source in sources:
+        for entry in sorted(source.iterdir()):
+            found.setdefault(entry.name, []).append(entry)
+    for name, entries in found.items():
+        place = target / name
+        if len(entries) == 1 and not place.exists():
+            place.symlink_to(entries[0])
+        elif name == "__init__.pyi":
+            _ = place.write_text(_merged(entries), encoding="utf-8")
+        else:
+            place.mkdir(exist_ok=True)
+            _link_stubs(entries, place)
+
+
+def _merged(stubs: list[Path]) -> str:
+    """Return one stub with the imports and the classes of ``stubs``."""
+    imports: dict[str, None] = {}
+    classes: list[str] = []
+    for stub in stubs:
+        header, _line, body = stub.read_text(encoding="utf-8").partition("\n\n")
+        imports.update(dict.fromkeys(header.splitlines()))
+        classes.append(body.rstrip("\n"))
+    return "\n\n".join(["\n".join(imports), *classes]) + "\n"
+
+
 def _remove_old_stubs(typings: Path) -> None:
-    """Delete the stubs that this module wrote. Keep a stub that a person wrote."""
-    for stub in typings.rglob("__init__.pyi"):
-        with stub.open(encoding="utf-8") as lines:
-            written_here = lines.readline() == MARK
-        if written_here:
-            stub.unlink()
+    """Delete what this module wrote. Keep a stub that a person wrote."""
+    for folder, names, files in os.walk(typings, topdown=False):
+        for name in (*names, *files):
+            path = Path(folder, name)
+            if _is_ours(path):
+                path.unlink()
+        if Path(folder) != typings and not any(Path(folder).iterdir()):
+            Path(folder).rmdir()
+
+
+def _is_ours(path: Path) -> bool:
+    if path.is_symlink():
+        return ".stubs-" in str(path.readlink())
+    if path.name != "__init__.pyi":
+        return False
+    with path.open(encoding="utf-8") as lines:
+        return lines.readline().startswith("# Written by py2apk.")
+
 
 
 def _render_packages(classes: dict[str, JavaClass]) -> Iterator[tuple[str, str]]:
@@ -105,7 +195,10 @@ def _render_packages(classes: dict[str, JavaClass]) -> Iterator[tuple[str, str]]
             packages.setdefault(internal.rpartition("/")[0], []).append(internal)
     for package, members in packages.items():
         writer = _PackageWriter(classes, nested)
-        blocks = ["\n".join(writer.class_lines(name)) for name in members]
+        blocks = [
+            "\n".join([*writer.class_lines(name), writer.argument_alias(classes[name])])
+            for name in members
+        ]
         yield package, "\n\n".join([MARK + writer.header(), *blocks]) + "\n"
 
 
@@ -149,6 +242,7 @@ class _PackageWriter:
         lines = [f"class {re.split(r'[/$]', internal)[-1]}({bases}):"]
         for inner in self.nested.get(internal, []):
             lines.extend(f"    {line}" for line in self.class_lines(inner))
+            lines.append(f"    {self.argument_alias(self.classes[inner])}")
         inner_names = {name.rpartition("$")[2] for name in self.nested.get(internal, [])}
         lines.extend(
             f"    {name}: {self.result(descriptor)}"
@@ -170,8 +264,10 @@ class _PackageWriter:
         parents = [
             parent
             for parent in (java.super_name or _OBJECT, *java.interfaces)
-            if parent in self.classes and _importable(parent)
+            if _importable(parent)
         ]
+        if len(parents) > 1:
+            parents = [parent for parent in parents if parent != _OBJECT]
         # A base that another base already has would give an invalid order.
         needed = [
             parent
@@ -219,25 +315,43 @@ class _PackageWriter:
                 yield f"    {signature}"
 
     def _method_result(self, method: JavaMethod) -> str:
-        result = self.result(method.result)
-        return "_t.Any" if method.name in _GENERIC_RESULTS else result
+        if method.name in _GENERIC_RESULTS:
+            return "_t.Any"
+        return self.given(method.result, method.nullness[-1])
+
+    def given(self, descriptor: str, mark: str) -> str:
+        """Return the type of a value that Java gives to Python.
+
+        Without an annotation nobody knows if it can be null. As in Kotlin,
+        the app decides if it wants to test such a value.
+        """
+        result = self.result(descriptor)
+        if mark == NOT_NULL:
+            return result.removesuffix(" | None")
+        can_be_null = mark == CAN_BE_NULL and descriptor.startswith(("L", "["))
+        return f"{result} | None" if can_be_null and "None" not in result else result
 
     def _parameters(self, java: JavaClass, method: JavaMethod) -> str:
         """Return the parameter list of ``method``.
 
-        An app overrides a callback with its own parameter names, so these
-        have no names. Their types accept ``None`` without a need to repeat it
-        in the app. Every other Java reference can be ``None``.
+        Each Java reference can be ``None``, unless `@NonNull` says no. An app
+        overrides a callback with its own parameter names, so these have no
+        names. There, only `@Nullable` asks the app to accept ``None``.
         """
         callback = bool(_CALLBACK.match(method.name))
         unnamed = callback or (java.is_interface and not method.is_static)
         names = method.parameter_names
         if len(set(names)) != len(method.parameters) or not all(map(_is_name, names)):
             names = tuple(f"arg{index}" for index in range(len(method.parameters)))
-        extra = "_t.Any" if callback else "" if unnamed else "None"
+        unknown = "_t.Any" if callback else "" if unnamed else "None"
         items = [] if method.is_static else ["self"]
-        for name, descriptor in zip(names, method.parameters, strict=True):
+        for name, descriptor, mark in zip(
+            names, method.parameters, method.nullness[:-1], strict=True
+        ):
             types = [self.result(descriptor)] if callback else self.accepted(descriptor)
+            if mark == NOT_NULL:
+                types[0] = types[0].removesuffix(" | None")
+            extra = {NOT_NULL: "", CAN_BE_NULL: "None"}.get(mark, unknown)
             if extra and descriptor.startswith(("L", "[")):
                 types.append(extra)
             items.append(f"{name}: {' | '.join(types)}")
@@ -252,15 +366,27 @@ class _PackageWriter:
         if descriptor.startswith(("[L", "[[")):
             # A list of one type is not a list of its base. A sequence is.
             return [f"_abc.Sequence[{' | '.join(self.accepted(descriptor[1:]))}]"]
-        types = [self.result(descriptor)]
         internal = descriptor[1:-1]
-        also = _ALSO_ACCEPTED.get(internal) if descriptor.startswith("L") else None
-        if also is not None:
-            types.append(also)
-        java = self.classes.get(internal)
-        if java is not None and java.is_interface:
+        if not descriptor.startswith("L") or descriptor in _SIMPLE_TYPES:
+            return [self.result(descriptor)]
+        if not _importable(internal):
+            return ["_t.Any"]
+        outer, _dot, name = self.name(internal).rpartition(".")
+        types = [f"{outer}._{name}"]
+        also = _ALSO_ACCEPTED.get(internal)
+        return types if also is None else [*types, also]
+
+    def argument_alias(self, java: JavaClass) -> str:
+        """Return the line that names what a parameter of type ``java`` accepts.
+
+        Another jar cannot see if ``java`` is an interface. So the jar that
+        has the class says it, and each parameter uses that name.
+        """
+        types = [self.name(java.internal)]
+        if java.is_interface:
             types.extend(self._lambdas(java))
-        return types
+        name = re.split(r"[/$]", java.internal)[-1]
+        return f"_{name}: _t.TypeAlias = {' | '.join(types)}"
 
     def _lambdas(self, java: JavaClass) -> Iterable[str]:
         """Yield the function types that can replace the interface ``java``."""
@@ -268,7 +394,9 @@ class _PackageWriter:
         counts = [len(method.parameters) for method in methods]
         for method in methods:
             if counts.count(len(method.parameters)) == 1:
-                parameters = ", ".join(map(self.result, method.parameters))
+                parameters = ", ".join(
+                    map(self.given, method.parameters, method.nullness[:-1])
+                )
                 yield f"_abc.Callable[[{parameters}], _t.Any]"
 
     def result(self, descriptor: str) -> str:
@@ -279,8 +407,7 @@ class _PackageWriter:
         if descriptor.startswith("["):
             return f"_b.list[{self.result(descriptor[1:])}]"
         internal = descriptor[1:-1]
-        known = internal in self.classes and _importable(internal)
-        if internal == _OBJECT or not known:
+        if internal == _OBJECT or not _importable(internal):
             return "_t.Any"
         return self.name(internal)
 

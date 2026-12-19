@@ -87,13 +87,13 @@ every Java package in `jars.db`, then runs `ty check` when `ty` is on
 `py2apk compile` stays the authority for this language. The templates
 pass both, and a test keeps that true.
 
-`check` writes one stub per Java package under `typings/`. It writes them
-again when `jars.db` changes. A missing index tells the user to run
+`check` writes the stubs of each jar one time, in the cache beside the jar.
+All projects share them, and `typings/` has only links. A missing index tells the user to run
 `fetch_jars`. Stubs for the imported packages alone were not enough:
 `chart.getDescription().setEnabled(False)` needs a class that no file
 imports. API 34 with OkHttp and Gson is 7,379 classes and 64,250 methods.
-The stubs are 8 MB. To write them takes 2 s, one time, and `ty check`
-on the weather app takes 0.2 s, because ty reads only the files that it
+The stubs are 8 MB. To write them takes 2 s, one time for each computer,
+and `ty check` on the weather app takes 0.2 s, because ty reads only the files that it
 needs.
 
 mypy was not picked. A plugin cannot invent `android.widget` before a

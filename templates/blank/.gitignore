@@ -1,0 +1,11 @@
+# Written by the build, or by `just check`.
+.py2apk/
+build/
+dist/
+jars/
+typings/
+jars.db
+classes*.dex
+
+__pycache__/
+.ruff_cache/

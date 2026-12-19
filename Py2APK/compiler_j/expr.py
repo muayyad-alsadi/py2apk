@@ -8,17 +8,22 @@ from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.types import (
+    _BOXED,
     _LOCALE,
     _STRING,
     _STRING_BUILDER,
+    _UNBOXED,
     FormatPlan,
     FormatSpec,
     JasminCompilerError,
     PercentPart,
     PercentSpec,
+    _converts_box,
+    _Number,
     _parse_format_spec,
     _parse_percent_template,
     _plan_format_spec,
+    _unboxed,
     _wider_number,
 )
 
@@ -79,25 +84,33 @@ class _ExprMixin(_CompilerBase):
         ast.Yield: "_yield_or_add",
         ast.JoinedStr: "_joined_string",
         ast.IfExp: "_conditional",
+        _Number: "_plain_number",
     }
     TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.BinOp: "_type_of_binop",
         ast.JoinedStr: "_type_of_joined",
         ast.IfExp: "_conditional_type",
+        _Number: "_plain_number_type",
     }
     UNARY_HANDLERS: ClassVar[dict[type[Any], tuple[str, str]]] = {
         ast.USub: ("_unary_minus", "_unary_minus_type")
     }
 
+    def _plain_number(self, node: _Number) -> str:
+        return self._number(node.value)
+
+    def _plain_number_type(self, node: _Number) -> str:
+        return self._number_type(node.value)
+
     def _unary_minus(self, node: ast.UnaryOp) -> str:
-        actual = self._expression(node.operand)
+        actual = self._number(node.operand)
         if actual != "I":
             raise self.error(node, "unary minus needs an int")
         self._instruction("ineg")
         return "I"
 
     def _unary_minus_type(self, node: ast.UnaryOp) -> str:
-        if self._type_of(node.operand) != "I":
+        if self._number_type(node.operand) != "I":
             raise self.error(node, "unary minus needs an int")
         return "I"
 
@@ -121,7 +134,7 @@ class _ExprMixin(_CompilerBase):
         raise self.error(node, "arithmetic needs int or float")
 
     def _emit_as_float(self, node: ast.expr) -> None:
-        descriptor = self._expression(node)
+        descriptor = self._number(node)
         if descriptor == "I":
             self._instruction("i2f")
             return
@@ -166,8 +179,8 @@ class _ExprMixin(_CompilerBase):
         self._instruction("fsub")
 
     def _emit_int_binop(self, node: ast.BinOp) -> str:
-        left = self._expression(node.left)
-        right = self._expression(node.right)
+        left = self._number(node.left)
+        right = self._number(node.right)
         if left != "I" or right != "I":
             raise self.error(node, "arithmetic needs int or float")
         opcode = {
@@ -207,13 +220,13 @@ class _ExprMixin(_CompilerBase):
             raise self.error(node, "yield expressions are unsupported")
         if not isinstance(node, ast.BinOp):
             raise self.error(node, f"unsupported expression {type(node).__name__}")
-        left = self._type_of(node.left)
+        left = self._number_type(node.left)
         if isinstance(node.op, ast.Mod):
             if left == _STRING:
                 return _emit_percent_format(self, node)
             if left == "[B":
                 raise self.error(node, "bytes percent formatting is not supported")
-        right = self._type_of(node.right)
+        right = self._number_type(node.right)
         if isinstance(node.op, ast.Add) and left == _STRING and right == _STRING:
             _ = self._expression(node.left)
             _ = self._expression(node.right)
@@ -309,6 +322,12 @@ class _ExprMixin(_CompilerBase):
             return left
         if self._compatible(left, right):
             return right
+        if "null" in {left, right}:
+            boxed = _BOXED.get(right if left == "null" else left)
+            if boxed is not None:
+                return boxed
+        if _converts_box(left, right):
+            return left if left in _UNBOXED else right
         wider = _wider_number(left, right)
         if wider is None:
             raise self.error(node, f"conditional arms have types {left} and {right}")
@@ -338,14 +357,14 @@ class _ExprMixin(_CompilerBase):
             self._instruction(f"checkcast {result[1:-1]}")
 
     def _type_of_binop(self, node: ast.BinOp) -> str:
-        left = self._type_of(node.left)
+        left = self._number_type(node.left)
         if isinstance(node.op, ast.Mod):
             if left == _STRING:
                 _ = _validate_percent_format(self, node)
                 return _STRING
             if left == "[B":
                 raise self.error(node, "bytes percent formatting is not supported")
-        right = self._type_of(node.right)
+        right = self._number_type(node.right)
         if isinstance(node.op, ast.Add) and left == _STRING and right == _STRING:
             return _STRING
         return self._numeric_kind(node, node.op, left, right)
@@ -367,7 +386,7 @@ def _can_single_java_format(pieces: list[_FStringPiece]) -> bool:
         if piece.conversion != -1:
             return False
         if piece.plan is None:
-            if piece.descriptor in {"Z", "null"}:
+            if piece.descriptor in {"Z", "null"} or piece.descriptor in _UNBOXED:
                 return False
             continue
         if piece.plan.kind != "java" or piece.plan.java_pattern is None:
@@ -407,13 +426,13 @@ def _check_conversion_type(
 
 def _check_nested_spec_types(compiler: _ExprMixin, spec: FormatSpec) -> None:
     if spec.width_expr is not None:
-        actual = compiler._type_of(spec.width_expr)
+        actual = compiler._number_type(spec.width_expr)
         if actual != "I":
             raise compiler.error(
                 spec.width_expr, f"nested format width requires int, got {actual}"
             )
     if spec.precision_expr is not None:
-        actual = compiler._type_of(spec.precision_expr)
+        actual = compiler._number_type(spec.precision_expr)
         if actual != "I":
             raise compiler.error(
                 spec.precision_expr,
@@ -453,42 +472,36 @@ def _collect_string_pieces(
     for value in node.values:
         if isinstance(value, ast.Constant) and isinstance(value.value, str):
             pieces.append(_FStringPiece(value=value, descriptor=_STRING))
-            continue
-        if not isinstance(value, ast.FormattedValue):
+        elif isinstance(value, ast.FormattedValue):
+            pieces.append(_formatted_piece(compiler, value))
+        else:
             raise compiler.error(value, "unsupported f-string piece")
-        conversion = value.conversion
-        if conversion not in {-1, 115, 114, 97}:
-            raise compiler.error(value, f"unsupported format conversion {conversion!r}")
-        raw_descriptor = compiler._type_of(value.value)
-        effective_descriptor = raw_descriptor
-        if conversion != -1:
-            _check_conversion_type(compiler, value, conversion, raw_descriptor)
-            effective_descriptor = _STRING
-        spec = compiler._format_spec(value)
-        has_spec = value.format_spec is not None and not _is_empty_spec(
-            value.format_spec
-        )
-        if not has_spec:
-            pieces.append(
-                _FStringPiece(
-                    value=value.value,
-                    descriptor=raw_descriptor,
-                    conversion=conversion,
-                    plan=None,
-                )
-            )
-            continue
-        _check_nested_spec_types(compiler, spec)
-        plan = compiler._check_format_type(value, spec, effective_descriptor)
-        pieces.append(
-            _FStringPiece(
-                value=value.value,
-                descriptor=raw_descriptor,
-                conversion=conversion,
-                plan=plan,
-            )
-        )
     return pieces
+
+
+def _formatted_piece(
+    compiler: _ExprMixin, value: ast.FormattedValue
+) -> _FStringPiece:
+    conversion = value.conversion
+    if conversion not in {-1, 115, 114, 97}:
+        raise compiler.error(value, f"unsupported format conversion {conversion!r}")
+    has_spec = value.format_spec is not None and not _is_empty_spec(value.format_spec)
+    descriptor = compiler._type_of(value.value)
+    if descriptor in _UNBOXED and conversion == 115:
+        conversion = -1  # The text of a number and of None is already str().
+    if has_spec:
+        descriptor = _unboxed(descriptor)
+    if conversion != -1:
+        _check_conversion_type(compiler, value, conversion, descriptor)
+    plan = None
+    spec = compiler._format_spec(value)
+    if has_spec:
+        _check_nested_spec_types(compiler, spec)
+        formatted = descriptor if conversion == -1 else _STRING
+        plan = compiler._check_format_type(value, spec, formatted)
+    return _FStringPiece(
+        value=value.value, descriptor=descriptor, conversion=conversion, plan=plan
+    )
 
 
 def _emit_conversion(compiler: _ExprMixin, conversion: int, descriptor: str) -> None:
@@ -668,11 +681,29 @@ def _emit_plan_value(
     _emit_number_helper(compiler, spec, held, spec.type_code, _FMT_FLOAT_SIG)
 
 
+def _emit_optional_bool(compiler: _ExprMixin, actual: str) -> str:
+    """Change a ``bool | None`` to ``True``, ``False``, or ``None``."""
+    known = compiler._label("known")
+    done = compiler._label("named")
+    compiler._instruction("dup")
+    compiler._instruction(f"ifnonnull {known}")
+    compiler._instruction("pop")
+    compiler._instruction('ldc "None"')
+    compiler._instruction(f"goto {done}")
+    compiler._instruction(f"{known}:", indented=False)
+    _ = compiler._unbox(actual)
+    compiler._instruction(_FMT_BOOL_SIG)
+    compiler._instruction(f"{done}:", indented=False)
+    return _STRING
+
+
 def _emit_builder_piece(compiler: _ExprMixin, piece: _FStringPiece) -> str:
     if _is_literal_piece(piece) and isinstance(piece.value, ast.Constant):
         _ = compiler._constant(piece.value)
         return _STRING
     actual = compiler._expression(piece.value)
+    if piece.plan is not None:
+        actual = compiler._unbox(actual)
     if piece.conversion != -1:
         _emit_conversion(compiler, piece.conversion, actual)
         actual = _STRING
@@ -687,6 +718,9 @@ def _emit_builder_piece(compiler: _ExprMixin, piece: _FStringPiece) -> str:
         compiler._instruction("pop")
         _ = compiler._constant(ast.Constant(value="None"))
         return _STRING
+    if actual == _BOXED["Z"]:
+        return _emit_optional_bool(compiler, actual)
+    compiler._name_none(actual)
     return compiler._append_parameter(actual, piece.descriptor)
 
 
