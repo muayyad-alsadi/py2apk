@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.generic import _OBJECT, _array_of, _is_empty_container
 from Py2APK.compiler_j.types import (
     _BOXED,
     _LOCALE,
@@ -19,11 +20,17 @@ from Py2APK.compiler_j.types import (
     PercentPart,
     PercentSpec,
     _converts_box,
+    _equality_width,
+    _list_element,
+    _literal_int,
+    _negated_literal,
     _Number,
     _parse_format_spec,
     _parse_percent_template,
     _plan_format_spec,
+    _TextOf,
     _unboxed,
+    _wide_literal,
     _wider_number,
 )
 
@@ -78,6 +85,47 @@ class _HeldSpec:
 _NO_HELD = _HeldSpec()
 
 
+_ARITHMETIC: dict[type[ast.operator], str] = {
+    ast.Add: "add",
+    ast.Sub: "sub",
+    ast.Mult: "mul",
+    ast.Div: "div",
+    ast.FloorDiv: "div",
+    ast.Mod: "rem",
+}
+_UNTYPED_OPERATORS: dict[type[ast.operator], str] = {
+    ast.Add: "+",
+    ast.Sub: "-",
+    ast.Mult: "*",
+    ast.Div: "/",
+    ast.FloorDiv: "//",
+    ast.Mod: "%",
+    ast.Pow: "**",
+}
+"""The operators that ``py2apk.operate`` runs on values with no type."""
+
+
+def _times_minus_one(node: ast.UnaryOp) -> ast.BinOp:
+    minus = ast.copy_location(ast.Constant(-1), node)
+    return ast.copy_location(ast.BinOp(node.operand, ast.Mult(), minus), node)
+
+
+_BIT_OPCODES: dict[type[ast.operator], str] = {
+    ast.BitOr: "or",
+    ast.BitAnd: "and",
+    ast.BitXor: "xor",
+    ast.LShift: "shl",
+    ast.RShift: "shr",
+}
+
+
+def _arithmetic_kind(descriptor: str) -> str | None:
+    """Return the type that arithmetic uses for ``descriptor``."""
+    if descriptor in {"I", "J", "F", "D"}:
+        return descriptor
+    return "I" if descriptor in {"Z", "B", "C", "S"} else None
+
+
 class _ExprMixin(_CompilerBase):
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.BinOp: "_yield_or_add",
@@ -93,7 +141,9 @@ class _ExprMixin(_CompilerBase):
         _Number: "_plain_number_type",
     }
     UNARY_HANDLERS: ClassVar[dict[type[Any], tuple[str, str]]] = {
-        ast.USub: ("_unary_minus", "_unary_minus_type")
+        ast.USub: ("_unary_minus", "_unary_minus_type"),
+        ast.UAdd: ("_unary_plus", "_unary_number_type"),
+        ast.Invert: ("_unary_invert", "_unary_invert_type"),
     }
 
     def _plain_number(self, node: _Number) -> str:
@@ -103,16 +153,48 @@ class _ExprMixin(_CompilerBase):
         return self._number_type(node.value)
 
     def _unary_minus(self, node: ast.UnaryOp) -> str:
-        actual = self._number(node.operand)
-        if actual != "I":
-            raise self.error(node, "unary minus needs an int")
-        self._instruction("ineg")
-        return "I"
+        literal = _negated_literal(node)
+        if literal is not None:
+            return self._expression(literal)
+        if self._type_of(node.operand) == _OBJECT:
+            return self._expression(_times_minus_one(node))
+        actual = _arithmetic_kind(self._number(node.operand))
+        if actual is None:
+            raise self.error(node, "unary minus needs a number")
+        self._instruction(f"{actual.lower().replace('j', 'l')}neg")
+        return actual
 
     def _unary_minus_type(self, node: ast.UnaryOp) -> str:
-        if self._number_type(node.operand) != "I":
-            raise self.error(node, "unary minus needs an int")
-        return "I"
+        literal = _negated_literal(node)
+        if literal is not None:
+            return self._type_of(literal)
+        if self._type_of(node.operand) == _OBJECT:
+            return _OBJECT
+        return self._unary_number_type(node)
+
+    def _unary_number_type(self, node: ast.UnaryOp) -> str:
+        kind = _arithmetic_kind(self._number_type(node.operand))
+        if kind is None:
+            raise self.error(node, "a sign needs a number")
+        return kind
+
+    def _unary_plus(self, node: ast.UnaryOp) -> str:
+        kind = self._unary_number_type(node)
+        _ = self._number(node.operand)
+        return kind
+
+    def _unary_invert_type(self, node: ast.UnaryOp) -> str:
+        kind = _arithmetic_kind(self._number_type(node.operand))
+        if kind not in {"I", "J"}:
+            raise self.error(node, "~ needs an int")
+        return kind
+
+    def _unary_invert(self, node: ast.UnaryOp) -> str:
+        kind = self._unary_invert_type(node)
+        _ = self._number(node.operand)
+        self._instruction("iconst_m1" if kind == "I" else "ldc2_w -1")
+        self._instruction("ixor" if kind == "I" else "lxor")
+        return kind
 
     def _type_of_joined(self, _node: ast.JoinedStr) -> str:
         return _STRING
@@ -120,105 +202,137 @@ class _ExprMixin(_CompilerBase):
     def _numeric_kind(
         self, node: ast.AST, op: ast.operator, left: str, right: str
     ) -> str:
-        """Return ``I`` or ``F`` for a numeric binop. ``/`` is always ``F``."""
-        if left not in {"I", "F"} or right not in {"I", "F"}:
+        """Return the type of a numeric binop. ``/`` always gives a float."""
+        kinds = (_arithmetic_kind(left), _arithmetic_kind(right))
+        if None in kinds:
             raise self.error(node, "arithmetic needs int or float")
+        whole = set(kinds) <= {"I", "J"}
+        if type(op) in _BIT_OPCODES:
+            if not whole:
+                raise self.error(node, "bit arithmetic needs int")
+            return _bit_kind(op, left, right)
         if isinstance(op, ast.Div):
+            return "D" if {"D", "J"} & set(kinds) else "F"
+        if isinstance(op, ast.Pow) and whole and self._is_negative(node):
             return "F"
-        if type(op) in {ast.BitOr, ast.BitAnd, ast.BitXor} and left == right == "I":
-            return "I"
-        promoted = left == "F" or right == "F"
-        if type(op) in {ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod}:
-            if left == "I" and right == "I":
-                return "I"
-            if promoted:
-                return "F"
+        if isinstance(op, ast.Pow) or type(op) in _ARITHMETIC:
+            return _equality_width(kinds[0] or "I", kinds[1] or "I")
         raise self.error(node, "arithmetic needs int or float")
 
-    def _emit_as_float(self, node: ast.expr) -> None:
-        descriptor = self._number(node)
-        if descriptor == "I":
-            self._instruction("i2f")
+    @staticmethod
+    def _is_negative(node: ast.AST) -> bool:
+        """Return whether the exponent of ``node`` is a negative literal."""
+        literal = _literal_int(node.right) if isinstance(node, ast.BinOp) else None
+        return literal is not None and literal < 0
+
+    def _operand(self, node: ast.expr, wanted: str) -> None:
+        """Push a number for an operation on two ``wanted`` values."""
+        literal = _wide_literal(node, wanted)
+        if literal is not None:
+            self._instruction(f"ldc2_w {literal}")
             return
-        if descriptor == "F":
-            return
-        raise self.error(node, "arithmetic needs int or float")
-
-    def _emit_float_floor(self, node: ast.AST) -> None:
-        """Replace two ``F`` values with their floor quotient as ``F``."""
-        self._instruction("fdiv")
-        self._instruction("f2d")
-        signature = self._require_method(
-            "java/lang/Math",
-            "floor",
-            ("D",),
-            static=True,
-            node=node,
-        )
-        self._invoke(signature, "floor")
-        self._instruction("d2f")
-
-    def _park_float(self) -> int:
-        slot = self.next_local
-        self.next_local += 1
-        self._instruction(f"fstore {slot}")
-        return slot
-
-    def _emit_float_mod(self, node: ast.BinOp) -> None:
-        """Python ``%`` is ``a - (a // b) * b``. ``frem`` keeps the dividend sign."""
-        self._emit_as_float(node.left)
-        left_slot = self._park_float()
-        self._emit_as_float(node.right)
-        right_slot = self._park_float()
-        self._instruction(f"fload {left_slot}")
-        self._instruction(f"fload {right_slot}")
-        self._emit_float_floor(node)
-        quotient = self._park_float()
-        self._instruction(f"fload {left_slot}")
-        self._instruction(f"fload {quotient}")
-        self._instruction(f"fload {right_slot}")
-        self._instruction("fmul")
-        self._instruction("fsub")
-
-    def _emit_int_binop(self, node: ast.BinOp) -> str:
-        left = self._number(node.left)
-        right = self._number(node.right)
-        if left != "I" or right != "I":
+        kind = _arithmetic_kind(self._number(node))
+        if kind is None:
             raise self.error(node, "arithmetic needs int or float")
-        opcode = {
-            ast.Add: "iadd",
-            ast.Sub: "isub",
-            ast.Mult: "imul",
-            ast.FloorDiv: "idiv",
-            ast.Mod: "irem",
-            ast.BitOr: "ior",
-            ast.BitAnd: "iand",
-            ast.BitXor: "ixor",
-        }.get(type(node.op))
-        if opcode is None:
-            raise self.error(node, "arithmetic needs int or float")
-        self._instruction(opcode)
-        return "I"
+        _ = self._widen(kind, wanted)
 
-    def _emit_float_binop(self, node: ast.BinOp) -> str:
-        if isinstance(node.op, ast.Mod):
-            self._emit_float_mod(node)
-            return "F"
-        self._emit_as_float(node.left)
-        self._emit_as_float(node.right)
+    def _arithmetic(self, node: ast.BinOp, kind: str) -> str:
+        """Emit the operation ``node``, which gives a ``kind``."""
+        letter = kind.lower().replace("j", "l").replace("z", "i")
+        shift = isinstance(node.op, ast.LShift | ast.RShift)
+        if isinstance(node.op, ast.Pow):
+            self._emit_power(node, kind)
+            return kind
+        if isinstance(node.op, ast.Mod) and kind in {"F", "D"}:
+            self._emit_float_mod(node, kind, letter)
+            return kind
+        self._operand(node.left, kind)
+        if isinstance(node.op, ast.FloorDiv | ast.Mod) and kind in {"I", "J"}:
+            self._emit_whole_floor(node, kind)
+            return kind
+        self._operand(node.right, "I" if shift else kind)
         if isinstance(node.op, ast.FloorDiv):
-            self._emit_float_floor(node)
-            return "F"
-        opcode = {
-            ast.Add: "fadd",
-            ast.Sub: "fsub",
-            ast.Mult: "fmul",
-            ast.Div: "fdiv",
-        }.get(type(node.op))
-        if opcode is None:
-            raise self.error(node, "arithmetic needs int or float")
-        self._instruction(opcode)
-        return "F"
+            self._emit_float_floor(letter)
+            return kind
+        name = _ARITHMETIC.get(type(node.op)) or _BIT_OPCODES[type(node.op)]
+        self._instruction(f"{letter}{name}")
+        return kind
+
+    def _emit_float_floor(self, letter: str) -> None:
+        """Replace two float values with their floor quotient."""
+        self._instruction(f"{letter}div")
+        if letter == "f":
+            self._instruction("f2d")
+        self._instruction("invokestatic java/lang/Math/floor(D)D")
+        if letter == "f":
+            self._instruction("d2f")
+
+    def _emit_float_mod(self, node: ast.BinOp, kind: str, letter: str) -> None:
+        """Python ``%`` is ``a - (a // b) * b``. ``frem`` keeps the dividend sign."""
+        self._operand(node.left, kind)
+        left = self._hold_temp(kind)
+        self._operand(node.right, kind)
+        right = self._hold_temp(kind)
+        self._load_local(left)
+        self._load_local(left)
+        self._load_local(right)
+        self._emit_float_floor(letter)
+        self._load_local(right)
+        self._instruction(f"{letter}mul")
+        self._instruction(f"{letter}sub")
+
+    def _emit_whole_floor(self, node: ast.BinOp, kind: str) -> None:
+        """Divide the int on the stack. Python rounds down, and Java to zero."""
+        modulo = isinstance(node.op, ast.Mod)
+        divisor = _literal_int(node.right)
+        if kind == "I" and divisor is not None and 0 < divisor < 2**31:
+            self._emit_floor_by(divisor, modulo=modulo)
+            return
+        self._operand(node.right, kind)
+        name = "floor_mod" if modulo else "floor_div"
+        self._instruction(f"invokestatic py2apk/{name}({kind}{kind}){kind}")
+
+    def _emit_floor_by(self, divisor: int, *, modulo: bool) -> None:
+        """Divide the ``int`` on the stack by a positive literal."""
+        done = self._label("floor")
+        if modulo:
+            self._emit_int(divisor)
+            self._instruction("irem")
+            self._instruction("dup")
+            self._instruction(f"ifge {done}")
+            self._emit_int(divisor)
+            self._instruction("iadd")
+            self._instruction(f"{done}:", indented=False)
+            return
+        positive = self._label("floorup")
+        self._instruction("dup")
+        self._instruction(f"ifge {positive}")
+        for complement in (True, False):
+            if complement:
+                self._instruction("iconst_m1")
+                self._instruction("ixor")
+            self._emit_int(divisor)
+            self._instruction("idiv")
+            if complement:
+                self._instruction("iconst_m1")
+                self._instruction("ixor")
+                self._instruction(f"goto {done}")
+                self._instruction(f"{positive}:", indented=False)
+        self._instruction(f"{done}:", indented=False)
+
+    def _emit_power(self, node: ast.BinOp, kind: str) -> None:
+        if kind in {"I", "J"}:
+            self._operand(node.left, "J")
+            self._operand(node.right, "J")
+            self._instruction("invokestatic py2apk/int_pow(JJ)J")
+            if kind == "I":
+                self._instruction("l2i")
+            return
+        self._operand(node.left, "D")
+        self._operand(node.right, "D")
+        self._instruction("invokestatic java/lang/Math/pow(DD)D")
+        if kind == "F":
+            self._instruction("d2f")
 
     def _yield_or_add(self, node: ast.expr) -> str:
         if isinstance(node, ast.Yield):
@@ -231,7 +345,18 @@ class _ExprMixin(_CompilerBase):
                 return _emit_percent_format(self, node)
             if left == "[B":
                 raise self.error(node, "bytes percent formatting is not supported")
-        right = self._number_type(node.right)
+        right = self._operand_type(node.right)
+        if _OBJECT in {left, right} and type(node.op) in _UNTYPED_OPERATORS:
+            self._emit_as(node.left, _OBJECT)
+            self._emit_as(node.right, _OBJECT)
+            self._instruction(f'ldc "{_UNTYPED_OPERATORS[type(node.op)]}"')
+            self._instruction(
+                f"invokestatic py2apk/operate({_OBJECT}{_OBJECT}{_STRING}){_OBJECT}"
+            )
+            return _OBJECT
+        made = self._container_binop(node, left, right, emit=True)
+        if made is not None:
+            return made
         if isinstance(node.op, ast.Add) and left == _STRING and right == _STRING:
             _ = self._expression(node.left)
             _ = self._expression(node.right)
@@ -239,9 +364,11 @@ class _ExprMixin(_CompilerBase):
                 "invokevirtual java/lang/String/concat(Ljava/lang/String;)Ljava/lang/String;"
             )
             return _STRING
-        if self._numeric_kind(node, node.op, left, right) == "I":
-            return self._emit_int_binop(node)
-        return self._emit_float_binop(node)
+        return self._arithmetic(node, self._numeric_kind(node, node.op, left, right))
+
+    def _operand_type(self, node: ast.expr) -> str:
+        """Return the type of an operand. An empty list has no item type."""
+        return "null" if _is_empty_container(node) else self._number_type(node)
 
     def _joined_string(self, node: ast.JoinedStr) -> str:
         pieces = self._string_pieces(node)
@@ -319,13 +446,20 @@ class _ExprMixin(_CompilerBase):
 
     def _conditional_type(self, node: ast.IfExp) -> str:
         self._declare_named(node.test)
-        return self._common_type(
-            node, self._type_of(node.body), self._type_of(node.orelse)
-        )
+        if _is_empty_container(node.body):
+            return self._type_of(node.orelse)
+        with self._narrowed(node.test, [node.body], emit=False):
+            body = self._type_of(node.body)
+        if _is_empty_container(node.orelse):
+            return body
+        return self._common_type(node, body, self._type_of(node.orelse))
 
     def _common_type(self, node: ast.AST, left: str, right: str) -> str:
         if left == right or self._compatible(right, left):
             return left
+        element = _list_element(left) or _list_element(right)
+        if element is not None and _array_of(element) in {left, right}:
+            return _array_of(element)
         if self._compatible(left, right):
             return right
         if "null" in {left, right}:
@@ -344,7 +478,8 @@ class _ExprMixin(_CompilerBase):
         else_label = self._label("else")
         end_label = self._label("endif")
         self._condition_jump_false(node.test, else_label)
-        self._fit_conditional(node.body, result)
+        with self._narrowed(node.test, [node.body], emit=True):
+            self._fit_conditional(node.body, result)
         self._instruction(f"goto {end_label}")
         self._instruction(f"{else_label}:", indented=False)
         self._fit_conditional(node.orelse, result)
@@ -370,7 +505,12 @@ class _ExprMixin(_CompilerBase):
                 return _STRING
             if left == "[B":
                 raise self.error(node, "bytes percent formatting is not supported")
-        right = self._number_type(node.right)
+        right = self._operand_type(node.right)
+        if _OBJECT in {left, right} and type(node.op) in _UNTYPED_OPERATORS:
+            return _OBJECT
+        made = self._container_binop(node, left, right, emit=False)
+        if made is not None:
+            return made
         if isinstance(node.op, ast.Add) and left == _STRING and right == _STRING:
             return _STRING
         return self._numeric_kind(node, node.op, left, right)
@@ -400,6 +540,13 @@ def _can_single_java_format(pieces: list[_FStringPiece]) -> bool:
     return True
 
 
+def _bit_kind(op: ast.operator, left: str, right: str) -> str:
+    """Return the type of a bit operation on two whole numbers."""
+    if isinstance(op, ast.LShift | ast.RShift):
+        return _arithmetic_kind(left) or "I"
+    return "Z" if left == right == "Z" else _equality_width(left, right)
+
+
 def _is_empty_spec(spec: ast.expr) -> bool:
     if isinstance(spec, ast.Constant) and isinstance(spec.value, str):
         return spec.value == ""
@@ -413,21 +560,10 @@ def _is_empty_spec(spec: ast.expr) -> bool:
     return False
 
 
-def _check_conversion_type(
-    compiler: _ExprMixin, node: ast.AST, conversion: int, descriptor: str
-) -> None:
-    if conversion == 115:
-        if descriptor in {_STRING, "I", "F", "D", "Z", "null"}:
-            return
-        raise compiler.error(
-            node, f"!s conversion is not supported for type {descriptor}"
-        )
+def _check_ascii_type(compiler: _ExprMixin, node: ast.AST, descriptor: str) -> None:
     if descriptor in {_STRING, "I", "Z", "null"}:
         return
-    flag = "!r" if conversion == 114 else "!a"
-    raise compiler.error(
-        node, f"{flag} conversion is not supported for type {descriptor}"
-    )
+    raise compiler.error(node, f"!a conversion is not supported for type {descriptor}")
 
 
 def _check_nested_spec_types(compiler: _ExprMixin, spec: FormatSpec) -> None:
@@ -485,6 +621,15 @@ def _collect_string_pieces(
     return pieces
 
 
+def _typed_for_spec(node: ast.expr, code: str) -> ast.expr:
+    """Give an untyped value the type that its format code needs."""
+    name = {**dict.fromkeys("eEfFgG%", "double"), **dict.fromkeys("bcdoxX", "int")}
+    if code not in name:
+        return ast.copy_location(_TextOf(node), node)
+    called = ast.copy_location(ast.Name(name[code], ast.Load()), node)
+    return ast.copy_location(ast.Call(called, [node], []), node)
+
+
 def _formatted_piece(
     compiler: _ExprMixin, value: ast.FormattedValue
 ) -> _FStringPiece:
@@ -492,13 +637,18 @@ def _formatted_piece(
     if conversion not in {-1, 115, 114, 97}:
         raise compiler.error(value, f"unsupported format conversion {conversion!r}")
     has_spec = value.format_spec is not None and not _is_empty_spec(value.format_spec)
-    descriptor = compiler._type_of(value.value)
-    if descriptor in _UNBOXED and conversion == 115:
-        conversion = -1  # The text of a number and of None is already str().
+    shown = value.value
+    if conversion in {114, 115}:
+        shown = ast.copy_location(_TextOf(shown, quoted=conversion == 114), shown)
+        conversion = -1
+    descriptor = compiler._type_of(shown)
+    if has_spec and descriptor == _OBJECT:
+        shown = _typed_for_spec(shown, compiler._format_spec(value).type_code)
+        descriptor = compiler._type_of(shown)
     if has_spec:
         descriptor = _unboxed(descriptor)
     if conversion != -1:
-        _check_conversion_type(compiler, value, conversion, descriptor)
+        _check_ascii_type(compiler, value, descriptor)
     plan = None
     spec = compiler._format_spec(value)
     if has_spec:
@@ -506,7 +656,7 @@ def _formatted_piece(
         formatted = descriptor if conversion == -1 else _STRING
         plan = compiler._check_format_type(value, spec, formatted)
     return _FStringPiece(
-        value=value.value, descriptor=descriptor, conversion=conversion, plan=plan
+        value=shown, descriptor=descriptor, conversion=conversion, plan=plan
     )
 
 
@@ -524,10 +674,13 @@ def _emit_conversion(compiler: _ExprMixin, conversion: int, descriptor: str) -> 
         compiler._emit_int(1 if conversion == 97 else 0)
         compiler._instruction(_FMT_REPR_STR_SIG)
         return
-    if descriptor in {"I", "F", "D"}:
+    if descriptor in {"I", "J", "F", "D"}:
         _emit_static_call(compiler, "java/lang/String", "valueOf", (descriptor,))
         return
-    raise JasminCompilerError(f"cannot convert type {descriptor}")
+    if descriptor in {"V", "lambda"}:
+        raise JasminCompilerError(f"cannot convert type {descriptor}")
+    name = "text" if conversion == 115 else "represent"
+    compiler._instruction(f"invokestatic py2apk/{name}({_OBJECT}){_STRING}")
 
 
 def _emit_static_call(
@@ -563,7 +716,9 @@ def _emit_root_format(
     for index, value in enumerate(values):
         compiler._instruction("dup")
         _ = compiler._constant(ast.Constant(value=index))
-        compiler._box(compiler._expression(value))
+        kind = compiler._expression(value)
+        compiler._none_text(value, kind)
+        compiler._box(kind)
         compiler._instruction("aastore")
     _emit_root_format_call(compiler)
     return _STRING
@@ -726,7 +881,10 @@ def _emit_builder_piece(compiler: _ExprMixin, piece: _FStringPiece) -> str:
         return _STRING
     if actual == _BOXED["Z"]:
         return _emit_optional_bool(compiler, actual)
-    compiler._name_none(actual)
+    if actual not in _UNBOXED and compiler._needs_text(actual):
+        compiler._instruction(f"invokestatic py2apk/text({_OBJECT}){_STRING}")
+        return _STRING
+    compiler._none_text(piece.value, actual)
     return compiler._append_parameter(actual, piece.descriptor)
 
 

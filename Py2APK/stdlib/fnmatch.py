@@ -8,8 +8,8 @@ def fnmatch(name: str, pattern: str) -> bool:
 def _match(name: str, pattern: str, name_at: int, pattern_at: int) -> bool:
     if pattern_at == len(pattern):
         return name_at == len(name)
-    code = pattern[pattern_at]
-    if code == 42:
+    wanted = pattern[pattern_at]
+    if wanted == "*":
         if _match(name, pattern, name_at, pattern_at + 1):
             return True
         if name_at == len(name):
@@ -17,8 +17,6 @@ def _match(name: str, pattern: str, name_at: int, pattern_at: int) -> bool:
         return _match(name, pattern, name_at + 1, pattern_at)
     if name_at == len(name):
         return False
-    if code == 63:
-        return _match(name, pattern, name_at + 1, pattern_at + 1)
-    if code == name[name_at]:
+    if wanted in ("?", name[name_at]):
         return _match(name, pattern, name_at + 1, pattern_at + 1)
     return False

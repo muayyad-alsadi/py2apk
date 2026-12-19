@@ -21,6 +21,7 @@ from java.lang import (
     Character,
     Exception,  # noqa: A004
     Integer,
+    Object,
     String,
     StringBuffer,
     StringBuilder,
@@ -675,30 +676,29 @@ class Match:
         """A match is always true, so ``if found:`` tests only for ``None``."""
         return True
 
-    def group(self, index: int = 0) -> str | None:
-        start = self.start(index)
-        if start < 0:
+    def _number(self, key: Object) -> int:
+        """Return the number of a group from its number or its name."""
+        if isinstance(key, String):
+            return self.re._number(key)
+        number = cast(Integer, key).intValue()
+        if number < 0 or number >= len(self._starts):
+            raise error(f"no such group {number}")
+        return number
+
+    def __getitem__(self, key: Object) -> str | None:
+        return self.group(key)
+
+    def group(self, key: Object = 0) -> str | None:
+        number = self._number(key)
+        if self._starts[number] < 0:
             return None
-        return self.string[start : self.end(index)]
+        return self.string[self._starts[number] : self._ends[number]]
 
-    def start(self, index: int = 0) -> int:
-        if index < 0 or index >= len(self._starts):
-            raise error(f"no such group {index}")
-        return self._starts[index]
+    def start(self, key: Object = 0) -> int:
+        return self._starts[self._number(key)]
 
-    def end(self, index: int = 0) -> int:
-        if index < 0 or index >= len(self._ends):
-            raise error(f"no such group {index}")
-        return self._ends[index]
-
-    def group_name(self, name: str) -> str | None:
-        return self.group(self.re._number(name))
-
-    def start_name(self, name: str) -> int:
-        return self.start(self.re._number(name))
-
-    def end_name(self, name: str) -> int:
-        return self.end(self.re._number(name))
+    def end(self, key: Object = 0) -> int:
+        return self._ends[self._number(key)]
 
     def groupdict(self, default: str | None = None) -> dict[str, str | None]:
         """Return the text of each named group, or ``default`` without a match."""

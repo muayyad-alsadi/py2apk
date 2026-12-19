@@ -6,16 +6,19 @@ import ast
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.generic import _is_empty_container
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _HASH_SET,
     _HASH_SET_OWNER,
+    _LINKED_HASH_MAP,
     _STRING,
     _UNBOXED,
     _WIDEN,
     _converts_box,
     _equality_width,
     _internal_name,
+    _is_none,
     _jvm_descriptor,
     _list_element,
     _MethodSignature,
@@ -23,6 +26,10 @@ from Py2APK.compiler_j.types import (
     _reference,
     _unboxed,
 )
+
+_OBJECT = "Ljava/lang/Object;"
+_UNTYPED = "untyped"
+"""Two untyped values on the stack. They can hold numbers."""
 
 
 class _CompareMixin(_CompilerBase):
@@ -48,7 +55,28 @@ class _CompareMixin(_CompilerBase):
         return self._condition_as_bool(node)
 
     def _bool_value(self, node: ast.BoolOp) -> str:
-        return self._condition_as_bool(node)
+        """Leave the value that ``and`` or ``or`` chooses, as in Python."""
+        result = self._bool_type(node)
+        if result == "Z":
+            return self._condition_as_bool(node)
+        done = self._label("chosen")
+        for value in node.values[:-1]:
+            held = self._hold_value(value)
+            following = self._label("choose")
+            if isinstance(node.op, ast.Or):
+                self._condition_jump_false(held, following)
+            else:
+                chosen = self._label("choosefalse")
+                self._condition_jump_false(held, chosen)
+                self._instruction(f"goto {following}")
+                self._instruction(f"{chosen}:", indented=False)
+            if self._type_of(held) != "null" or result.startswith(("L", "[")):
+                self._fit_conditional(held, result)
+                self._instruction(f"goto {done}")
+            self._instruction(f"{following}:", indented=False)
+        self._fit_conditional(node.values[-1], result)
+        self._instruction(f"{done}:", indented=False)
+        return result
 
     def _unary_not(self, node: ast.UnaryOp) -> str:
         return self._condition_as_bool(node)
@@ -67,13 +95,51 @@ class _CompareMixin(_CompilerBase):
         return "Z"
 
     def _bool_type(self, node: ast.BoolOp) -> str:
-        if not isinstance(node.op, ast.And | ast.Or):
-            raise self.error(
-                node, f"unsupported boolean operator {type(node.op).__name__}"
-            )
+        """Return the type of the value that ``and`` or ``or`` chooses.
+
+        The value before ``or`` is true, so it is never None. A mix of a bool
+        and another type has no common type, and it gives a bool.
+        """
+        if isinstance(node.op, ast.And):
+            self._check_all(node.values)
+            if self._condition_like(node.values):
+                return "Z"
+        kinds: list[str] = []
         for value in node.values:
-            _ = self._condition_type(value)
-        return "Z"
+            self._declare_named(value)
+            kinds.append("null" if _is_empty_container(value) else self._type_of(value))
+        if "Z" in kinds:
+            return "Z"
+        if isinstance(node.op, ast.Or):
+            kinds = [*map(_unboxed, kinds[:-1]), kinds[-1]]
+            kinds = [kind for kind in kinds[:-1] if kind != "null"] + kinds[-1:]
+        result = kinds[0]
+        for kind in kinds[1:]:
+            result = self._common_type(node, result, kind)
+        return result
+
+    def _check_all(self, values: list[ast.expr]) -> None:
+        """Check each value of ``and``. An ``isinstance`` narrows the next ones."""
+        self._declare_named(values[0])
+        _ = self._condition_type(values[0])
+        rest = values[1:]
+        if not rest:
+            return
+        with self._narrowed(values[0], list(rest), emit=False):
+            self._check_all(rest)
+
+    def _condition_like(self, values: list[ast.expr]) -> bool:
+        """Return whether one of the values is a test, so ``and`` gives a bool."""
+        return any(
+            isinstance(value, ast.Compare)
+            or (isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.Not))
+            or (
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+                and value.func.id == "isinstance"
+            )
+            for value in values
+        )
 
     def _condition_type(self, node: ast.expr) -> str:
         """Return ``Z`` when ``node`` is a legal condition. Does not emit."""
@@ -81,12 +147,17 @@ class _CompareMixin(_CompilerBase):
             return self._condition_type(node.operand)
         if isinstance(node, ast.Compare):
             return self._compare_type(node)
-        if isinstance(node, ast.BoolOp):
-            return self._bool_type(node)
-        preview = self._type_of(node)
-        if _unboxed(preview) in {"I", "Z"} or self._supports_truth(preview):
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            self._check_all(node.values)
             return "Z"
-        raise self.error(node, "if condition must be bool or int")
+        if isinstance(node, ast.BoolOp):
+            for value in node.values:
+                self._declare_named(value)
+                _ = self._condition_type(value)
+            return "Z"
+        if self._supports_truth(self._type_of(node)):
+            return "Z"
+        raise self.error(node, "a condition needs a value")
 
     def _condition_as_bool(self, node: ast.expr) -> str:
         """Leave 1 or 0 for a condition. ``if`` and ``while`` keep the jump."""
@@ -104,20 +175,22 @@ class _CompareMixin(_CompilerBase):
         self, node: ast.Compare, op: ast.cmpop, left: str, right: str
     ) -> None:
         if type(op) in self._ORDERED_FALSE:
+            if _OBJECT in {left, right}:
+                return
             left, right = _unboxed(left), _unboxed(right)
-            if left not in {"I", "Z"} or right not in {"I", "Z"}:
-                raise self.error(
-                    node, "only integer/boolean comparisons are supported"
-                )
+            if not (_numeric(left) and _numeric(right)) and not (
+                left == right == _STRING
+            ):
+                raise self.error(node, "an order needs two numbers or two str")
             return
         if isinstance(op, ast.Eq | ast.NotEq):
-            if left == "[B" or right == "[B":
-                raise self.error(node, "bytes equality comparison is unsupported")
             numeric = _numeric(left) and _numeric(right)
             refs = _reference(left) and _reference(right)
             mixed = (_reference(left) and _numeric(right)) or (
                 _numeric(left) and _reference(right)
             )
+            if _OBJECT in {left, right}:
+                return
             if mixed and (left in _UNBOXED or right in _UNBOXED):
                 _ = self._boxed_side(node, left, right)
             if (left in {"I", "Z"} and right in {"I", "Z"}) or numeric or refs or mixed:
@@ -136,6 +209,13 @@ class _CompareMixin(_CompilerBase):
             return
         raise self.error(node, f"unsupported comparison {type(op).__name__}")
 
+    def _none_is_identity(self, node: ast.Compare) -> None:
+        """Test ``x == None`` as ``x is None``. No ``equals`` call can change it."""
+        if not any(_is_none(side) for side in (node.left, *node.comparators)):
+            return
+        same: dict[type[ast.cmpop], ast.cmpop] = {ast.Eq: ast.Is(), ast.NotEq: ast.IsNot()}
+        node.ops = [same.get(type(op), op) for op in node.ops]
+
     def _condition_jump_false(self, node: ast.expr, label: str) -> None:
         if isinstance(node, ast.BoolOp):
             self._bool_jump_false(node, label)
@@ -152,14 +232,10 @@ class _CompareMixin(_CompilerBase):
                 absent = isinstance(node.ops[0], ast.NotIn)
                 self._instruction(f"{'ifne' if absent else 'ifeq'} {label}")
                 return
+            self._none_is_identity(node)
             left, right, swapped = self._comparison_operands(node)
-            opcode = self._ORDERED_FALSE.get(type(node.ops[0]))
-            if opcode is not None:
-                if left not in {"I", "Z"} or right not in {"I", "Z"}:
-                    raise self.error(
-                        node, "only integer/boolean comparisons are supported"
-                    )
-                self._instruction(f"{opcode} {label}")
+            if type(node.ops[0]) in self._ORDERED_FALSE:
+                self._ordered_jump(node, node.ops[0], left, right, label)
                 return
             if isinstance(node.ops[0], ast.Eq):
                 self._equality_jump(
@@ -189,26 +265,52 @@ class _CompareMixin(_CompilerBase):
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             negated = True
             operand = node.operand
+        if isinstance(operand, ast.BoolOp | ast.Compare) and negated:
+            _ = self._condition_as_bool(operand)
+            self._instruction(f"ifne {label}")
+            return
         preview = self._type_of(operand)
         if preview in {"I", "Z"}:
             _ = self._expression(operand)
             self._instruction(f"{'ifne' if negated else 'ifeq'} {label}")
             return
-        if self._supports_truth(preview):
-            self._truth_jump_false(operand, label, negated=negated)
+        self._truth_jump_false(operand, label, negated=negated)
+
+    def _ordered_jump(
+        self, node: ast.AST, op: ast.cmpop, left: str, right: str, label: str
+    ) -> None:
+        """Jump to ``label`` when ``left < right`` is false. Both are on the stack."""
+        opcode = self._ORDERED_FALSE[type(op)]
+        if left in {"I", "Z"} and right in {"I", "Z"}:
+            self._instruction(f"{opcode} {label}")
             return
-        if negated:
-            raise self.error(node, "if condition must be bool or int")
-        descriptor = self._expression(node)
-        if descriptor not in {"I", "Z"}:
-            raise self.error(node, "if condition must be bool or int")
-        self._instruction(f"ifeq {label}")
+        if _OBJECT in {left, right}:
+            left_slot, right_slot = self._park_pair(left, right, swapped=False)
+            self._reload(left_slot, left)
+            self._box(left)
+            self._reload(right_slot, right)
+            self._box(right)
+            self._instruction(f"invokestatic py2apk/order({_OBJECT}{_OBJECT})I")
+        elif left == right == _STRING:
+            self._instruction(f"invokevirtual java/lang/String/compareTo({_STRING})I")
+        elif _numeric(left) and _numeric(right):
+            target = _equality_width(left, right)
+            left_slot, right_slot = self._park_pair(left, right, swapped=False)
+            self._load_widened(left_slot, left, target)
+            self._load_widened(right_slot, right, target)
+            # A comparison with NaN is false, so NaN must take the jump.
+            nan = "g" if isinstance(op, ast.Lt | ast.LtE) else "l"
+            self._instruction(
+                {"J": "lcmp", "F": f"fcmp{nan}", "D": f"dcmp{nan}"}[target]
+            )
+        else:
+            raise self.error(node, "an order needs two numbers or two str")
+        self._instruction(f"{opcode.replace('if_icmp', 'if')} {label}")
 
     def _bool_jump_false(self, node: ast.BoolOp, label: str) -> None:
         """Jump to ``label`` when ``and`` or ``or`` is false. The right arm is skipped when it cannot change the result."""
         if isinstance(node.op, ast.And):
-            for value in node.values:
-                self._condition_jump_false(value, label)
+            self._and_jump_false(node.values, label)
             return
         if isinstance(node.op, ast.Or):
             done = self._label("or")
@@ -222,6 +324,14 @@ class _CompareMixin(_CompilerBase):
             return
         raise self.error(node, f"unsupported boolean operator {type(node.op).__name__}")
 
+    def _and_jump_false(self, values: list[ast.expr], label: str) -> None:
+        self._condition_jump_false(values[0], label)
+        rest = values[1:]
+        if not rest:
+            return
+        with self._narrowed(values[0], list(rest), emit=True):
+            self._and_jump_false(rest, label)
+
     def _boxed_side(self, node: ast.AST, left: str, right: str) -> str:
         """Return the type that ``number | None == number`` compares."""
         boxed, number = (left, right) if left in _UNBOXED else (right, left)
@@ -232,28 +342,50 @@ class _CompareMixin(_CompilerBase):
         return boxed
 
     def _supports_truth(self, descriptor: str) -> bool:
-        return _unboxed(descriptor) in {"I", "Z"} or self._bool_method(descriptor) is not None or self._len_accepted(
-            descriptor
-        )
+        """Return whether a condition accepts the type. Each value has a truth."""
+        return descriptor not in {"V", "lambda"}
+
+    def _number_jump_false(self, kind: str, label: str, *, negated: bool) -> None:
+        """Jump on the number on the stack. Only zero is false."""
+        compare = {
+            "J": ("lconst_0", "lcmp"),
+            "F": ("fconst_0", "fcmpl"),
+            "D": ("dconst_0", "dcmpl"),
+        }
+        for instruction in compare.get(kind, ()):
+            self._instruction(instruction)
+        self._instruction(f"{'ifne' if negated else 'ifeq'} {label}")
 
     def _truth_jump_false(self, node: ast.expr, label: str, *, negated: bool) -> None:
         """Jump to ``label`` when the value is false, or true when ``negated``."""
         descriptor = self._type_of(node)
-        boolean = self._bool_method(descriptor)
         if not self._supports_truth(descriptor):
-            raise self.error(node, f"not does not accept {descriptor}")
+            raise self.error(node, "a condition needs a value")
         _ = self._expression(node)
+        if not _reference(_jvm_descriptor(descriptor)):
+            self._number_jump_false(descriptor, label, negated=negated)
+            return
+        if descriptor == _OBJECT:
+            self._instruction(f"invokestatic py2apk/truth({_OBJECT})Z")
+            self._instruction(f"{'ifne' if negated else 'ifeq'} {label}")
+            return
+        boolean = self._bool_method(descriptor)
+        measured = boolean is not None or self._len_accepted(descriptor)
+        if descriptor not in _UNBOXED and not measured:
+            self._instruction(f"{'ifnonnull' if negated else 'ifnull'} {label}")
+            return
         is_null = self._label("truthnull")
         done = self._label("truthdone")
         self._instruction("dup")
         self._instruction(f"ifnull {is_null}")
+        kind = "I"
         if boolean is not None:
             self._invoke(boolean, "__bool__")
         elif descriptor in _UNBOXED:
-            _ = self._unbox(descriptor)
+            kind = self._unbox(descriptor)
         else:
             self._emit_len(node, descriptor)
-        self._instruction(f"{'ifne' if negated else 'ifeq'} {label}")
+        self._number_jump_false(kind, label, negated=negated)
         self._instruction(f"goto {done}")
         self._instruction(f"{is_null}:", indented=False)
         self._instruction("pop")
@@ -270,11 +402,31 @@ class _CompareMixin(_CompilerBase):
             return None
         return found
 
+    def _size_owner(self, descriptor: str) -> str | None:
+        """Return the Java interface that gives the size of a container."""
+        owner = self._owner_of(descriptor)
+        if not owner or _list_element(descriptor) is not None:
+            return None
+        for interface in ("java/util/Collection", "java/util/Map"):
+            if self._related(owner, interface, set()):
+                return interface
+        return "java/util/Map" if descriptor == _LINKED_HASH_MAP else None
+
+    def _len_method(self, descriptor: str) -> _MethodSignature | None:
+        """Return the ``__len__`` of a project class."""
+        owner = self._owner_of(descriptor)
+        if owner != self.class_internal and owner not in self.project:
+            return None
+        found = self._find_method(owner, "__len__", (), static=False)
+        return found if found is not None and found.result == "I" else None
+
     def _len_accepted(self, descriptor: str) -> bool:
         return (
-            descriptor in {_STRING, _HASH_SET}
+            descriptor in {_STRING, _HASH_SET, _OBJECT}
             or descriptor.startswith("[")
             or _list_element(descriptor) is not None
+            or self._size_owner(descriptor) is not None
+            or self._len_method(descriptor) is not None
             or (
                 descriptor != "null"
                 and self._compatible(descriptor, "Ljava/lang/CharSequence;")
@@ -288,6 +440,9 @@ class _CompareMixin(_CompilerBase):
                 "java/lang/String", "length", (), static=False, node=node
             )
             self._invoke(signature, "length")
+            return
+        if descriptor == _OBJECT:
+            self._instruction(f"invokestatic py2apk/size({_OBJECT})I")
             return
         if descriptor != "null" and self._compatible(
             descriptor, "Ljava/lang/CharSequence;"
@@ -312,7 +467,14 @@ class _CompareMixin(_CompilerBase):
             )
             self._invoke(signature, "size")
             return
-        raise self.error(node, f"len() does not accept {descriptor}")
+        container = self._size_owner(descriptor)
+        if container is not None:
+            self._instruction(f"invokeinterface {container}/size()I 1")
+            return
+        own = self._len_method(descriptor)
+        if own is None:
+            raise self.error(node, f"len() does not accept {descriptor}")
+        self._invoke(own, "__len__")
 
     def _chained_compare_jump(self, node: ast.Compare, label: str) -> None:
         """Jump to ``label`` when a chain fails. Each comparator is emitted once."""
@@ -351,15 +513,10 @@ class _CompareMixin(_CompilerBase):
         right_slot: int,
         label: str,
     ) -> None:
-        opcode = self._ORDERED_FALSE.get(type(op))
-        if opcode is not None:
-            if left not in {"I", "Z"} or right not in {"I", "Z"}:
-                raise self.error(
-                    node, "only integer/boolean comparisons are supported"
-                )
+        if type(op) in self._ORDERED_FALSE:
             self._reload(left_slot, left)
             self._reload(right_slot, right)
-            self._instruction(f"{opcode} {label}")
+            self._ordered_jump(node, op, left, right, label)
             return
         swapped = isinstance(right_node, ast.Constant) and not isinstance(
             left_node, ast.Constant
@@ -413,6 +570,10 @@ class _CompareMixin(_CompilerBase):
             return left, right, False
         if isinstance(node.ops[0], ast.Eq | ast.NotEq):
             types = [self._type_of(node.left), self._type_of(node.comparators[0])]
+            if _OBJECT in types and any(map(_numeric, types)):
+                self._emit_as(node.left, _OBJECT)
+                self._emit_as(node.comparators[0], _OBJECT)
+                return _UNTYPED, _UNTYPED, False
             if any(map(_numeric, types)) and any(kind in _UNBOXED for kind in types):
                 boxed = self._boxed_side(node, types[0], types[1])
                 _ = self._expression_as(node.left, boxed)
@@ -438,8 +599,6 @@ class _CompareMixin(_CompilerBase):
         equal: bool,
         swapped: bool,
     ) -> None:
-        if left == "[B" or right == "[B":
-            raise self.error(node, "bytes equality comparison is unsupported")
         if left in {"I", "Z"} and right in {"I", "Z"}:
             opcode = "if_icmpne" if equal else "if_icmpeq"
             self._instruction(f"{opcode} {label}")
@@ -447,19 +606,56 @@ class _CompareMixin(_CompilerBase):
         if _numeric(left) and _numeric(right):
             self._numeric_equality(left, right, label, equal=equal, swapped=swapped)
             return
+        if self._equality_call(node, left, right, swapped=swapped):
+            self._instruction(f"{'ifeq' if equal else 'ifne'} {label}")
+            return
         if _reference(left) and _reference(right):
             self._reference_equality(left, right, label, equal=equal, swapped=swapped)
             return
-        if (_reference(left) and _numeric(right)) or (
-            _numeric(left) and _reference(right)
-        ):
-            top, bottom = (left, right) if swapped else (right, left)
-            self._pop_value(top)
-            self._pop_value(bottom)
-            if equal:
-                self._instruction(f"goto {label}")
-            return
-        raise self.error(node, "only integer/boolean comparisons are supported")
+        # A number and a reference are never equal.
+        self._drop_pair(left, right, swapped)
+        if equal:
+            self._instruction(f"goto {label}")
+
+    def _equality_call(
+        self, node: ast.Compare, left: str, right: str, *, swapped: bool
+    ) -> bool:
+        """Compare with one call that leaves 1 or 0, or return ``False``."""
+        if left == _UNTYPED or (self._is_map(left) and self._is_map(right)):
+            self._instruction(f"invokestatic py2apk/same({_OBJECT}{_OBJECT})Z")
+            return True
+        if self._sequence_element(left) and self._sequence_element(right):
+            pair = (right, left) if swapped else (left, right)
+            self._sequence_equality(node, *pair)
+            return True
+        first = right if swapped else left
+        literal = swapped or isinstance(node.left, ast.Constant)
+        if not literal or len(node.ops) != 1 or first != _STRING or _numeric(left):
+            return False
+        # The literal is never null, so it can receive the call.
+        self._instruction(f"invokevirtual java/lang/String/equals({_OBJECT})Z")
+        return True
+
+    def _drop_pair(self, left: str, right: str, swapped: bool) -> None:
+        """Remove the two values of a comparison from the stack."""
+        top, bottom = (left, right) if swapped else (right, left)
+        self._pop_value(top)
+        self._pop_value(bottom)
+
+    def _sequence_equality(self, node: ast.AST, first: str, second: str) -> None:
+        """Replace two lists on the stack with 1 when their items are equal."""
+        element = self._sequence_element(first)
+        if element is None or element != self._sequence_element(second):
+            raise self.error(node, f"cannot compare {first} with {second}")
+        if _list_element(second) is not None:
+            self._emit_to_array(element)
+        if _list_element(first) is not None:
+            self._instruction("swap")
+            self._emit_to_array(element)
+        nested = element.startswith("[") or element == _OBJECT
+        name = "deepEquals" if nested else "equals"
+        array = f"[{_OBJECT}" if element.startswith(("L", "[")) else f"[{element}"
+        self._instruction(f"invokestatic java/util/Arrays/{name}({array}{array})Z")
 
     def _identity_jump(
         self,
@@ -477,9 +673,7 @@ class _CompareMixin(_CompilerBase):
                 _numeric(left) and _reference(right)
             )
             if mixed:
-                top, bottom = (left, right) if swapped else (right, left)
-                self._pop_value(top)
-                self._pop_value(bottom)
+                self._drop_pair(left, right, swapped)
                 if same:
                     self._instruction(f"goto {label}")
                 return

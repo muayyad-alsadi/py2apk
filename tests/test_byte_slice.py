@@ -8,8 +8,11 @@ from pathlib import Path
 
 from _compile_helpers import _alias_catalog, _compiled_class
 
+from Py2APK.cli_compile import _copy_cached
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j
 from Py2APK.jar_index import JarCatalog
+from Py2APK.module_resolve import stdlib_root
+from Py2APK.stdlib_cache import ensure_stdlib_jasmin
 
 
 def _class_source(body: str, *, params: str = "data: bytes", ret: str = "bytes") -> str:
@@ -114,11 +117,6 @@ class ByteSliceTests(unittest.TestCase):
                 _class_source('return data["a":]'),
                 "slice bound must be int",
             ),
-            (
-                "for_over_slice",
-                _class_source("for b in data[:1]:\n    pass", ret="None"),
-                "for over bytes is unsupported",
-            ),
         )
         for name, source, expected in cases:
             with self.subTest(case=name):
@@ -196,15 +194,11 @@ class ByteSliceTests(unittest.TestCase):
             catalog = JarCatalog(database)
             try:
                 compile_py2j(ops_py, j_dir / "ByteSliceOps.j", catalog, {})
-                compile_py2j(
-                    Path("Py2APK/stdlib/py2apk.py"),
-                    j_dir / "py2apk.j",
-                    catalog,
-                    {},
-                )
             finally:
                 catalog.close()
 
+            ensure_stdlib_jasmin()
+            _copy_cached(stdlib_root() / "py2apk.py", j_dir / "py2apk.j")
             for j_path in sorted(j_dir.rglob("*.j")):
                 assembled = subprocess.run(  # noqa: S603
                     [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],

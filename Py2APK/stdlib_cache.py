@@ -74,6 +74,7 @@ _BUILDER = "Ljava/lang/StringBuilder;"
 _INPUT_STREAM = "Ljava/io/InputStream;"
 _OUTPUT_STREAM = "Ljava/io/OutputStream;"
 
+_LOCALE_TYPE = "Ljava/util/Locale;"
 _REGEX_PATTERN = "java/util/regex/Pattern"
 _REGEX_MATCHER = "java/util/regex/Matcher"
 _MATCHER = "Ljava/util/regex/Matcher;"
@@ -144,6 +145,170 @@ _RUNTIME_REGEX_METHODS = (
     ("java/util/ArrayList", "toArray", "[Ljava/lang/Object;", "[Ljava/lang/Object;", 0, "invokevirtual"),
 )
 
+_CONTAINER_CLASSES = (
+    ("java/util/Arrays", "java/lang/Object", 0),
+    ("java/lang/Boolean", "java/lang/Object", 0),
+    ("java/lang/Byte", "java/lang/Number", 0),
+    ("java/lang/Class", "java/lang/Object", 0),
+    ("java/lang/ClassCastException", "java/lang/RuntimeException", 0),
+    ("java/lang/IndexOutOfBoundsException", "java/lang/RuntimeException", 0),
+    ("java/lang/Number", "java/lang/Object", 0),
+    ("java/lang/StringBuilder", "java/lang/Object", 0),
+    ("java/lang/reflect/Array", "java/lang/Object", 0),
+    ("java/util/ArrayList", "java/lang/Object", 0),
+    ("java/util/Collection", "java/lang/Object", 1),
+    ("java/util/HashSet", "java/lang/Object", 0),
+    ("java/util/LinkedHashMap", "java/lang/Object", 0),
+    ("java/util/List", "java/lang/Object", 1),
+    ("java/util/Map", "java/lang/Object", 1),
+    ("java/util/Set", "java/lang/Object", 1),
+)
+_CONTAINER_INTERFACES = (
+    ("java/lang/StringBuilder", "java/lang/CharSequence"),
+    ("java/util/ArrayList", "java/util/List"),
+    ("java/util/HashSet", "java/util/Set"),
+    ("java/util/LinkedHashMap", "java/util/Map"),
+    ("java/util/List", "java/util/Collection"),
+    ("java/util/Set", "java/util/Collection"),
+)
+_ANY = "Ljava/lang/Object;"
+_COLLECTION = "Ljava/util/Collection;"
+
+
+def _rows(
+    owner: str, opcode: str, members: str
+) -> tuple[tuple[str, str, str, str, int, str], ...]:
+    """Return the catalog rows for a list of ``name(params)result`` words."""
+    static = int(opcode == "invokestatic")
+    found: list[tuple[str, str, str, str, int, str]] = []
+    for member in members.split():
+        name, _, rest = member.partition("(")
+        params, _, result = rest.partition(")")
+        found.append((owner, name, params, result, static, opcode))
+    return tuple(found)
+
+
+_CONTAINER_METHODS = (
+    *_rows("java/util/Arrays", "invokestatic", f"copyOfRange([BII)[B copyOfRange([{_ANY}II)[{_ANY}"),
+    *_rows("java/lang/Object", "invokevirtual", f"getClass()Ljava/lang/Class; equals({_ANY})Z toString(){_STRING}"),
+    *_rows("java/lang/Class", "invokevirtual", "isArray()Z getComponentType()Ljava/lang/Class;"),
+    *_rows("java/lang/reflect/Array", "invokestatic", f"getLength({_ANY})I get({_ANY}I){_ANY}"),
+    *_rows("java/lang/Number", "invokevirtual", "doubleValue()D intValue()I"),
+    *_rows("java/lang/Integer", "invokevirtual", "intValue()I"),
+    *_rows("java/lang/Boolean", "invokevirtual", "booleanValue()Z"),
+    *_rows("java/math/BigDecimal", "invokevirtual", "doubleValue()D"),
+    *_rows("java/lang/IndexOutOfBoundsException", "invokespecial", f"<init>({_STRING})V"),
+    *_rows("java/lang/ClassCastException", "invokespecial", f"<init>({_STRING})V"),
+    *_rows("java/util/NoSuchElementException", "invokespecial", f"<init>({_STRING})V"),
+    *_rows("java/lang/StringBuilder", "invokevirtual", "length()I"),
+    *_rows("java/io/ByteArrayOutputStream", "invokevirtual", "write([BII)V"),
+    *_rows(
+        "java/lang/Character",
+        "invokestatic",
+        "isLetter(I)Z isDigit(I)Z isWhitespace(I)Z isSpaceChar(I)Z",
+    ),
+    *_rows(
+        "java/lang/String",
+        "invokevirtual",
+        f"equals({_ANY})Z getBytes({_STRING})[B lastIndexOf({_STRING})I "
+        f"contains(Ljava/lang/CharSequence;)Z toLowerCase({_LOCALE_TYPE}){_STRING}",
+    ),
+    *_rows(
+        "java/lang/StringBuilder",
+        "invokevirtual",
+        f"append({_ANY}){_BUILDER}",
+    ),
+    *_rows("java/util/ArrayList", "invokespecial", f"<init>({_COLLECTION})V"),
+    *_rows(
+        "java/util/ArrayList",
+        "invokevirtual",
+        f"get(I){_ANY} remove(I){_ANY} add(I{_ANY})V indexOf({_ANY})I clear()V "
+        f"addAll({_COLLECTION})Z toArray()[{_ANY}",
+    ),
+    *_rows("java/util/HashSet", "invokespecial", f"<init>({_COLLECTION})V"),
+    *_rows(
+        "java/util/HashSet",
+        "invokevirtual",
+        f"remove({_ANY})Z addAll({_COLLECTION})Z retainAll({_COLLECTION})Z "
+        f"removeAll({_COLLECTION})Z",
+    ),
+    *_rows("java/util/Collection", "invokeinterface", f"size()I toArray()[{_ANY}"),
+    *_rows(
+        "java/util/Map",
+        "invokeinterface",
+        f"get({_ANY}){_ANY} put({_ANY}{_ANY}){_ANY} containsKey({_ANY})Z "
+        f"remove({_ANY}){_ANY} keySet()Ljava/util/Set; size()I",
+    ),
+    *_rows("java/util/LinkedHashMap", "invokespecial", "<init>()V <init>(Ljava/util/Map;)V"),
+    *_rows("java/util/LinkedHashMap", "invokevirtual", f"put({_ANY}{_ANY}){_ANY}"),
+    *_rows("java/util/HashSet", "invokespecial", "<init>()V"),
+    *_rows("java/util/HashSet", "invokevirtual", f"add({_ANY})Z size()I"),
+)
+
+_TLS = "javax/net/ssl"
+_NETWORK_CLASSES = (
+    ("java/lang/ArithmeticException", "java/lang/RuntimeException", 0),
+    ("java/lang/Long", "java/lang/Number", 0),
+    (f"{_TLS}/SSLParameters", "java/lang/Object", 0),
+    (f"{_TLS}/SSLSocket", "java/net/Socket", 0),
+    (f"{_TLS}/SSLSocketFactory", "javax/net/SocketFactory", 0),
+    ("javax/net/SocketFactory", "java/lang/Object", 0),
+)
+_NETWORK_METHODS = (
+    *_rows("java/lang/Class", "invokevirtual", f"getSimpleName(){_STRING}"),
+    *_rows("java/lang/Boolean", "invokestatic", "valueOf(Z)Ljava/lang/Boolean;"),
+    *_rows("java/lang/Float", "invokestatic", "valueOf(F)Ljava/lang/Float;"),
+    *_rows("java/lang/Long", "invokestatic", f"parseLong({_STRING})J valueOf(J)Ljava/lang/Long;"),
+    *_rows("java/lang/Long", "invokevirtual", "longValue()J"),
+    *_rows(
+        "java/lang/String",
+        "invokevirtual",
+        f"charAt(I)C startsWith({_STRING}I)Z trim(){_STRING} "
+        f"toLowerCase(){_STRING} toUpperCase(){_STRING}",
+    ),
+    *_rows("java/lang/String", "invokespecial", f"<init>([B{_STRING})V"),
+    *_rows("java/lang/ArithmeticException", "invokespecial", f"<init>({_STRING})V"),
+    *_rows("java/lang/Math", "invokestatic", "floor(D)D pow(DD)D"),
+    *_rows("java/lang/Number", "invokevirtual", "floatValue()F longValue()J"),
+    *_rows("java/lang/Float", "invokevirtual", "floatValue()F"),
+    *_rows("java/util/ArrayList", "invokevirtual", f"set(I{_ANY}){_ANY}"),
+    *_rows("java/lang/Integer", "invokestatic", f"valueOf({_STRING})Ljava/lang/Integer;"),
+    *_rows("java/lang/Long", "invokestatic", f"toString(J){_STRING}"),
+    *_rows(
+        "java/lang/String",
+        "invokevirtual",
+        f"compareTo({_STRING})I concat({_STRING}){_STRING}",
+    ),
+    *_rows(
+        "java/io/ByteArrayOutputStream",
+        "invokevirtual",
+        "size()I reset()V write(I)V toByteArray()[B",
+    ),
+    *_rows("java/io/BufferedInputStream", "invokevirtual", "read()I available()I"),
+    *_rows("java/net/Socket", "invokevirtual", "isClosed()Z"),
+    *_rows(
+        f"{_TLS}/SSLSocketFactory",
+        "invokevirtual",
+        f"createSocket(Ljava/net/Socket;{_STRING}IZ)Ljava/net/Socket;",
+    ),
+    *_rows(
+        f"{_TLS}/SSLSocketFactory",
+        "invokestatic",
+        "getDefault()Ljavax/net/SocketFactory;",
+    ),
+    *_rows(
+        f"{_TLS}/SSLSocket",
+        "invokevirtual",
+        f"getSSLParameters()L{_TLS}/SSLParameters; startHandshake()V "
+        f"setSSLParameters(L{_TLS}/SSLParameters;)V",
+    ),
+    *_rows(
+        f"{_TLS}/SSLParameters",
+        "invokevirtual",
+        f"setEndpointIdentificationAlgorithm({_STRING})V",
+    ),
+)
+
 _RUNTIME_CLASSES = (
     ("java/lang/Object", None, 0),
     ("java/lang/Throwable", "java/lang/Object", 0),
@@ -192,11 +357,14 @@ _RUNTIME_CLASSES = (
     ("java/util/concurrent/Semaphore", "java/lang/Object", 0),
     ("java/util/concurrent/atomic/AtomicBoolean", "java/lang/Object", 0),
     *_RUNTIME_REGEX_CLASSES,
+    *_CONTAINER_CLASSES,
+    *_NETWORK_CLASSES,
 )
 
 _RUNTIME_INTERFACES = (
     ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
     ("java/lang/String", "java/lang/CharSequence"),
+    *_CONTAINER_INTERFACES,
 )
 
 _LOCALE = "Ljava/util/Locale;"
@@ -205,6 +373,7 @@ _BIG_DECIMAL = "Ljava/math/BigDecimal;"
 _ROUNDING_MODE = "Ljava/math/RoundingMode;"
 
 _RUNTIME_FIELDS = (
+    ("java/lang/Byte", "TYPE", "Ljava/lang/Class;", 1),
     ("java/util/Locale", "ROOT", _LOCALE, 1),
     ("java/math/RoundingMode", "HALF_EVEN", _ROUNDING_MODE, 1),
     *_RUNTIME_REGEX_FIELDS,
@@ -300,7 +469,7 @@ _RUNTIME_METHODS = (
     ("java/lang/String", "format", _STRING + "[Ljava/lang/Object;", _STRING, 1, "invokestatic"),
     ("java/lang/String", "length", "", "I", 0, "invokevirtual"),
     ("java/lang/String", "indexOf", _STRING, "I", 0, "invokevirtual"),
-    ("java/lang/String", "replace", _STRING + _STRING, _STRING, 0, "invokevirtual"),
+    ("java/lang/String", "replace", "Ljava/lang/CharSequence;" * 2, _STRING, 0, "invokevirtual"),
     ("java/lang/StringBuilder", "<init>", "", "V", 0, "invokespecial"),
     ("java/lang/StringBuilder", "append", _STRING, _BUILDER, 0, "invokevirtual"),
     ("java/lang/StringBuilder", "append", "I", _BUILDER, 0, "invokevirtual"),
@@ -350,6 +519,8 @@ _RUNTIME_METHODS = (
     ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
     *_RUNTIME_EXTRA_METHODS,
     *_RUNTIME_REGEX_METHODS,
+    *_CONTAINER_METHODS,
+    *_NETWORK_METHODS,
     ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
     ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     ("java/util/concurrent/ThreadFactory", "newThread", "Ljava/lang/Runnable;", "Ljava/lang/Thread;", 0, "invokeinterface"),

@@ -14,6 +14,8 @@ Verdict: PASS
 - `Py2APK/cli_compile.py` writes `re$Match.j`, so a project `Match.py` keeps
   its own output. `Py2APK/cli_stubs.py` links the packaged `re.py` into
   `typings/`, so `py2apk check` knows `group_name`.
+  Later change: `group`, `start`, and `end` take a number or a name, as in
+  CPython. `group_name`, `start_name`, and `end_name` are gone.
 - Phase 6 follows the type system of PR #18, which is newer than the plan. It
   adds `Match.groupdict` and `Match.__bool__`, and tests the new idioms.
 - Phase 7 removes three limits of `compiler_j`: `name := value` compiles, a

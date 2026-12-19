@@ -286,14 +286,14 @@ def number(text: str) -> int | None:
     pattern = re.compile(r"(?P<user_id>[0-9]+)", re.I | re.M)
     index: int | None = pattern.groupindex.get("user_id")
     for found in re.finditer('a', text):
-        print(found.group_name('b'))
+        print(found.group('b'))
     return index
 
 def check(text: str) -> str | None:
     try:
         found = re.search(text, "abc")
     except re.error as problem:
-        return problem.getMessage()
+        return str(problem)
     if found is None:
         return None
     parts = re.split(",", "a,b")
@@ -362,7 +362,7 @@ class ReCompileTests(unittest.TestCase):
             "ior",
             "invokestatic re/compile(Ljava/lang/String;I)Lre/Pattern;",
             "invokevirtual re/Pattern/search(Ljava/lang/String;II)Lre/Match;",
-            "invokevirtual re/Match/group(I)Ljava/lang/String;",
+            "invokevirtual re/Match/group(Ljava/lang/Object;)Ljava/lang/String;",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
@@ -419,7 +419,6 @@ class ReCompileTests(unittest.TestCase):
             "bytes text": (use + "p.match(b)\n", unknown),
             "callable repl": (use + "re.sub('a', lambda x: x, 'a')\n", ""),
             "compiled pattern": (use + "re.match(p, 'a')\n", unknown),
-            "name in group": (use + "m.group('a')\n", unknown),
             "two groups": (use + "m.group(1, 2)\n", unknown),
             "span": (use + "m.span()\n", unknown),
             "groups": (use + "m.groups()\n", unknown),
@@ -577,7 +576,7 @@ class ReComparisonTests(unittest.TestCase):
             _shown(found.groupdict().get("first_name")),
             _shown(found.groupdict().get("b")),
             _shown(found.groupdict("none").get("b")),
-            str("c" in found.groupdict()).lower(),
+            str("c" in found.groupdict()),
             str(found.re.groupindex.get("b")),
         ]
         source = _HEAD + _SHOW + (
@@ -603,10 +602,10 @@ class ReComparisonTests(unittest.TestCase):
             "3",
             "1 x 0",
             "2 y 1",
-            "true",
-            "true",
-            "true",
-            "false",
+            "True",
+            "True",
+            "True",
+            "False",
             "10",
             "c",
             "1",
@@ -631,7 +630,7 @@ class ReComparisonTests(unittest.TestCase):
             "def lookup(m: re.Match, name: str, index: int) -> None:\n"
             "    try:\n"
             "        if len(name) > 0:\n"
-            "            m.group_name(name)\n"
+            "            m.group(name)\n"
             "        m.group(index)\n"
             "    except re.error as problem:\n"
             "        print(problem.msg)\n"
@@ -640,8 +639,8 @@ class ReComparisonTests(unittest.TestCase):
             "    m = p.search('- ada love')\n"
             "    if m is None:\n"
             "        return\n"
-            "    print(f\"{m.group_name('first_name')} {m.start_name('b')}"
-            " {m.end_name('b')} {m.group()} {shown(m.group(2))} {m.start(2)}\")\n"
+            "    print(f\"{m['first_name']} {m.start('b')}"
+            " {m.end('b')} {m.group()} {shown(m.group(2))} {m.start(2)}\")\n"
             "    print(m.expand('\\\\g<b>-\\\\1[\\\\2]$1'))\n"
             "    index = p.groupindex\n"
             "    print(f\"{p.groups} {'first_name' in index} {'b' in index}"
@@ -687,7 +686,7 @@ class ReComparisonTests(unittest.TestCase):
         ]
         expected = [str(int(value)) for _, value in _FLAG_CASES]
         for message in errors:
-            expected += ["true", message]
+            expected += ["True", message]
         expected += [
             "ada 6 10 ada love None -1",
             "love-ada[]$1",
@@ -698,9 +697,9 @@ class ReComparisonTests(unittest.TestCase):
             "no such group -1",
             "a 0 1",
             ascii(re.escape(special)),
-            "true",
-            "true",
-            "true",
+            "True",
+            "True",
+            "True",
         ]
         _run_jvm_case(self, source, expected)
 

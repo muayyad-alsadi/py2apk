@@ -204,7 +204,8 @@ class AliasLoweringTests(unittest.TestCase):
         self.assertIn("fcmpg", width)
         self.assertIn("iconst_0", width)
         self.assertIn("iconst_1", width)
-        self.assertIn("ifnull", missing)
+        self.assertIn("ifnonnull", missing)
+        self.assertNotIn("equals", missing)
         self.assertIn("iconst_0", missing)
         self.assertIn("iconst_1", missing)
 
@@ -262,18 +263,6 @@ class AliasLoweringTests(unittest.TestCase):
         self.assertIn("ifne", flip)
         self.assertIn("iconst_0", flip)
         self.assertIn("iconst_1", flip)
-        with self.assertRaises(JasminCompilerError) as raised:
-            _ = _compiled_class(
-                "\n".join(
-                    (
-                        "class Host:",
-                        "    def run(self, width: float) -> bool:",
-                        "        return not width",
-                        "",
-                    )
-                )
-            )
-        self.assertIn("if condition must be bool or int", str(raised.exception))
 
     def test_chained_comparisons(self) -> None:
         jasmin = _compiled_class(

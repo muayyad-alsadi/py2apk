@@ -181,6 +181,8 @@ JSONL
 - `templates/` — non-code project assets installed under
   `share/py2apk/templates`; `setup.py` builds the recursive data-file mapping.
 - `docs/` — internal implementation notes.
+- `tests/idioms/` — small programs. Each must print the same text on the
+  JVM and on CPython. Add one for each new form of Python.
 - `README.md` — user-facing purpose, commands, and high-level design.
 - `ROADMAP.md` — planned compilation targets and build stages.
 - `pyproject.toml` — package metadata and authoritative runtime dependency list.

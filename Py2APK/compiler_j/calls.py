@@ -14,12 +14,10 @@ from Py2APK.compiler_j.generators import (
     _NULLCONTEXT,
     _SUPPRESS,
 )
+from Py2APK.compiler_j.generic import _OBJECT, _is_empty_container, _items_of
 from Py2APK.compiler_j.types import (
-    _ARRAY_LIST,
     _BOX_METHODS,
-    _DATACLASS_FIELD_TYPES,
     _JSON_DUMPS,
-    _JSON_MODULE,
     _JSON_OBJECT,
     _NUMERIC_CASTS,
     _PARSE_METHODS,
@@ -27,13 +25,16 @@ from Py2APK.compiler_j.types import (
     _STRING_ARRAY,
     _SUPER_INIT_PLACEMENT,
     _UNBOXED,
+    BUILTIN_CLASSES,
     LocalType,
     _converts_box,
     _descriptor,
+    _fits_int,
     _internal_name,
     _is_function_type,
     _java_method_name,
     _jvm_descriptor,
+    _list_element,
     _MethodSignature,
     _Number,
     _parameters_label,
@@ -42,6 +43,7 @@ from Py2APK.compiler_j.types import (
     _return_opcode,
     _static_matches,
     _super_receiver,
+    _TextOf,
     _unboxed,
     _wider_number,
     math_method,
@@ -71,6 +73,11 @@ def _positional_compatible(
 
 # These builtins need a number. Python raises for None, and so does the app.
 _NUMBER_CALLS = {"abs", "chr", "double", "float", "int", "max", "min", "range"}
+_UNTYPED_CASTS = {
+    "I": (f"invokestatic py2apk/to_int({_OBJECT})I",),
+    "F": (f"invokestatic py2apk/to_double({_OBJECT})D", "d2f"),
+    "D": (f"invokestatic py2apk/to_double({_OBJECT})D",),
+}
 
 
 def _needs_boxing(parameters: tuple[str, ...], arguments: tuple[str, ...]) -> bool:
@@ -440,7 +447,7 @@ def _bound_types(
                 break
         if matched:
             continue
-        types.append(compiler._type_of(expr))
+        types.append("null" if _is_empty_container(expr) else compiler._type_of(expr))
     return tuple(types)
 
 
@@ -476,28 +483,6 @@ def _pick_keyword_match(
 ) -> _MethodSignature | None:
     exact = [item for item in matches if item[0].parameters == item[1]]
     return _most_specific(compiler, exact or matches)
-
-
-def _append_is_list(compiler: _CallsMixin, node: ast.Call) -> bool:
-    func = node.func
-    if not isinstance(func, ast.Attribute):
-        return True
-    receiver = func.value
-    if (
-        isinstance(receiver, ast.Attribute)
-        and isinstance(receiver.value, ast.Name)
-        and receiver.value.id == "self"
-    ):
-        held = compiler.fields.get(receiver.attr, _ARRAY_LIST)
-        return held.startswith("[") or held == _ARRAY_LIST
-    if not isinstance(func.value, ast.Name):
-        return True
-    if func.value.id in compiler.list_elements:
-        return True
-    local = compiler.locals.get(func.value.id)
-    if local is None:
-        return True
-    return local[1].startswith("[")
 
 
 def _lower_string_call(
@@ -678,45 +663,63 @@ def _bytes_decode_mode(compiler: _CallsMixin, node: ast.Call) -> str:
     )
 
 
-def _print_arg_descriptor(
-    compiler: _CallsMixin, node: ast.Call, descriptor: str
-) -> str:
-    if descriptor in _PRINT_PRIMITIVES or descriptor == _STRING:
-        return descriptor
-    if descriptor == "null":
-        return "Ljava/lang/Object;"
-    if descriptor.startswith("L") and descriptor.endswith(";"):
-        return "Ljava/lang/Object;"
-    raise compiler.error(node, "unsupported builtin print")
+def _print_words(
+    compiler: _CallsMixin, node: ast.Call
+) -> tuple[ast.expr, ast.expr | None]:
+    """Return ``sep``, and ``end`` when it is not the new line."""
+    words: dict[str, ast.expr] = {}
+    for keyword in node.keywords:
+        if keyword.arg not in {"sep", "end"} or keyword.arg in words:
+            raise compiler.error(node, "print() accepts the keywords sep and end")
+        if compiler._type_of(keyword.value) != _STRING:
+            raise compiler.error(keyword.value, f"{keyword.arg} must be a str")
+        words[keyword.arg] = keyword.value
+    blank = ast.copy_location(ast.Constant(" "), node)
+    return words.get("sep", blank), words.get("end")
 
 
-def _print_arg_descriptors(
+def _check_printed(
     compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
-) -> tuple[str, ...]:
-    _reject_unsupported_keywords(compiler, node)
-    return tuple(_print_arg_descriptor(compiler, node, kind) for kind in types)
+) -> None:
+    _ = _print_words(compiler, node)
+    if any(kind in {"V", "lambda"} for kind in types):
+        raise compiler.error(node, "unsupported builtin print")
+
+
+def _print_value(compiler: _CallsMixin, node: ast.expr, method: str) -> None:
+    """Print one value as Python writes it."""
+    kind = compiler._type_of(node)
+    compiler._instruction(_SYSTEM_OUT)
+    if kind in _UNBOXED and kind != "Ljava/lang/Boolean;":
+        compiler._name_none(compiler._expression(node))
+        kind = "Ljava/lang/Object;"
+    elif kind == _STRING or compiler._needs_text(kind):
+        kind = compiler._expression(_TextOf(node))
+    else:
+        _ = compiler._expression(node)
+        if kind not in _PRINT_PRIMITIVES:
+            compiler._none_text(node, kind)
+            kind = "Ljava/lang/Object;"
+    compiler._instruction(f"invokevirtual {_PRINT_STREAM}/{method}({kind})V")
 
 
 def _emit_print_call(
     compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
 ) -> str:
-    descriptors = _print_arg_descriptors(compiler, node, types)
-    if not descriptors:
+    _check_printed(compiler, node, types)
+    sep, end = _print_words(compiler, node)
+    if not node.args and end is None:
         compiler._instruction(_SYSTEM_OUT)
         compiler._instruction(f"invokevirtual {_PRINT_STREAM}/println()V")
         return "V"
-    last = len(descriptors) - 1
-    for index, (argument, desc) in enumerate(
-        zip(node.args, descriptors, strict=True)
-    ):
-        compiler._instruction(_SYSTEM_OUT)
-        compiler._name_none(compiler._expression(argument))
-        method = "println" if index == last else "print"
-        compiler._instruction(f"invokevirtual {_PRINT_STREAM}/{method}({desc})V")
+    last = len(node.args) - 1
+    for index, argument in enumerate(node.args):
+        ends = index == last and end is None
+        _print_value(compiler, argument, "println" if ends else "print")
         if index < last:
-            compiler._instruction(_SYSTEM_OUT)
-            compiler._instruction('ldc " "')
-            compiler._instruction(f"invokevirtual {_PRINT_STREAM}/print({_STRING})V")
+            _print_value(compiler, sep, "print")
+    if end is not None:
+        _print_value(compiler, end, "print")
     return "V"
 
 
@@ -779,7 +782,8 @@ def _type_parse_builtin(
         if compiler._find_method(owner, method, types, static=True) is None:
             raise compiler.error(node, f"unknown method signature {owner}.{method}")
         return result
-    if (types[0], result) not in _NUMERIC_CASTS:
+    untyped = types[0] == _OBJECT and result in _UNTYPED_CASTS
+    if not untyped and (types[0], result) not in _NUMERIC_CASTS:
         raise compiler.error(node, f"{name}() does not accept {types[0]}")
     return result
 
@@ -799,7 +803,7 @@ def _type_builtin_op(
     compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
 ) -> str:
     if name == "print":
-        _ = _print_arg_descriptors(compiler, node, types)
+        _check_printed(compiler, node, types)
         return "V"
     if name == "chr" and len(types) == 1 and types[0] == "I":
         return _STRING
@@ -810,17 +814,10 @@ def _type_builtin_op(
     ):
         compiler.generator_elements["py2apk$gen$1"] = "I"
         return "Lpy2apk$gen$1;"
-    if name == "str" and len(types) == 1:
-        if (
-            compiler._find_method("java/lang/String", "valueOf", types, static=True)
-            is None
-        ):
-            raise compiler.error(
-                node, "unknown method signature java/lang/String.valueOf"
-            )
-        return _STRING
     if name in _PARSE_METHODS and len(types) == 1:
         return _type_parse_builtin(compiler, node, name, types)
+    if name == "int" and types == (_STRING, "I"):
+        return "I"
     if name == "len" and len(types) == 1 and compiler._len_accepted(types[0]):
         return "I"
     return _type_math_builtin(compiler, node, name, types)
@@ -937,12 +934,10 @@ class _CallsMixin(_CompilerBase):
         if name == "cast":
             return self._emit_cast(node)
         types = self._argument_types(node)
-        if name == "str" and len(types) == 1:
-            return self._static_invoke(node, "java/lang/String", "valueOf", types)
         if name in _PARSE_METHODS:
             return self._emit_parse_builtin(node, name, types)
         bound = self._static_binding(name, types, node)
-        if node.keywords and bound is None:
+        if node.keywords and bound is None and name != "print":
             raise self.error(node, "keyword arguments are unsupported")
         if bound is not None:
             owner, method, signature = bound
@@ -956,11 +951,19 @@ class _CallsMixin(_CompilerBase):
     def _emit_parse_builtin(
         self, node: ast.Call, name: str, types: tuple[str, ...]
     ) -> str:
+        if name == "int" and types == (_STRING, "I"):
+            for argument in node.args:
+                _ = self._expression(argument)
+            self._instruction(f"invokestatic py2apk/int_base({_STRING}I)I")
+            return "I"
         if len(types) != 1:
             raise self.error(node, f"{name}() accepts one argument")
         owner, method, result = _PARSE_METHODS[name]
         if types[0] == _STRING:
-            _ = self._static_invoke(node, owner, method, types)
+            _ = self._expression(node.args[0])
+            # Java does not skip the spaces around an ``int``.
+            self._instruction("invokevirtual java/lang/String/trim()" + _STRING)
+            self._instruction(f"invokestatic {owner}/{method}({_STRING}){result}")
             return result
         return self._numeric_cast(node, types[0], result)
 
@@ -1081,9 +1084,13 @@ class _CallsMixin(_CompilerBase):
         return self._dispatch_builtin(node, emit=False)
 
     def _dispatch_builtin(self, node: ast.Call, *, emit: bool) -> str:
+        node = self._iterated_arguments(node)
         found = _dispatch_named_call(self, node, emit=emit)
         if found is not None:
             return found
+        made = self._python_builtin(node, emit=emit)
+        if made is not None:
+            return made
         higher = self._dispatch_higher_order(node, emit=emit)
         if higher is not None:
             return higher
@@ -1095,7 +1102,7 @@ class _CallsMixin(_CompilerBase):
     def _number_call(self, node: ast.Call) -> ast.Call:
         """Return the call with a number for each ``int | None`` argument."""
         name = node.func.id if isinstance(node.func, ast.Name) else ""
-        if name != "str" and name not in _NUMBER_CALLS:
+        if name not in _NUMBER_CALLS:
             return node
         boxed = [
             not isinstance(item, ast.Lambda | ast.Starred)
@@ -1104,16 +1111,10 @@ class _CallsMixin(_CompilerBase):
         ]
         if not any(boxed):
             return node
-        if name == "str":
-            if len(node.args) != 1:
-                return node
-            text = ast.JoinedStr([ast.FormattedValue(node.args[0], -1)])
-            arguments: list[ast.expr] = [ast.copy_location(text, node)]
-        else:
-            arguments = [
-                _Number(item) if wrap else item
-                for item, wrap in zip(node.args, boxed, strict=True)
-            ]
+        arguments = [
+            _Number(item) if wrap else item
+            for item, wrap in zip(node.args, boxed, strict=True)
+        ]
         return ast.copy_location(ast.Call(node.func, arguments, node.keywords), node)
 
     def _builtin_result_body(self, node: ast.Call) -> str:
@@ -1131,6 +1132,11 @@ class _CallsMixin(_CompilerBase):
         return _type_builtin_op(self, node, name, types)
 
     def _numeric_cast(self, node: ast.Call, actual: str, target: str) -> str:
+        if actual == _OBJECT and target in _UNTYPED_CASTS:
+            _ = self._expression(node.args[0])
+            for instruction in _UNTYPED_CASTS[target]:
+                self._instruction(instruction)
+            return target
         opcode = _NUMERIC_CASTS.get((actual, target))
         if opcode is None:
             raise self.error(node, f"cannot convert {actual} to {target}")
@@ -1154,43 +1160,98 @@ class _CallsMixin(_CompilerBase):
         if not named and self._is_type_reference(value):
             return None
         descriptor = _jvm_descriptor(self._type_of(value))
-        owner = _internal_name(descriptor) if descriptor.startswith("L") else ""
-        typed = self.project.get(owner)
-        field_type = None if typed is None else typed.fields.get(node.attr)
+        owner = self._owner_of(descriptor)
+        field_type = self._instance_field(owner, node.attr, node) if owner else None
         if field_type is not None:
             return owner, field_type
-        if named:
+        if owner and self._class_constant(owner, node.attr) is not None:
             return None
         raise self.error(node, f"unknown field {node.attr!r} of {descriptor}")
 
+    def _property(self, node: ast.Attribute) -> _MethodSignature | None:
+        """Return the method of a ``@property`` that ``node`` reads."""
+        value = node.value
+        if isinstance(value, ast.Name) and value.id not in self.locals:
+            return None
+        if not isinstance(value, ast.Name) and self._is_type_reference(value):
+            return None
+        seen: set[str] = set()
+        owner = self._owner_of(self._type_of(value))
+        while owner and owner not in seen:
+            seen.add(owner)
+            local = self.project.get(owner)
+            if local is None:
+                return None
+            if node.attr in local.properties:
+                return self._find_method(owner, node.attr, (), static=False)
+            owner = local.base or ""
+        return None
+
+    def _instance_static(self, node: ast.Call) -> ast.Call | None:
+        """Return ``Cls.name(...)`` for ``obj.name(...)`` of a ``@staticmethod``."""
+        func = node.func
+        if not isinstance(func, ast.Attribute) or not isinstance(func.value, ast.Name):
+            return None
+        local = self.locals.get(func.value.id)
+        owner = self._owner_of(local[1]) if local is not None else ""
+        seen: set[str] = set()
+        while owner and owner not in seen:
+            seen.add(owner)
+            held = self.project.get(owner)
+            if held is None:
+                return None
+            method = held.methods.get(func.attr)
+            if method is not None and method.opcode == "invokestatic":
+                name = f"$class${owner}"
+                self.imports[name] = owner
+                place = ast.Attribute(ast.Name(name, ast.Load()), func.attr, ast.Load())
+                made = ast.Call(place, node.args, node.keywords)
+                return ast.fix_missing_locations(ast.copy_location(made, node))
+            owner = held.base or ""
+        return None
+
+    def _constant_owner(self, node: ast.Attribute) -> tuple[str, str] | None:
+        """Return the class and the type of a project constant like ``A.LIMIT``."""
+        value = node.value
+        local = isinstance(value, ast.Name) and value.id in self.locals
+        if local or not self._is_type_reference(value):
+            return self._class_constant(self._owner_of(self._type_of(value)), node.attr)
+        return self._class_constant(self._resolve_type_name(value), node.attr)
+
     def _attribute(self, node: ast.Attribute) -> str:
+        getter = self._property(node)
+        if getter is not None:
+            _ = self._expression(node.value)
+            self._invoke(getter, node.attr)
+            return getter.result
         if isinstance(node.value, ast.Name) and node.value.id == "self":
-            field_type = self.fields.get(node.attr)
-            if field_type is None:
-                if node.attr in self.methods:
-                    raise self.error(
-                        node, "pass the method as a listener argument, or call it"
-                    )
+            field_type = self._instance_field(self.class_internal, node.attr, node)
+            if field_type is not None:
+                self._load_self()
+                self._instruction(
+                    f"getfield {self.class_internal}/{node.attr} {field_type}"
+                )
+                return field_type
+            if node.attr in self.methods:
+                raise self.error(
+                    node, "pass the method as a listener argument, or call it"
+                )
+            constant = self._class_constant(self.class_internal, node.attr)
+            if constant is None:
                 raise self.error(node, f"unknown field {node.attr!r}")
-            if self.lambda_body:
-                self._load_local("self")
-            else:
-                self._instruction("aload_0")
-            self._instruction(
-                f"getfield {self.class_internal}/{node.attr} {field_type}"
-            )
-            return field_type
+            self._instruction(f"getstatic {constant[0]}/{node.attr} {constant[1]}")
+            return constant[1]
         held = self._value_field(node)
         if held is not None:
             _ = self._expression(node.value)
             self._instruction(f"getfield {held[0]}/{node.attr} {held[1]}")
             return held[1]
 
+        constant = self._constant_owner(node)
+        if constant is not None:
+            self._instruction(f"getstatic {constant[0]}/{node.attr} {constant[1]}")
+            return constant[1]
         owner = self._resolve_type_name(node.value)
-        project_field = self._project_static_field(owner, node.attr)
-        if project_field is not None:
-            self._instruction(f"getstatic {owner}/{node.attr} {project_field}")
-            return project_field
         found = self.catalog.field(owner, node.attr)
         if found is None or not found[1]:
             raise self.error(node, f"unknown static field {owner}.{node.attr}")
@@ -1199,27 +1260,21 @@ class _CallsMixin(_CompilerBase):
         return found[0]
 
     def _call(self, node: ast.Call) -> str:
+        node = self._spread(node, emit=True)
         if self._names_imported(node.func, _SUPPRESS):
             _reject_unsupported_keywords(self, node)
             raise self.error(node, "suppress is only supported in with")
         if self._names_imported(node.func, _JSON_DUMPS):
             return self._emit_json_dumps(node)
         if isinstance(node.func, ast.Attribute):
+            node = self._typed_call(node)
             called = _dispatch_named_call(self, node, emit=True)
             if called is not None:
                 return called
-        if (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and self.imports.get(node.func.value.id) == _JSON_MODULE
-        ):
-            raise self.error(node, f"unsupported json.{node.func.attr}")
-        if (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "append"
-            and _append_is_list(self, node)
-        ):
-            return self._list_append(node)
+            made = self._container_call(node, emit=True)
+            if made is not None:
+                return made
+            node = self._instance_static(node) or node
         if isinstance(node.func, ast.Attribute) and self._is_type_reference(
             node.func.value
         ):
@@ -1259,6 +1314,8 @@ class _CallsMixin(_CompilerBase):
         receiver_type = self._expression(node.func.value)
         if receiver_type == "[B":
             return _lower_bytes_call(self, node)
+        if self._sequence_element(receiver_type) is not None:
+            raise self.error(node, f"a list has no {node.func.attr}() with this call")
         if not receiver_type.startswith("L"):
             raise self.error(
                 node, f"method receiver must be an object, got {receiver_type}"
@@ -1310,7 +1367,10 @@ class _CallsMixin(_CompilerBase):
         return _descriptor(owner)
 
     def _argument_types(self, node: ast.Call) -> tuple[str, ...]:
-        return tuple(self._argument_type(argument) for argument in node.args)
+        return tuple(
+            "null" if _is_empty_container(argument) else self._argument_type(argument)
+            for argument in node.args
+        )
 
     def _type_of_constant(self, node: ast.Constant) -> str | None:
         value = node.value
@@ -1319,7 +1379,7 @@ class _CallsMixin(_CompilerBase):
         if isinstance(value, bool):
             return "Z"
         if isinstance(value, int):
-            return "I"
+            return "I" if _fits_int(value) else "J"
         if isinstance(value, float):
             return "F"
         if isinstance(value, str):
@@ -1329,20 +1389,26 @@ class _CallsMixin(_CompilerBase):
         return None
 
     def _type_of_attribute(self, node: ast.Attribute) -> str:
+        getter = self._property(node)
+        if getter is not None:
+            return getter.result
         if isinstance(node.value, ast.Name) and node.value.id == "self":
-            field_type = self.fields.get(node.attr)
+            field_type = self._instance_field(self.class_internal, node.attr, node)
             if field_type is None and node.attr in self.methods:
                 return "lambda"
-            if field_type is None:
+            if field_type is not None:
+                return field_type
+            constant = self._class_constant(self.class_internal, node.attr)
+            if constant is None:
                 raise self.error(node, f"unknown field {node.attr!r}")
-            return field_type
+            return constant[1]
         held = self._value_field(node)
         if held is not None:
             return held[1]
+        constant = self._constant_owner(node)
+        if constant is not None:
+            return constant[1]
         owner = self._resolve_type_name(node.value)
-        project_field = self._project_static_field(owner, node.attr)
-        if project_field is not None:
-            return project_field
         found = self.catalog.field(owner, node.attr)
         if found is None:
             raise self.error(node, f"unknown static field {node.attr}")
@@ -1350,26 +1416,20 @@ class _CallsMixin(_CompilerBase):
             _reject_newer_member(self, node, owner, node.attr, node.attr)
         return found[0]
 
-    def _project_static_field(self, owner: str, name: str) -> str | None:
-        typed = self.project.get(owner)
-        if typed is None:
-            return None
-        return typed.static_fields.get(name)
-
     def _type_of_call(self, node: ast.Call) -> str | None:
+        node = self._spread(node, emit=False)
         if self._names_imported(node.func, _JSON_DUMPS):
             _ = self._json_dumps_plan(node)
             return _STRING
         if isinstance(node.func, ast.Attribute):
+            node = self._typed_call(node)
             called = _dispatch_named_call(self, node, emit=False)
             if called is not None:
                 return called
-        if (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and self.imports.get(node.func.value.id) == _JSON_MODULE
-        ):
-            raise self.error(node, f"unsupported json.{node.func.attr}")
+            made = self._container_call(node, emit=False)
+            if made is not None:
+                return made
+            node = self._instance_static(node) or node
         if isinstance(node.func, ast.Name) and not self._is_type_reference(node.func):
             return self._builtin_result(node)
         if isinstance(node.func, ast.Attribute) and self._is_type_reference(
@@ -1458,52 +1518,50 @@ class _CallsMixin(_CompilerBase):
     def _string_sequence(self, descriptor: str) -> str | None:
         if descriptor == _STRING_ARRAY:
             return "array"
-        if descriptor == f"arraylist:{_STRING}":
-            return "arraylist"
-        return None
+        return "arraylist" if _list_element(descriptor) == _STRING else None
 
     def _interface_bases(self, internal: str) -> set[str]:
         if self.catalog.is_interface(internal):
             return {internal}
         return set()
 
+    def _json_indent(self, node: ast.Call) -> ast.expr | None:
+        if not node.keywords:
+            return None
+        if len(node.keywords) > 1 or node.keywords[0].arg != "indent":
+            raise self.error(node, "json.dumps only supports keyword indent")
+        indent = node.keywords[0].value
+        if self._type_of(indent) != "I":
+            raise self.error(indent, "json.dumps indent must be int")
+        return indent
+
     def _json_dumps_plan(
         self, node: ast.Call
     ) -> tuple[str, str, LocalType | None, ast.expr | None]:
         if len(node.args) != 1:
             raise self.error(node, "json.dumps expects one positional argument")
-        indent_expr: ast.expr | None = None
-        for keyword in node.keywords:
-            if keyword.arg != "indent" or indent_expr is not None:
-                raise self.error(node, "json.dumps only supports keyword indent")
-            indent_expr = keyword.value
-        if indent_expr is not None and self._type_of(indent_expr) != "I":
-            raise self.error(indent_expr, "json.dumps indent must be int")
+        indent_expr = self._json_indent(node)
         value_type = self._type_of(node.args[0])
-        if value_type in _DATACLASS_FIELD_TYPES:
-            if indent_expr is not None:
-                raise self.error(
-                    node, "json.dumps indent is only supported for dataclasses"
-                )
-            return "primitive", value_type, None, None
+        if value_type in _BOX_METHODS or value_type in {"null", _STRING}:
+            return "untyped", value_type, None, indent_expr
         if value_type.startswith("L"):
             owner = _internal_name(value_type)
             local = self.project.get(owner)
-            if local is not None and local.is_dataclass:
+            if local is not None and "from_json" in local.methods:
                 return "dataclass", value_type, local, indent_expr
+        listed = value_type != "[B" and self._sequence_element(value_type)
+        if listed or value_type == "Ljava/lang/Object;" or _items_of(value_type):
+            return "untyped", value_type, None, indent_expr
         raise self.error(node, f"json.dumps does not support {value_type}")
 
     def _emit_json_dumps(self, node: ast.Call) -> str:
         kind, value_type, local, indent_expr = self._json_dumps_plan(node)
-        if kind == "primitive":
-            _ = self._expression(node.args[0])
-            if value_type == _STRING:
-                self._instruction(
-                    f"invokestatic {_JSON_OBJECT}/quote({_STRING}){_STRING}"
-                )
-                return _STRING
+        if kind == "untyped":
+            self._emit_as(node.args[0], _OBJECT)
+            indent = indent_expr or ast.copy_location(ast.Constant(None), node)
+            self._emit_as(indent, "Ljava/lang/Integer;")
             self._instruction(
-                f"invokestatic java/lang/String/valueOf({value_type}){_STRING}"
+                f"invokestatic json/dumps(Ljava/lang/Object;Ljava/lang/Integer;){_STRING}"
             )
             return _STRING
         if local is None:
@@ -1556,12 +1614,12 @@ class _CallsMixin(_CompilerBase):
         root = node
         while isinstance(root, ast.Attribute):
             root = root.value
-        return isinstance(root, ast.Name) and (
-            root.id in self.imports or root.id == self.class_name
-        )
+        if not isinstance(root, ast.Name):
+            return False
+        known = root.id in self.imports or root.id == self.class_name
+        return known or (root.id in BUILTIN_CLASSES and root.id not in self.locals)
 
-    @staticmethod
-    def _is_super_call(node: ast.expr) -> bool:
+    def _is_super_call(self, node: ast.expr) -> bool:
         receiver = _super_receiver(node)
         return receiver is not None and not receiver.args and not receiver.keywords
 
@@ -1621,7 +1679,28 @@ class _CallsMixin(_CompilerBase):
                     if item.parameters == arguments:
                         return item
             known.extend(level)
-        return _select_signature(self, known, arguments)
+        found = _select_signature(self, known, arguments)
+        if found is not None or not positional:
+            return found
+        return self._untyped_match(known, arguments)
+
+    def _untyped_match(
+        self, known: list[_MethodSignature], arguments: tuple[str, ...]
+    ) -> _MethodSignature | None:
+        """Return the only method that can take these untyped arguments."""
+        untyped = "Ljava/lang/Object;"
+        if untyped not in arguments:
+            return None
+        fits = [
+            item
+            for item in {(item.parameters, item.result): item for item in known}.values()
+            if len(item.parameters) == len(arguments)
+            and all(
+                actual == untyped or self._argument_compatible(actual, wanted)
+                for actual, wanted in zip(arguments, item.parameters, strict=True)
+            )
+        ]
+        return fits[0] if len(fits) == 1 else None
 
     def _unknown_method(
         self, owner: str, name: str, arguments: tuple[str, ...], *, static: bool
@@ -1830,7 +1909,8 @@ def _function_value_signature(
         and func.value.id == "self"
         and func.attr not in compiler.methods
     ):
-        return _parse_function_type(compiler.fields.get(func.attr, ""))
+        held = compiler._instance_field(compiler.class_internal, func.attr)
+        return _parse_function_type(held or "")
     return None
 
 

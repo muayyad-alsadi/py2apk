@@ -5,6 +5,20 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
+
+from Py2APK.compiler_j.generic import (
+    _HASH_SET,
+    _LINKED_HASH_MAP,
+    _array_of,
+    _container_type,
+    _is_empty_container,
+    _items_of,
+    _Typed,
+    is_constant_value,
+)
+
+__all__ = ("_HASH_SET", "_LINKED_HASH_MAP")
 
 _SUPER_INIT_PLACEMENT = (
     "super().__init__() is only allowed as the first statement of __init__"
@@ -49,6 +63,10 @@ class LocalType:
     async_iter_returns: dict[str, str] = field(default_factory=dict)
     # Re-exported module attribute name -> target internal class name.
     reexports: dict[str, str] = field(default_factory=dict)
+    # The names of the methods that ``@property`` marks.
+    properties: set[str] = field(default_factory=set)
+    # Fields that only an assignment shows. A base class can own one.
+    inferred: set[str] = field(default_factory=set)
 
 
 _STRING = "Ljava/lang/String;"
@@ -73,7 +91,9 @@ def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
         return False
     decorator = node.decorator_list[0]
     if isinstance(decorator, ast.Call):
-        if decorator.args or decorator.keywords:
+        # ``ty`` checks ``frozen``, and each Java object has slots.
+        names = {keyword.arg for keyword in decorator.keywords}
+        if decorator.args or not names <= {"frozen", "slots"}:
             return False
         decorator = decorator.func
     if isinstance(decorator, ast.Name):
@@ -148,6 +168,8 @@ def _default_literal(
 
     This is the one literal rule for parameter and dataclass field defaults.
     """
+    if descriptor == "Ljava/lang/Object;" and isinstance(value, ast.Constant):
+        return value, None
     if descriptor not in _DATACLASS_FIELD_TYPES:
         return None, f"unsupported default parameter type {descriptor}"
     literal = value
@@ -174,6 +196,12 @@ def _field_default(item: ast.AnnAssign, descriptor: str) -> ast.Constant | None:
     """Return the literal default of a dataclass field, or ``None``."""
     if item.value is None:
         return None
+    if _is_empty_container(item.value) or (
+        _items_of(descriptor) or descriptor.startswith("[")
+    ):
+        # Each call of the constructor makes a new container.
+        ready = _is_empty_container(item.value) or is_constant_value(item.value)
+        return cast("ast.Constant", item.value) if ready else None
     if _is_none(item.value) and _optional_member(item.annotation) is not None:
         return ast.copy_location(ast.Constant(None), item.value)
     return _dataclass_default_constant(item.value, _unboxed(descriptor))
@@ -245,9 +273,9 @@ def _project_constructor(
     )
 
 
-def _module_constant_literal(
-    value: ast.expr, descriptor: str
-) -> ast.Constant | None:
+def _module_constant_literal(value: ast.expr, descriptor: str) -> ast.expr | None:
+    if descriptor not in _MODULE_CONSTANT_TYPES:
+        return value if is_constant_value(value) else None
     if descriptor == "[B":
         if isinstance(value, ast.Constant) and isinstance(value.value, bytes):
             return ast.Constant(value.value)
@@ -256,11 +284,23 @@ def _module_constant_literal(
 
 
 def _constant_annotation_descriptor(node: ast.expr) -> str | None:
+    """Return the type of a module constant, or ``None`` for another type."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return _BUILTIN_TYPES.get(node.value)
-    if isinstance(node, ast.Name):
-        return _BUILTIN_TYPES.get(node.id)
-    return None
+        node = ast.Name(node.value, ast.Load())
+    if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
+        found = _BUILTIN_TYPES[node.id]
+        return found if found in _MODULE_CONSTANT_TYPES else None
+
+    def read(item: ast.expr) -> str:
+        inner = _constant_annotation_descriptor(item)
+        if inner is None:
+            raise JasminCompilerError(f"unsupported constant {ast.unparse(item)}")
+        return inner
+
+    try:
+        return _container_type(node, read)
+    except JasminCompilerError:
+        return None
 
 
 _BUILTIN_TYPES = {
@@ -281,10 +321,6 @@ _OBJECT_ARRAY = "[Ljava/lang/Object;"
 _STRING_ARRAY = "[Ljava/lang/String;"
 
 _ARRAY_LIST = "Ljava/util/ArrayList;"
-
-_LINKED_HASH_MAP = "Ljava/util/LinkedHashMap;"
-
-_HASH_SET = "Ljava/util/HashSet;"
 
 _ARRAY_LIST_OWNER = "java/util/ArrayList"
 
@@ -497,11 +533,28 @@ def _float_text(value: float) -> str:
     return text if "." in text else text.replace("e", ".0e")
 
 
+def _fits_int(value: int) -> bool:
+    return -(2**31) <= value < 2**31
+
+
+def _negated_literal(node: ast.expr) -> ast.Constant | None:
+    """Return the constant ``-n`` for the literal ``-n``."""
+    if not isinstance(node, ast.UnaryOp) or not isinstance(node.op, ast.USub):
+        return None
+    inner = node.operand
+    if not isinstance(inner, ast.Constant) or isinstance(inner.value, bool):
+        return None
+    if not isinstance(inner.value, int | float):
+        return None
+    return ast.copy_location(ast.Constant(-inner.value), node)
+
+
 def _wide_literal(node: ast.expr, wanted: str) -> str | None:
     """Return the ``ldc2_w`` operand of a literal for a ``long`` or ``double`` place.
 
     A literal that becomes ``float`` first loses digits that ``double`` can hold.
     """
+    node = _negated_literal(node) or node
     if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
         return None
     if wanted == "J" and isinstance(node.value, int):
@@ -989,24 +1042,26 @@ def _parse_percent_spec(template: str, index: int) -> tuple[PercentSpec, int]:
 
 
 
-def _listed_element(node: ast.expr) -> ast.expr | None:
-    if (
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "list"
-    ):
-        return node.slice
-    return None
-
-
-def _dict_parts(node: ast.expr) -> tuple[ast.expr, ast.expr] | None:
-    """Return ``K`` and ``V`` from ``dict[K, V]``."""
-    if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
-        return None
-    if node.value.id != "dict" or not isinstance(node.slice, ast.Tuple):
-        return None
-    items = node.slice.elts
-    return (items[0], items[1]) if len(items) == 2 else None
+BUILTIN_CLASSES = {
+    "BaseException": "java/lang/Throwable",
+    "Exception": "java/lang/Exception",
+    "ValueError": "java/lang/IllegalArgumentException",
+    "RuntimeError": "java/lang/RuntimeException",
+    "KeyError": "java/util/NoSuchElementException",
+    "IndexError": "java/lang/IndexOutOfBoundsException",
+    "TypeError": "java/lang/ClassCastException",
+    "ZeroDivisionError": "java/lang/ArithmeticException",
+    "NotImplementedError": "java/lang/UnsupportedOperationException",
+    "AssertionError": "java/lang/AssertionError",
+    "OSError": "java/io/IOException",
+    "FileNotFoundError": "java/io/FileNotFoundException",
+    "AttributeError": "java/lang/NullPointerException",
+    "StopIteration": "java/util/NoSuchElementException",
+    "UnicodeDecodeError": "java/nio/charset/CharacterCodingException",
+    "ConnectionError": "java/net/SocketException",
+    "TimeoutError": "java/net/SocketTimeoutException",
+}
+"""The Java class that each Python exception is at run time."""
 
 
 def _optional_member(node: ast.expr | None) -> ast.expr | None:
@@ -1039,6 +1094,18 @@ class _Number(ast.expr):
         ast.copy_location(self, value)
 
 
+class _TextOf(ast.expr):
+    """The Python text of ``value``: ``str(value)``, or ``repr(value)``."""
+
+    _fields = ("value",)
+
+    def __init__(self, value: ast.expr, *, quoted: bool = False) -> None:
+        super().__init__()
+        self.value = value
+        self.quoted = quoted
+        ast.copy_location(self, value)
+
+
 def _is_none(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and node.value is None
 
@@ -1063,19 +1130,23 @@ def _descriptor(internal_name: str) -> str:
 
 def _list_element(descriptor: str) -> str | None:
     prefix = "arraylist:"
-    if descriptor.startswith(prefix):
-        return descriptor[len(prefix) :]
-    return None
+    items = _items_of(descriptor)
+    if items and descriptor == _ARRAY_LIST:
+        return items[0]
+    if not descriptor.startswith(prefix):
+        return None
+    return items[0] if items else descriptor[len(prefix) :]
 
 
 def _jvm_descriptor(descriptor: str) -> str:
-    if _list_element(descriptor) is not None:
-        return _ARRAY_LIST
-    return descriptor
+    element = _list_element(descriptor)
+    if element is None or descriptor == _ARRAY_LIST:
+        return descriptor
+    return _Typed(_ARRAY_LIST, (element,))
 
 
 def _array_descriptor(element: str) -> str:
-    return f"[{element}"
+    return _array_of(element)
 
 
 def _internal_name(descriptor: str) -> str:
@@ -1217,6 +1288,11 @@ def _matches_imported_ref(
         if module_owner is not None:
             return f"{module_owner}/{node.attr}" == internal
     return False
+
+
+def _promise_type(element: str) -> str:
+    """Return the type of a ``Promise`` whose ``await`` gives ``element``."""
+    return _Typed(f"L{_PY2APK_PROMISE};", (element,))
 
 
 def _is_promise_ref(node: ast.expr, imports: dict[str, str]) -> bool:

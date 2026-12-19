@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import ast
+import math
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.generic import _tuple_items
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _HASH_SET,
     _HASH_SET_OWNER,
     _LINKED_HASH_MAP,
     _LINKED_HASH_MAP_OWNER,
+    _STRING,
+    _array_descriptor,
     _internal_name,
     _jvm_descriptor,
     _list_element,
@@ -72,24 +76,171 @@ def _loaded_dataclass(node: ast.Call) -> ast.Call | None:
     return ast.fix_missing_locations(ast.copy_location(call, node))
 
 
+_MATH_VALUES = {"math.pi": math.pi, "math.e": math.e, "math.tau": math.tau}
+_APPLIED = {"abs", "bool", "chr", "float", "int", "len", "ord", "repr", "str"}
+
+
+def _builtin_applied(function: ast.expr) -> ast.expr | None:
+    """Return ``len(_item)`` for ``len``, and ``_item.lower()`` for ``str.lower``."""
+    item = ast.Name("_item", ast.Load())
+    if isinstance(function, ast.Name) and function.id in _APPLIED:
+        return ast.Call(function, [item], [])
+    if not isinstance(function, ast.Attribute):
+        return None
+    if not isinstance(function.value, ast.Name) or function.value.id != "str":
+        return None
+    return ast.Call(ast.Attribute(item, function.attr, ast.Load()), [], [])
+
+
+def _key_function(body: ast.expr, where: ast.expr) -> ast.expr:
+    made = ast.Lambda(ast.arguments([], [ast.arg("_item")], None, [], [], None, []), body)
+    return ast.fix_missing_locations(ast.copy_location(made, where))
+
+
+def _made_container(node: ast.Call) -> ast.expr | None:
+    """Return the literal or the comprehension for ``list(x)`` and its relatives."""
+    name = node.func.id if isinstance(node.func, ast.Name) else ""
+    if name == "dict" and len(node.args) <= 1:
+        keys: list[ast.expr | None] = [None for _ in node.args]
+        for keyword in node.keywords:
+            named = keyword.arg is not None
+            keys.append(ast.Constant(keyword.arg) if named else None)
+        values = [*node.args, *(keyword.value for keyword in node.keywords)]
+        return ast.Dict(keys, values)
+    if name in {"min", "max"} and [item.arg for item in node.keywords] == ["key"]:
+        # ``sorted`` keeps the order of equal items, so the first one wins.
+        back = ast.keyword("reverse", ast.Constant(name == "max"))
+        ready = ast.Call(
+            ast.Name("sorted", ast.Load()), node.args, [*node.keywords, back]
+        )
+        return ast.Subscript(ready, ast.Constant(0), ast.Load())
+    if node.keywords:
+        return None
+    if name == "list" and not node.args:
+        return ast.List([], ast.Load())
+    if name == "map" and len(node.args) == 2:
+        called = _builtin_applied(node.args[0])
+        if called is None:
+            return None
+        loop = ast.comprehension(ast.Name("_item", ast.Store()), node.args[1], [], 0)
+        return ast.ListComp(called, [loop])
+    if len(node.args) != 1:
+        return None
+    if name in {"list", "tuple"}:
+        return _listed(node.args[0])
+    if name == "set":
+        listed = _listed(node.args[0])
+        return ast.SetComp(listed.elt, listed.generators)
+    if name == "reversed":
+        back = ast.Slice(None, None, ast.UnaryOp(ast.USub(), ast.Constant(1)))
+        return ast.Subscript(_listed(node.args[0]), back, ast.Load())
+    return None
+
+
+class _Run(ast.Await):
+    """``asyncio.run(x)``: an ``await`` that a plain function may use."""
+
+
+def _replace_builtin_key(node: ast.Call) -> None:
+    """Write a function for ``key=len`` and ``key=str.lower``."""
+    for keyword in node.keywords:
+        called = _builtin_applied(keyword.value) if keyword.arg == "key" else None
+        if called is not None:
+            keyword.value = _key_function(called, keyword.value)
+
+
+def _asyncio_task(node: ast.Call) -> ast.expr | None:
+    """Return the task that ``asyncio.create_task`` or ``asyncio.run`` starts."""
+    if len(node.args) != 1 or node.keywords:
+        return None
+    # A call to an ``async def`` starts it, so the task is the call.
+    if _is_call_to(node, {"asyncio.create_task", "asyncio.ensure_future"}):
+        return node.args[0]
+    if _is_call_to(node, {"asyncio.run"}):
+        return ast.copy_location(_Run(node.args[0]), node)
+    return None
+
+
+def _reads_all_items(func: ast.expr) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id == "sorted"
+    return isinstance(func, ast.Attribute) and func.attr == "join"
+
+
 class _PythonCalls(ast.NodeTransformer):
     """Rewrite calls that Python builds from simpler calls."""
 
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        for item in node.body:
+            for inner in ast.walk(item):
+                if isinstance(inner, ast.YieldFrom):
+                    # Python has no ``yield from`` here. The generator check says so.
+                    return node
+        return self.generic_visit(node)
+
+    def visit_List(self, node: ast.List) -> ast.expr:
+        """Return ``a + [x] + b`` for ``[*a, x, *b]``."""
+        _ = self.generic_visit(node)
+        stars = [item for item in node.elts if isinstance(item, ast.Starred)]
+        if not stars or not isinstance(node.ctx, ast.Load):
+            return node
+        parts: list[ast.expr] = []
+        plain: list[ast.expr] = []
+        for item in [*node.elts, None]:
+            if item is not None and not isinstance(item, ast.Starred):
+                plain.append(item)
+                continue
+            if plain:
+                parts.append(ast.List(plain, ast.Load()))
+                plain = []
+            if item is not None:
+                parts.append(_listed(item.value))
+        joined = parts[0]
+        for part in parts[1:]:
+            joined = ast.BinOp(joined, ast.Add(), part)
+        return ast.fix_missing_locations(ast.copy_location(joined, node))
+
+    def visit_Tuple(self, node: ast.Tuple) -> ast.expr:
+        if any(isinstance(item, ast.Starred) for item in node.elts):
+            made = ast.copy_location(ast.List(node.elts, node.ctx), node)
+            return self.visit_List(made) if isinstance(node.ctx, ast.Load) else node
+        return cast("ast.expr", self.generic_visit(node))
+
+    def visit_Expr(self, node: ast.Expr) -> ast.stmt:
+        """Return ``for x in items: yield x`` for ``yield from items``."""
+        _ = self.generic_visit(node)
+        if not isinstance(node.value, ast.YieldFrom):
+            return node
+        # Each loop has a name of its own, because the item types can differ.
+        name = f"_yielded{node.lineno}_{node.col_offset}"
+        item = ast.Expr(ast.Yield(ast.Name(name, ast.Load())))
+        loop = ast.For(ast.Name(name, ast.Store()), node.value.value, [item], [])
+        return ast.fix_missing_locations(ast.copy_location(loop, node))
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.expr:
+        _ = self.generic_visit(node)
+        value = _MATH_VALUES.get(ast.unparse(node))
+        if value is None or not isinstance(node.ctx, ast.Load):
+            return node
+        return ast.copy_location(ast.Constant(value), node)
+
     def visit_Call(self, node: ast.Call) -> ast.expr:
         _ = self.generic_visit(node)
-        func = node.func
-        if _is_call_to(node, {"list"}) and len(node.args) == 1 and not node.keywords:
-            return _listed(node.args[0])
+        _replace_builtin_key(node)
+        task = _asyncio_task(node)
+        if task is not None:
+            return task
+        made = _made_container(node)
+        if made is not None:
+            return ast.fix_missing_locations(ast.copy_location(made, node))
         loaded = _loaded_dataclass(node)
         if loaded is not None:
             return loaded
-        if _is_call_to(node, {"json.dumps", "dumps"}) and node.args:
-            node.args[0] = _dataclass_record(node.args[0])
+        if not node.args:
             return node
-        eager = (isinstance(func, ast.Name) and func.id == "sorted") or (
-            isinstance(func, ast.Attribute) and func.attr == "join"
-        )
-        if eager and node.args and isinstance(node.args[0], ast.GeneratorExp):
+        if _is_call_to(node, {"json.dumps", "dumps"}):
+            node.args[0] = _dataclass_record(node.args[0])
+        elif _reads_all_items(node.func) and isinstance(node.args[0], ast.GeneratorExp):
             node.args[0] = _listed(node.args[0])
         return node
 
@@ -167,14 +318,20 @@ class _ComprehensionsMixin(_CompilerBase):
 
     def _iterated_type(self, node: ast.expr) -> str:
         """Return the type of one item of ``node``. Does not emit."""
+        node = self._iterated_call(node)
         descriptor = self._type_of(node)
         if descriptor == "[B":
-            raise self.error(node, "for over bytes is unsupported")
-        element = self._sequence_element(descriptor)
-        if element is None and self._is_generator_type(descriptor):
-            element = self.generator_elements[_internal_name(descriptor)]
+            return "I"
+        if descriptor in {_OBJECT, "Ljava/lang/String;"}:
+            return descriptor
+        self._note_iterator(descriptor)
+        if self._is_generator_type(descriptor):
+            return self.generator_elements[_internal_name(descriptor)]
+        element = self._iterable_item(descriptor) or self._sequence_element(descriptor)
         if element is None:
-            raise self.error(node, "for requires an array, a list, or a generator")
+            raise self.error(
+                node, "for needs a list, a str, a dict, a set, or a generator"
+            )
         return element
 
     def _preview_target(self, target: ast.expr, iterable: ast.expr) -> None:
@@ -185,16 +342,28 @@ class _ComprehensionsMixin(_CompilerBase):
             self._declare(index, "I")
             self._preview_target(item, call.args[0])
             return
-        element = self._iterated_type(iterable)
-        names = self._for_target_names(target)
+        self._preview_item(target, self._iterated_type(iterable), iterable)
+
+    def _preview_item(self, target: ast.expr, kind: str, iterable: ast.expr) -> None:
         if isinstance(target, ast.Name):
-            self._declare(target, element)
+            self._declare(target, kind)
             return
-        slot = self._sequence_element(element)
+        if not isinstance(target, ast.Tuple | ast.List):
+            raise self.error(target, "for target must be a name or a tuple of names")
+        items = _tuple_items(kind)
+        starred = any(isinstance(place, ast.Starred) for place in target.elts)
+        if items is not None and not starred and len(items) == len(target.elts):
+            for place, item in zip(target.elts, items, strict=True):
+                self._preview_item(place, item, iterable)
+            return
+        slot = kind if kind in {_OBJECT, _STRING} else self._sequence_element(kind)
         if slot is None:
             raise self.error(iterable, "for unpack requires an array element")
-        for name in names:
-            self._declare(name, slot)
+        for place in target.elts:
+            if isinstance(place, ast.Starred):
+                self._preview_item(place.value, _array_descriptor(slot), iterable)
+                continue
+            self._preview_item(place, slot, iterable)
 
     def _declare(self, name: ast.Name, descriptor: str) -> None:
         self.locals[name.id] = (0, _jvm_descriptor(descriptor))
@@ -205,6 +374,9 @@ class _ComprehensionsMixin(_CompilerBase):
 
     def _item_types(self, node: _Comprehension) -> tuple[str, ...]:
         """Return the type of the item, or of the key and the value."""
+        wanted = self.wanted_items.get(id(node))
+        if wanted is not None:
+            return wanted
         items = (
             (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
         )
@@ -222,12 +394,7 @@ class _ComprehensionsMixin(_CompilerBase):
         return types
 
     def _type_of_comprehension(self, node: _Comprehension) -> str:
-        types = self._item_types(node)
-        if isinstance(node, ast.DictComp):
-            return _LINKED_HASH_MAP
-        if isinstance(node, ast.SetComp):
-            return _HASH_SET
-        return f"arraylist:{types[0]}"
+        return self._comprehension_type(type(node), self._item_types(node))
 
     def _comprehension(self, node: _Comprehension) -> str:
         result = self._type_of_comprehension(node)
@@ -249,12 +416,8 @@ class _ComprehensionsMixin(_CompilerBase):
         def add_item() -> None:
             self._load_local(out)
             for item, expected in zip(items, types, strict=True):
-                produced = self._expression(item)
-                if produced != expected:
-                    raise self.error(
-                        item, f"item has type {produced}, expected {expected}"
-                    )
-                self._box(_jvm_descriptor(produced))
+                self._emit_as(item, expected)
+                self._box(_jvm_descriptor(expected))
             self._instruction(f"invokevirtual {owner}/{add}")
             self._instruction("pop")
 
@@ -271,6 +434,10 @@ class _ComprehensionsMixin(_CompilerBase):
 
     def _emit_contains(self, node: ast.AST, left: ast.expr, right: ast.expr) -> None:
         """Leave 1 when ``left in right`` is true, and 0 when it is not."""
+        call = self._dunder_call(right, "__contains__", [left])
+        if call is not None:
+            _ = self._expression(call)
+            return
         test = self._container_test(self._type_of(right))
         held = self._hold_value(left)
         if test is not None:
@@ -308,6 +475,8 @@ class _ComprehensionsMixin(_CompilerBase):
             return f"invokevirtual {_LINKED_HASH_MAP_OWNER}/containsKey({_OBJECT})Z"
         if _list_element(descriptor) is not None or not descriptor.startswith("L"):
             return None
+        if descriptor == _OBJECT:
+            return f"invokestatic py2apk/contains({_OBJECT}{_OBJECT})Z"
         owner = _internal_name(descriptor)
         if self._related(owner, "java/util/Map", set()):
             return f"invokeinterface java/util/Map/containsKey({_OBJECT})Z 2"
@@ -323,6 +492,9 @@ class _ComprehensionsMixin(_CompilerBase):
             return
         if self._container_test(right) is not None:
             return
+        owner = self._owner_of(right)
+        if owner and self._find_method(owner, "__contains__", (left,), static=False):
+            return
         if self._sequence_element(right) is None and not self._is_generator_type(right):
             raise self.error(
                 node, "in needs a str, a list, a tuple, a set, a dict, or a generator"
@@ -330,7 +502,10 @@ class _ComprehensionsMixin(_CompilerBase):
 
     def _hold_value(self, node: ast.expr) -> ast.Name:
         """Evaluate ``node`` one time, and return a name for the result."""
-        descriptor = self._expression(node)
+        return self._named_temp(self._expression(node), node)
+
+    def _named_temp(self, descriptor: str, node: ast.AST) -> ast.Name:
+        """Keep the value on the stack in a local, and return its name."""
         name = self._hold_temp(descriptor)
         element = _list_element(descriptor)
         if element is not None:

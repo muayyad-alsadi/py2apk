@@ -221,19 +221,16 @@ class AliasLoweringTests(unittest.TestCase):
                 0
             ]
             self.assertIn(
-                "invokevirtual java/lang/Object/equals(Ljava/lang/Object;)Z", match
+                "invokevirtual java/lang/String/equals(Ljava/lang/Object;)Z", match
             )
-            self.assertIn("ifnull", match)
+            self.assertNotIn("ifnull", match)  # The constant is never None.
             self.assertIn("ifeq", match)
             self.assertIn("ifne", match)
             missing = jasmin.split(".method public missing", 1)[1].split(
                 ".end method", 1
             )[0]
-            self.assertIn("aconst_null", missing)
-            self.assertIn("ifnull", missing)
-            self.assertIn(
-                "invokevirtual java/lang/Object/equals(Ljava/lang/Object;)Z", missing
-            )
+            self.assertRegex(missing, "if(non)?null")
+            self.assertNotIn("equals", missing)
             mixed = jasmin.split(".method public mixed", 1)[1].split(".end method", 1)[
                 0
             ]
@@ -371,27 +368,12 @@ class StringSplitJoinTests(unittest.TestCase):
             self.assertIn(snippet, body)
         self.assertNotIn(_REGEX_SPLIT, body)
 
-    def test_nonliteral_split_stays_a_regex(self) -> None:
+    def test_a_split_by_a_value_is_not_a_regex(self) -> None:
         body = _method(
             _compiled_class(_host("parts = text.split(sep)", "text: str, sep: str")),
             "run",
         )
-        self.assertIn(_REGEX_SPLIT, body)
-        self.assertNotIn("Pattern/quote", body)
-
-    def test_rejects_unsupported_split_forms(self) -> None:
-        cases = (
-            ("text.split()", "text: str", "split needs a separator"),
-            ("text.split(None)", "text: str", "split(None) is unsupported"),
-            ('text.split("")', "text: str", "empty separator"),
-            ('text.split(",", 1)', "text: str", "split maxsplit is unsupported"),
-            ('text.split(sep=",")', "text: str", "split keywords are unsupported"),
-        )
-        for statement, parameters, message in cases:
-            with self.subTest(statement=statement):
-                with self.assertRaises(JasminCompilerError) as raised:
-                    _compiled_class(_host(statement, parameters))
-                self.assertIn(message, str(raised.exception))
+        self.assertIn("invokestatic py2apk/str_split", body)
 
     def test_joins_a_str_list_or_tuple(self) -> None:
         jasmin = _compiled_class(
@@ -694,10 +676,7 @@ class FormatSpecCompileTests(unittest.TestCase):
 
     def test_rejects_invalid_conversions_and_nested_types(self) -> None:
         cases = (
-            ('x = f"{val!r}"', "val: double", "!r conversion"),
             ('x = f"{val!a}"', "val: float", "!a conversion"),
-            ('x = f"{raw!s}"', "raw: bytes", "!s conversion"),
-            ('x = f"{raw!r}"', "raw: bytes", "!r conversion"),
             ('x = f"{count!s:04d}"', "count: int", "format code 'd'"),
             ('x = f"{count:{label}d}"', "count: int, label: str", "requires int"),
             ('x = f"{val:.{label}f}"', "val: double, label: str", "requires int"),

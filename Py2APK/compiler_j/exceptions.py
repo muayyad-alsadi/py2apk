@@ -19,6 +19,25 @@ from Py2APK.compiler_j.types import (
 )
 
 
+def _proved_after(statement: ast.stmt) -> ast.expr | None:
+    """Return the test that is true after ``if not <test>: <leave>``."""
+    if not isinstance(statement, ast.If) or statement.orelse:
+        return None
+    if not isinstance(
+        statement.body[-1], ast.Return | ast.Raise | ast.Continue | ast.Break
+    ):
+        return None
+    test = statement.test
+    either = isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or)
+    parts = test.values if isinstance(test, ast.BoolOp) and either else [test]
+    proved = [
+        part.operand
+        for part in parts
+        if isinstance(part, ast.UnaryOp) and isinstance(part.op, ast.Not)
+    ]
+    return ast.BoolOp(ast.And(), proved) if proved else None
+
+
 class _ExceptionsMixin(_CompilerBase):
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Try: "_try_statement",
@@ -91,8 +110,15 @@ class _ExceptionsMixin(_CompilerBase):
         self._define_born(mark, defined)
 
     def _statements(self, statements: list[ast.stmt]) -> None:
-        for statement in statements:
+        for index, statement in enumerate(statements, 1):
             self._statement(statement)
+            proved = _proved_after(statement)
+            if proved is None:
+                continue
+            rest = statements[index:]
+            with self._narrowed(proved, list(rest), emit=True):
+                self._statements(rest)
+            return
 
     def _try_statement(self, node: ast.Try) -> None:
         if not node.finalbody:
@@ -159,11 +185,13 @@ class _ExceptionsMixin(_CompilerBase):
         stored = types[0] if len(types) == 1 else "java/lang/Throwable"
         descriptor = _descriptor(stored)
         caught = handler.name if handler.name else self._cursor_name("exc")
+        # Python unbinds the name after the handler, so each handler has its own.
+        _ = self.locals.pop(caught, None)
         self._keep(caught, descriptor, handler)
         self.handlers.append(caught)
-        for statement in handler.body:
-            self._statement(statement)
+        self._statements(handler.body)
         self.handlers.pop()
+        _ = self.locals.pop(caught, None)
         self._instruction(f"goto {resume}")
 
     def _emit_rethrow(self, label: str, statements: list[ast.stmt]) -> None:
@@ -171,8 +199,7 @@ class _ExceptionsMixin(_CompilerBase):
         caught = self._cursor_name("exc")
         self._keep(caught, "Ljava/lang/Throwable;", statements[0])
         self.handlers.append(caught)
-        for statement in statements:
-            self._statement(statement)
+        self._statements(statements)
         self.handlers.pop()
         self._load_local(caught)
         self._instruction("athrow")
@@ -186,7 +213,11 @@ class _ExceptionsMixin(_CompilerBase):
             self._load_local(self.handlers[-1])
             self._instruction("athrow")
             return
-        descriptor = self._expression(node.exc)
+        raised = node.exc
+        named = isinstance(raised, ast.Name) and raised.id not in self.locals
+        if named and self._is_type_reference(raised):
+            raised = ast.copy_location(ast.Call(raised, [], []), raised)
+        descriptor = self._expression(raised)
         if not self._is_throwable(descriptor):
             raise self.error(node.exc, "raise needs a throwable")
         if node.cause is not None:
@@ -200,10 +231,17 @@ class _ExceptionsMixin(_CompilerBase):
         owner = _internal_name(descriptor)
         typed = self.project.get(owner)
         field_type = typed.fields.get("cause") if typed is not None else None
-        if field_type is None:
-            raise self.error(node, f"{owner} has no cause field")
         self._instruction("dup")
         cause = self._expression(cause_node)
+        if field_type is None:
+            if cause != "null" and not self._is_throwable(cause):
+                raise self.error(cause_node, f"a cause must be an error, got {cause}")
+            self._instruction(
+                "invokevirtual java/lang/Throwable/initCause"
+                "(Ljava/lang/Throwable;)Ljava/lang/Throwable;"
+            )
+            self._instruction("pop")
+            return
         if not self._compatible(cause, field_type):
             raise self.error(cause_node, f"cause expects {field_type}, got {cause}")
         self._instruction(f"putfield {owner}/cause {field_type}")

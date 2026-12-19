@@ -8,6 +8,8 @@ from collections.abc import Callable
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
+from Py2APK.compiler_j.generic import _items_of
 from Py2APK.compiler_j.lambdas import _non_final_names
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERABLE_DESCRIPTOR,
@@ -23,12 +25,21 @@ from Py2APK.compiler_j.types import (
     _internal_name,
     _is_promise_ref,
     _jvm_descriptor,
+    _promise_type,
     _return_opcode,
 )
 
 _PROMISE_DESCRIPTOR = _descriptor(_PY2APK_PROMISE)
 _OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 _AWAIT_UNKNOWN = "await:unknown"
+
+
+def _waited(node: ast.expr) -> ast.Await:
+    return ast.copy_location(ast.Await(node), node)
+
+
+def _tuple_of(items: list[ast.Await], node: ast.AST) -> ast.Tuple:
+    return ast.copy_location(ast.Tuple(list(items), ast.Load()), node)
 
 
 class _AsyncIteratorMixin(_CompilerBase):
@@ -124,8 +135,7 @@ class _AsyncIteratorMixin(_CompilerBase):
         if _is_promise_ref(node.value, self.imports):
             if isinstance(node.slice, ast.Tuple):
                 raise self.error(node, "Promise accepts one type argument")
-            _ = self._annotation(node.slice)
-            return _descriptor(_PY2APK_PROMISE)
+            return _promise_type(self._annotation(node.slice))
         interface = _async_interface_ref(node.value, self.imports)
         if interface is not None:
             if isinstance(node.slice, ast.Tuple):
@@ -211,12 +221,11 @@ class _AsyncIteratorMixin(_CompilerBase):
         )
 
     def _promise_element(self, node: ast.expr) -> str | None:
-        if isinstance(node, ast.Name):
-            if node.id in self.locals or node.id in self.promise_elements:
-                return self.promise_elements.get(node.id)
-            return None
+        if isinstance(node, ast.Name) and node.id in self.promise_elements:
+            return self.promise_elements[node.id]
         if not isinstance(node, ast.Call):
-            return None
+            items = _items_of(self._type_of(node))
+            return items[0] if items else None
         if self._is_anext_call(node):
             _descriptor, element = self._resolve_anext_call(node)
             return element
@@ -461,9 +470,11 @@ class _AsyncMixin(_AsyncIteratorMixin):
     }
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Await: "_await_handler",
+        _Run: "_await_handler",
     }
     TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Await: "_await_result_type",
+        _Run: "_await_result_type",
     }
 
     def _await_handler(self, node: ast.Await) -> str:
@@ -508,9 +519,12 @@ class _AsyncMixin(_AsyncIteratorMixin):
     def _await_result(
         self, node: ast.Await, expected: str | None, *, emit: bool
     ) -> str:
-        if emit and not self.in_async:
+        waits = self.in_async or isinstance(node, _Run)
+        if emit and not waits:
             raise self.error(node, "await is only supported inside async def")
         expr = node.value
+        if isinstance(expr, ast.Call) and _is_call_to(expr, {"asyncio.gather"}):
+            return self._await_all(expr, emit=emit)
         actual = self._type_of(expr)
         if actual == _PROMISE_DESCRIPTOR:
             if emit:
@@ -521,6 +535,41 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 return self._await_future(node, expr, expected)
             return self._future_awaited_type(node, expected)
         raise self.error(node, "await requires a Promise or Future")
+
+    def _await_all(self, node: ast.Call, *, emit: bool) -> str:
+        """Lower ``await asyncio.gather(...)``. Each call starts before the wait."""
+        if node.keywords:
+            raise self.error(node, "gather() accepts only awaitables")
+        if len(node.args) == 1 and isinstance(node.args[0], ast.Starred):
+            return self._await_each(node, node.args[0].value, emit=emit)
+        results = [_waited(item) for item in node.args]
+        kinds = {self._type_of(item) for item in results}
+        if kinds == {"V"}:
+            if emit:
+                held = [self._hold_value(item) for item in node.args]
+                for item in held:
+                    _ = self._expression(_waited(item))
+            return "V"
+        if not emit:
+            return self._type_of(_tuple_of(results, node))
+        held = [self._hold_value(item) for item in node.args]
+        return self._expression(_tuple_of([_waited(item) for item in held], node))
+
+    def _await_each(self, node: ast.Call, source: ast.expr, *, emit: bool) -> str:
+        started = _listed(source)
+        items = _items_of(self._sequence_element(self._type_of(started)) or "")
+        if items == ("V",):
+            if emit:
+                self._each_value(
+                    node,
+                    self._hold_value(started),
+                    lambda value: [ast.copy_location(ast.Expr(_waited(value)), node)],
+                )
+            return "V"
+        source = self._hold_value(started) if emit else started
+        listed = _listed(source)
+        listed.elt = _waited(listed.elt)
+        return self._expression(listed) if emit else self._type_of(listed)
 
     def _promise_awaited_type(
         self, node: ast.Await, expr: ast.expr, expected: str | None
@@ -848,8 +897,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
             self._instruction(
                 f"{self._store_opcode(descriptor)} {self.locals[local_name][0]}"
             )
-        for statement in node.body:
-            self._statement(statement)
+        self._statements(node.body)
         if element == "V":
             self._instruction("return")
         else:

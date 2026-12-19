@@ -40,7 +40,7 @@ class _LambdasMixin(_CompilerBase):
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)
             and node.value.id == "self"
-            and node.attr not in self.fields
+            and self._instance_field(self.class_internal, node.attr) is None
             and node.attr in self.methods
         )
 
@@ -740,7 +740,7 @@ def _lambda_has_parameters(node: ast.Lambda) -> bool:
 def _inferred_lambda_result(produced: str) -> str:
     if produced == "null":
         return "V"
-    if produced.startswith("arraylist:"):
+    if _list_element(produced) is not None:
         raise JasminCompilerError("a stored lambda cannot return a list")
     return produced
 

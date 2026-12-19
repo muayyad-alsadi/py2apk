@@ -1,0 +1,703 @@
+"""Write the types that a source file leaves out.
+
+The indexer and the compiler both run this pass on the syntax tree, so they
+read the same annotations. A type is written only when the source gives one
+answer. In all other cases the tree does not change, and the compiler asks
+for the annotation.
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+
+from Py2APK.compiler_j.generic import (
+    GROWN_LIST,
+    _is_empty_container,
+    is_constant_value,
+)
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_GROW_CALLS = frozenset(
+    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
+)
+"""The method names that change the size or the order of a list."""
+
+_METHOD_KINDS = ("property", "staticmethod")
+
+
+class InferredField(ast.AnnAssign):
+    """A field that only an assignment shows. A base class can own it."""
+
+
+def method_kind(node: ast.AST) -> str:
+    """Return ``property``, ``staticmethod``, or an empty string."""
+    found = getattr(node, "decorator_list", [])
+    if len(found) == 1 and isinstance(found[0], ast.Name):
+        return found[0].id if found[0].id in _METHOD_KINDS else ""
+    return ""
+
+_Types = dict[str, ast.expr]
+
+_LITERALS: tuple[tuple[type, str], ...] = (
+    (bool, "bool"),
+    (int, "int"),
+    (float, "float"),
+    (str, "str"),
+    (bytes, "bytes"),
+)
+_BUILTIN_RESULTS = {
+    "str": "str",
+    "int": "int",
+    "float": "float",
+    "bool": "bool",
+    "len": "int",
+    "chr": "str",
+    "ord": "int",
+}
+_NUMBERS = ("int", "float")
+_STR_RESULTS = frozenset(
+    {"lower", "upper", "strip", "lstrip", "rstrip", "replace", "join", "title"}
+)
+
+
+@dataclass
+class _Known:
+    """The functions, classes, and constants that a module names."""
+
+    returns: dict[str, ast.expr] = field(default_factory=dict)
+    classes: set[str] = field(default_factory=set)
+    names: _Types = field(default_factory=dict)
+    fields: _Types = field(default_factory=dict)
+    methods: dict[str, ast.expr] = field(default_factory=dict)
+    records: frozenset[str] = frozenset()
+
+
+def _named(name: str, origin: ast.AST) -> ast.expr:
+    return ast.copy_location(ast.Name(name, ast.Load()), origin)
+
+
+def _none(origin: ast.AST) -> ast.expr:
+    return ast.copy_location(ast.Constant(None), origin)
+
+
+def _is_none(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _subscript(name: str, items: list[ast.expr], origin: ast.AST) -> ast.expr:
+    inner = items[0] if len(items) == 1 else ast.Tuple(items, ast.Load())
+    made = ast.Subscript(ast.Name(name, ast.Load()), inner, ast.Load())
+    return ast.fix_missing_locations(ast.copy_location(made, origin))
+
+
+def _text(node: ast.expr) -> str:
+    return ast.unparse(node)
+
+
+def _optional(node: ast.expr) -> ast.expr:
+    if "None" in _text(node).split(" | "):
+        return node
+    made = ast.BinOp(node, ast.BitOr(), ast.Constant(None))
+    return ast.fix_missing_locations(ast.copy_location(made, node))
+
+
+def _join(left: ast.expr | None, right: ast.expr | None) -> ast.expr | None:
+    """Return one type for two values, or ``None`` when there is no one type."""
+    if left is None or right is None:
+        return None
+    if _text(left) == _text(right):
+        return left
+    if _is_none(left):
+        return _optional(right)
+    if _is_none(right):
+        return _optional(left)
+    if _text(_optional(left)) == _text(_optional(right)):
+        return _optional(left)
+    if _text(left) in _NUMBERS and _text(right) in _NUMBERS:
+        return _named("float", left)
+    return None
+
+
+def _join_all(kinds: list[ast.expr | None]) -> ast.expr | None:
+    if not kinds:
+        return None
+    result = kinds[0]
+    for kind in kinds[1:]:
+        result = _join(result, kind)
+    return result
+
+
+class _Reader:
+    """Read the type of an expression from the syntax only."""
+
+    def __init__(self, known: _Known, local: _Types) -> None:
+        self.known = known
+        self.local = local
+
+    def type_of(self, node: ast.expr) -> ast.expr | None:
+        method = getattr(self, f"_{type(node).__name__.lower()}", None)
+        return None if method is None else method(node)
+
+    def _constant(self, node: ast.Constant) -> ast.expr | None:
+        if node.value is None:
+            return _none(node)
+        for kind, name in _LITERALS:
+            if isinstance(node.value, kind):
+                return _named(name, node)
+        return None
+
+    def _joinedstr(self, node: ast.JoinedStr) -> ast.expr:
+        return _named("str", node)
+
+    def _compare(self, node: ast.Compare) -> ast.expr:
+        return _named("bool", node)
+
+    def _unaryop(self, node: ast.UnaryOp) -> ast.expr | None:
+        if isinstance(node.op, ast.Not):
+            return _named("bool", node)
+        return self.type_of(node.operand)
+
+    def _boolop(self, node: ast.BoolOp) -> ast.expr | None:
+        return _join_all([self.type_of(value) for value in node.values])
+
+    def _ifexp(self, node: ast.IfExp) -> ast.expr | None:
+        return _join(self.type_of(node.body), self.type_of(node.orelse))
+
+    def _binop(self, node: ast.BinOp) -> ast.expr | None:
+        left = self.type_of(node.left)
+        if left is None:
+            return None
+        if _text(left) == "str":
+            return left if isinstance(node.op, ast.Mod | ast.Mult) else self._same(node)
+        right = self.type_of(node.right)
+        if right is None or not {_text(left), _text(right)} <= set(_NUMBERS):
+            return None
+        if isinstance(node.op, ast.Div):
+            return _named("float", node)
+        return None if isinstance(node.op, ast.Pow) else _join(left, right)
+
+    def _same(self, node: ast.BinOp) -> ast.expr | None:
+        left, right = self.type_of(node.left), self.type_of(node.right)
+        if left is None or right is None or _text(left) != _text(right):
+            return None
+        return left
+
+    def _list(self, node: ast.List) -> ast.expr | None:
+        item = _join_all([self.type_of(item) for item in node.elts])
+        return None if item is None else _subscript("list", [item], node)
+
+    def _tuple(self, node: ast.Tuple) -> ast.expr | None:
+        items = [self.type_of(item) for item in node.elts]
+        found = [item for item in items if item is not None]
+        if not items or len(found) != len(items):
+            return None
+        return _subscript("tuple", found, node)
+
+    def _set(self, node: ast.Set) -> ast.expr | None:
+        item = _join_all([self.type_of(item) for item in node.elts])
+        return None if item is None else _subscript("set", [item], node)
+
+    def _dict(self, node: ast.Dict) -> ast.expr | None:
+        keys = [None if key is None else self.type_of(key) for key in node.keys]
+        key = _join_all(keys)
+        value = _join_all([self.type_of(item) for item in node.values])
+        if key is None or value is None:
+            return None
+        return _subscript("dict", [key, value], node)
+
+    def _name(self, node: ast.Name) -> ast.expr | None:
+        return self.local.get(node.id) or self.known.names.get(node.id)
+
+    def _attribute(self, node: ast.Attribute) -> ast.expr | None:
+        if isinstance(node.value, ast.Name) and node.value.id == "self":
+            return self.known.fields.get(node.attr)
+        return None
+
+    def _await(self, node: ast.Await) -> ast.expr | None:
+        return self.type_of(node.value)
+
+    def _call(self, node: ast.Call) -> ast.expr | None:
+        func = node.func
+        if isinstance(func, ast.Name):
+            return self._called_name(func)
+        if not isinstance(func, ast.Attribute):
+            return None
+        if isinstance(func.value, ast.Name) and func.value.id == "self":
+            return self.known.methods.get(func.attr)
+        receiver = self.type_of(func.value)
+        if receiver is not None and _text(receiver) == "str":
+            return _named("str", node) if func.attr in _STR_RESULTS else None
+        return None
+
+    def _called_name(self, func: ast.Name) -> ast.expr | None:
+        if func.id in self.known.classes:
+            return _named(func.id, func)
+        if func.id in self.known.returns:
+            return self.known.returns[func.id]
+        result = _BUILTIN_RESULTS.get(func.id)
+        return None if result is None else _named(result, func)
+
+
+def _own_nodes(body: list[ast.stmt]) -> Iterator[ast.AST]:
+    """Yield the nodes of a function, without its inner functions."""
+    pending: list[ast.AST] = list(reversed(body))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, _Function | ast.Lambda | ast.ClassDef):
+            pending.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _parameters(node: _Function, known: _Known) -> _Types:
+    """Return the parameter types. Write the type of a literal default."""
+    arguments = node.args.posonlyargs + node.args.args
+    defaults = node.args.defaults
+    for argument, default in zip(
+        arguments[len(arguments) - len(defaults) :], defaults, strict=True
+    ):
+        if argument.annotation is None and not _is_none(default):
+            argument.annotation = _Reader(known, {}).type_of(default)
+    return {
+        argument.arg: argument.annotation
+        for argument in arguments
+        if argument.annotation is not None
+    }
+
+
+def _local_types(node: _Function, known: _Known) -> _Types:
+    """Return the types of the names that have one clear type."""
+    types = _parameters(node, known)
+    unclear: set[str] = set()
+    for item in _own_nodes(node.body):
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            types[item.target.id] = item.annotation
+            continue
+        if not isinstance(item, ast.Assign):
+            continue
+        for target in item.targets:
+            if not isinstance(target, ast.Name) or target.id in unclear:
+                continue
+            kind = _Reader(known, types).type_of(item.value)
+            if target.id in types:
+                kind = _join(types[target.id], kind)
+            if kind is None:
+                unclear.add(target.id)
+                types.pop(target.id, None)
+                continue
+            types[target.id] = kind
+    return types
+
+
+def _write_return(node: _Function, known: _Known) -> None:
+    """Annotate the result of ``node`` when its returns have one type."""
+    types = _local_types(node, known)
+    if node.returns is not None:
+        return
+    values: list[ast.expr | None] = []
+    for item in _own_nodes(node.body):
+        if isinstance(item, ast.Yield | ast.YieldFrom):
+            return
+        if isinstance(item, ast.Return):
+            values.append(item.value)
+    if all(value is None for value in values) or node.name == "__init__":
+        node.returns = _none(node)
+        return
+    reader = _Reader(known, types)
+    kinds = [
+        _none(node) if value is None else reader.type_of(value) for value in values
+    ]
+    result = _join_all(kinds)
+    if result is not None and not _is_none(result):
+        node.returns = result
+
+
+def _field_values(node: _Function) -> Iterator[tuple[str, ast.stmt, ast.expr | None]]:
+    """Yield the name, the statement, and the value of each ``self.name =``."""
+    for item in _own_nodes(node.body):
+        targets: list[ast.expr] = []
+        if isinstance(item, ast.Assign):
+            targets = item.targets
+        elif isinstance(item, ast.AnnAssign):
+            targets = [item.target]
+        for target in targets:
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "self"
+                and isinstance(item, ast.Assign | ast.AnnAssign)
+            ):
+                yield target.attr, item, item.value
+
+
+def _declared_fields(node: ast.ClassDef) -> _Types:
+    return {
+        item.target.id: item.annotation
+        for item in node.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    }
+
+
+def _infer_fields(node: ast.ClassDef, known: _Known) -> None:
+    """Declare the fields that the methods of ``node`` assign."""
+    declared = _declared_fields(node)
+    methods = [item for item in node.body if isinstance(item, _Function)]
+    found: _Types = {}
+    unclear: dict[str, ast.AST] = {}
+    for method in methods:
+        types = _local_types(method, known)
+        for name, statement, value in _field_values(method):
+            if name in declared:
+                continue
+            if isinstance(statement, ast.AnnAssign):
+                found[name] = statement.annotation
+                declared[name] = statement.annotation
+                known.fields[name] = statement.annotation
+                unclear.pop(name, None)
+                continue
+            kind = None if value is None else _Reader(known, types).type_of(value)
+            if value is not None and _is_empty_container(value):
+                kind = _filled_type(name, value, methods, known)
+            if name in found:
+                kind = _join(found[name], kind)
+            if kind is None:
+                unclear[name] = statement
+                continue
+            found[name] = kind
+            known.fields[name] = kind
+    for name, kind in found.items():
+        if name in unclear or _is_none(kind):
+            continue
+        made = InferredField(ast.Name(name, ast.Store()), kind, None, 1)
+        ast.fix_missing_locations(ast.copy_location(made, kind))
+        node.body.append(made)
+
+
+def _filled_type(
+    name: str, value: ast.expr, methods: list[_Function], known: _Known
+) -> ast.expr | None:
+    """Return the type of ``self.name = []`` from the values that fill it."""
+    place = f"self.{name}"
+    items: list[ast.expr | None] = []
+    keys: list[ast.expr | None] = []
+    kind = "list" if isinstance(value, ast.List) else "dict"
+    for method in methods:
+        reader = _Reader(known, _local_types(method, known))
+        for item in _own_nodes(method.body):
+            if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
+                if _text(item.func.value) != place or not item.args:
+                    continue
+                if item.func.attr in {"append", "insert", "add"}:
+                    items.append(reader.type_of(item.args[-1]))
+                    kind = "set" if item.func.attr == "add" else kind
+            if not isinstance(item, ast.Assign):
+                continue
+            for target in item.targets:
+                if isinstance(target, ast.Subscript) and _text(target.value) == place:
+                    keys.append(reader.type_of(target.slice))
+                    items.append(reader.type_of(item.value))
+    joined = _join_all(items)
+    if joined is None or _is_none(joined):
+        return None
+    if kind != "dict":
+        return _subscript(kind, [joined], value)
+    key = _join_all(keys)
+    return None if key is None else _subscript(kind, [key, joined], value)
+
+
+def _is_constant(name: str, value: ast.expr) -> bool:
+    """Return whether ``NAME = literal`` is a constant of the class."""
+    return name.upper() == name and name[:1] != "_" and is_constant_value(value)
+
+
+def _class_values(node: ast.ClassDef, known: _Known) -> list[ast.stmt]:
+    """Move the field values of the class body to statements for ``__init__``."""
+    moved: list[ast.stmt] = []
+    for index, item in enumerate(node.body):
+        statement = _annotated(item, known)
+        if statement is None or statement.value is None:
+            continue
+        node.body[index] = statement
+        if not isinstance(statement.target, ast.Name):
+            continue
+        if _is_constant(statement.target.id, statement.value):
+            continue
+        own = ast.Attribute(_named("self", item), statement.target.id, ast.Store())
+        made = ast.AnnAssign(own, statement.annotation, statement.value, 0)
+        moved.append(ast.fix_missing_locations(ast.copy_location(made, item)))
+        statement.value = None
+    return moved
+
+
+def _annotated(item: ast.stmt, known: _Known) -> ast.AnnAssign | None:
+    """Return ``name: T = value`` for ``name = value``."""
+    if isinstance(item, ast.AnnAssign):
+        return item
+    if not isinstance(item, ast.Assign) or len(item.targets) != 1:
+        return None
+    target = item.targets[0]
+    kind = _Reader(known, {}).type_of(item.value)
+    if kind is None or _is_none(kind) or not isinstance(target, ast.Name):
+        return None
+    return ast.copy_location(ast.AnnAssign(target, kind, item.value, 1), item)
+
+
+def _is_super_init(node: ast.stmt) -> bool:
+    return isinstance(node, ast.Expr) and _text(node.value).startswith(
+        "super().__init__("
+    )
+
+
+def _is_text(node: ast.stmt) -> bool:
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+
+
+def _add_to_init(node: ast.ClassDef, moved: list[ast.stmt]) -> None:
+    """Run ``moved`` at the start of ``__init__``, after the base class."""
+    if not moved:
+        return
+    found = [
+        item
+        for item in node.body
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__"
+    ]
+    if found:
+        body = found[0].body
+        at = 0
+        while at < len(body) and (_is_text(body[at]) or _is_super_init(body[at])):
+            at += 1
+        body[at:at] = moved
+        return
+    arguments = ast.arguments([], [ast.arg("self")], None, [], [], None, [])
+    made = ast.FunctionDef("__init__", arguments, moved, [], _none(node))
+    node.body.append(ast.fix_missing_locations(ast.copy_location(made, node)))
+
+
+def _record_names(tree: ast.Module) -> frozenset[str]:
+    """Return the names that the module gives to ``@dataclass``."""
+    found = {"dataclass", "dataclasses.dataclass"}
+    for item in ast.walk(tree):
+        if isinstance(item, ast.ImportFrom) and item.module == "dataclasses":
+            found |= {a.asname or a.name for a in item.names if a.name == "dataclass"}
+        elif isinstance(item, ast.Import):
+            found |= {
+                f"{a.asname}.dataclass"
+                for a in item.names
+                if a.name == "dataclasses" and a.asname
+            }
+    return frozenset(found)
+
+
+def _is_dataclass(node: ast.ClassDef, known: _Known) -> bool:
+    return any(
+        _text(item.func if isinstance(item, ast.Call) else item) in known.records
+        for item in node.decorator_list
+    )
+
+
+def _factory_value(node: ast.expr) -> ast.expr:
+    """Return the value that ``field(default=...)`` gives, or ``node``."""
+    if not isinstance(node, ast.Call) or _text(node.func) not in {
+        "field",
+        "dataclasses.field",
+    }:
+        return node
+    if len(node.keywords) != 1:
+        return node
+    value = node.keywords[0].value
+    if node.keywords[0].arg == "default":
+        return value
+    if isinstance(value, ast.Lambda):
+        return value.body
+    made = ast.Call(value, [], [])
+    return ast.fix_missing_locations(ast.copy_location(made, node))
+
+
+def _add_methods(node: ast.ClassDef, source: str) -> None:
+    """Add the methods in ``source`` that the class does not define."""
+    known = {item.name for item in node.body if isinstance(item, _Function)}
+    for item in ast.parse(source).body:
+        if isinstance(item, ast.FunctionDef) and item.name not in known:
+            for part in ast.walk(item):
+                _ = ast.copy_location(part, node)
+            node.body.append(item)
+
+
+def _complete_dataclass(node: ast.ClassDef) -> None:
+    """Add the ``__repr__`` and ``__eq__`` that ``@dataclass`` makes."""
+    names: list[str] = []
+    for item in node.body:
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+            names.append(item.target.id)
+            if item.value is not None:
+                item.value = _factory_value(item.value)
+    shown = ", ".join(f"{name}={{self.{name}!r}}" for name in names)
+    tests = "".join(
+        f"    if self.{name} != that.{name}:\n        return False\n" for name in names
+    )
+    _add_methods(
+        node,
+        f"def __repr__(self) -> str:\n    return f'{node.name}({shown})'\n"
+        f"def __eq__(self, other: object) -> bool:\n"
+        f"    if not isinstance(other, {node.name}):\n        return False\n"
+        f"    that = cast({node.name}, other)\n{tests}    return True\n",
+    )
+
+
+_ERRORS = frozenset(
+    {"Exception", "BaseException", "ValueError", "RuntimeError", "KeyError"}
+    | {"IndexError", "TypeError", "OSError", "AssertionError", "NotImplementedError"}
+)
+
+
+def _add_constructor(
+    node: ast.ClassDef, classes: dict[str, ast.ClassDef], imported: set[str]
+) -> None:
+    """Give a class the constructor of its base, as Python does."""
+    if len(node.bases) != 1 or not isinstance(node.bases[0], ast.Name):
+        return
+    if any(isinstance(i, _Function) and i.name == "__init__" for i in node.body):
+        return
+    base = node.bases[0].id
+    if base in _ERRORS and base not in imported and base not in classes:
+        _add_methods(
+            node,
+            "def __init__(self, message: str = '') -> None:\n"
+            "    super().__init__(message)\n",
+        )
+        return
+    found = [
+        item
+        for item in getattr(classes.get(base), "body", [])
+        if isinstance(item, ast.FunctionDef) and item.name == "__init__"
+    ]
+    if not found or len(found[0].args.args) < 2:
+        return
+    names = ", ".join(item.arg for item in found[0].args.args[1:])
+    made = ast.parse(
+        f"def __init__(self) -> None:\n    super().__init__({names})\n"
+    ).body[0]
+    if not isinstance(made, ast.FunctionDef):
+        return
+    made.args = copy.deepcopy(found[0].args)
+    for part in ast.walk(made):
+        _ = ast.copy_location(part, node)
+    node.body.append(made)
+
+
+def _grown_fields(tree: ast.Module) -> set[str]:
+    """Return the attribute names that the module uses as a growing list."""
+    found: set[str] = set()
+    for item in ast.walk(tree):
+        place: ast.expr | None = None
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
+            place = item.func.value if item.func.attr in _GROW_CALLS else None
+        elif isinstance(item, ast.AugAssign):
+            place = item.target
+        elif isinstance(item, ast.Delete):
+            for target in item.targets:
+                if isinstance(target, ast.Subscript):
+                    place = target.value
+        elif isinstance(item, ast.Assign | ast.AnnAssign):
+            empty = item.value is not None and _is_empty_container(item.value)
+            first = item.targets[0] if isinstance(item, ast.Assign) else item.target
+            place = first if empty else None
+        if isinstance(place, ast.Attribute):
+            found.add(place.attr)
+    return found
+
+
+def _mark_grown(node: ast.ClassDef, grown: set[str]) -> None:
+    """Write ``$grown[T]`` for ``list[T]`` on each field in ``grown``."""
+    for item in node.body:
+        if not isinstance(item, ast.AnnAssign) or not isinstance(item.target, ast.Name):
+            continue
+        held = item.annotation
+        empty = item.value is not None and _is_empty_container(item.value)
+        if not isinstance(held, ast.Subscript) or _text(held.value) != "list":
+            continue
+        if empty or item.target.id in grown:
+            item.annotation = _subscript(GROWN_LIST, [held.slice], held)
+
+
+def _method_returns(node: ast.ClassDef) -> dict[str, ast.expr]:
+    return {
+        item.name: item.returns
+        for item in node.body
+        if isinstance(item, _Function) and item.returns is not None
+    }
+
+
+def _infer_class(node: ast.ClassDef, known: _Known) -> None:
+    names = {**known.names, "self": _named(node.name, node)}
+    own = _Known(known.returns, known.classes, names)
+    record = _is_dataclass(node, known)
+    if record:
+        _complete_dataclass(node)
+    else:
+        _add_to_init(node, _class_values(node, known))
+    own.fields = _declared_fields(node)
+    own.methods = _method_returns(node)
+    for _pass in range(2):
+        for item in node.body:
+            if isinstance(item, _Function):
+                _write_return(item, own)
+        own.methods = _method_returns(node)
+        for item in node.body:
+            if not isinstance(item, _Function) or method_kind(item) != "property":
+                continue
+            if item.name in own.methods:
+                own.fields[item.name] = own.methods[item.name]
+        if not record:
+            _infer_fields(node, own)
+
+
+def _imported_classes(tree: ast.Module) -> set[str]:
+    """Return the imported names that look like classes."""
+    return {
+        alias.asname or alias.name
+        for item in ast.walk(tree)
+        if isinstance(item, ast.ImportFrom)
+        for alias in item.names
+        if (alias.asname or alias.name)[:1].isupper()
+        and not (alias.asname or alias.name).isupper()
+    }
+
+
+def infer_types(tree: ast.Module) -> ast.Module:
+    """Return ``tree`` with the annotations that its values make clear."""
+    known = _Known(classes=_imported_classes(tree), records=_record_names(tree))
+    known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
+    for index, item in enumerate(tree.body):
+        if not isinstance(item, ast.Assign) or not is_constant_value(item.value):
+            continue
+        constant = _annotated(item, known)
+        if constant is not None:
+            tree.body[index] = constant
+    known.names = {
+        item.target.id: item.annotation
+        for item in tree.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    }
+    functions = [item for item in tree.body if isinstance(item, _Function)]
+    for _pass in range(2):
+        for item in functions:
+            _write_return(item, known)
+        known.returns = {
+            item.name: item.returns for item in functions if item.returns is not None
+        }
+    classes = {item.name: item for item in tree.body if isinstance(item, ast.ClassDef)}
+    imported = {
+        alias.asname or alias.name
+        for item in ast.walk(tree)
+        if isinstance(item, ast.ImportFrom)
+        for alias in item.names
+    }
+    grown = _grown_fields(tree)
+    for item in classes.values():
+        _infer_class(item, known)
+        _add_constructor(item, classes, imported)
+        _mark_grown(item, grown)
+    return tree

@@ -224,7 +224,7 @@ _OPTIONAL_AND_LIST_OUTPUT = '''3 b,a,c y
 in
 x!
 out
-b true
+b True
 '''
 
 _NULLABLE_NUMBER = '''from __future__ import annotations
@@ -318,10 +318,10 @@ def main(args: list[str]) -> None:
 '''
 
 _NULLABLE_NUMBER_OUTPUT = '''1 None
-2 6 2 -1 true true 1
-true false true false false false
-true 1 None 001 1
-None None true
+2 6 2 -1 True True 1
+True False True False False False
+True 1 None 001 1
+None None True
 5 2.0
 3 None x
 10
@@ -330,7 +330,7 @@ None None true
 None
 no yes no
 7 None
-true
+True
 5 None
 1! None 1 4 1.0 1 5
 60 1
@@ -671,7 +671,6 @@ _REJECTED = (
     ),
     (_DATACLASS + "x: int | None = True\n", "must be a matching literal"),
     (_DATACLASS + "x: str = None\n", "must be a matching literal"),
-    (_DATACLASS + "x: double | None\n", "unsupported dataclass field type"),
 )
 
 _JSON = '''import json

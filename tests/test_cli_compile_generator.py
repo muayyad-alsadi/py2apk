@@ -54,11 +54,9 @@ def _assert_iterator_alias(test: unittest.TestCase) -> None:
     coded = _compiled_class(
         "\n".join(
             (
-                "from typing import cast",
-                "",
                 "class Host:",
                 "    def code(self, text: str) -> str:",
-                "        return chr(cast(int, text[0]))",
+                "        return chr(ord(text[0]))",
                 "",
             )
         )
