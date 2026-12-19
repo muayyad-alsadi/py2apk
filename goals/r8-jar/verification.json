@@ -4,10 +4,10 @@
   "level": "L1",
   "outcome": "passed",
   "method": "evidence",
-  "spec_hash": "a22b7a493b42082325f7da4fb7697a59495dbe973cfa08bdc97d0ee5902b7c34",
+  "spec_hash": "8b7feed4deed4377ab7200e05fed808b54b660a6c7cb3c34fb12e56a1a261812",
   "subject": {
     "algorithm": "sha256",
-    "hash": "1600991b0aa0aa912aae03f9c0dfca19e3b622ba4f59f64c008f54ecbd0e0eae",
+    "hash": "e1217fdc3f3b262ea01930765471566584a00148408ec45cb2ad51d634749865",
     "paths": [
       {
         "path": "Py2APK/cli.py",
@@ -22,7 +22,7 @@
       {
         "path": "Py2APK/cli_fetch_jars.py",
         "kind": "file",
-        "hash": "8f427ba83bf5fe769caff493d114c641b1c193b593812285ea5c6422686cb05e"
+        "hash": "4b7910a3470f048105bdd76e592a0f59d5b2eb4f1eda09e06e987a0b46d6db1b"
       },
       {
         "path": "Py2APK/r8_rules.py",
@@ -67,12 +67,12 @@
       {
         "path": "tests/test_cli_build.py",
         "kind": "file",
-        "hash": "4fee3d6f8e0ff95df3f67f6efb7f513bbbb9a7c24ffad5b2918e4b35a659e46b"
+        "hash": "7d65225d7883511eec19dc0baf5c3015889bde2b10d8d6cd9638ed9d16d19e08"
       },
       {
         "path": "tests/test_jars.py",
         "kind": "file",
-        "hash": "df02a82abc2e2a2b0b9b8b7d7940db19b2ff109c3e427cf3fcb72332533dd94e"
+        "hash": "c883d5b83cdfe1e04e64796f87470a01ddebb80cb11289733049ec9795e522b6"
       },
       {
         "path": "tests/test_r8_rules.py",
@@ -88,5 +88,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "verified_at": "2026-12-19T10:23:53Z"
+  "previous": "16db0b563bcd6e9ba1af9878b7fb828629c5030708dca903a4a814c74506c58f",
+  "verified_at": "2026-12-19T11:12:44Z"
 }
