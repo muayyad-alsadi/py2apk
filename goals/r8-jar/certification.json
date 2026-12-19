@@ -1,0 +1,24 @@
+{
+  "goal_slug": "r8-jar",
+  "certified_at": "2026-12-19T10:23:53.383180196Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/r8-jar/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "facts_passed": 1,
+  "facts_total": 1,
+  "evidence_kind": "review_document",
+  "commit_sha": "833d5af4e160947aeb4a74890a70aac9469caa28",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}
