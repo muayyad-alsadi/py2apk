@@ -25,7 +25,7 @@ Verdict: PASS
 ## Verification Results
 
 - `just check`: exit 0. `just lint`: exit 0.
-- `python3 -m unittest discover -s tests`: 339 tests, OK. Before: 320.
+- `python3 -m unittest discover -s tests`: 341 tests, OK. Before: 320.
 - `tests/test_re_stdlib.py` runs the same case tables on the JVM with
   `-Xverify:all` and in CPython 3.15.2, and compares the results. It also
   compiles and type checks a project against the real `android.jar` with
@@ -43,10 +43,11 @@ Verdict: PASS
 - `ripwire . --doc-drift`: `drift="0"`.
 - `sila facts verify`: exit 0, 103 / 103 blocks.
 
-## Found, Not Fixed
+## Found And Fixed After Phase 7
 
-- `finally` does not run when the body of `try` returns. The commit before
-  Phase 7 has the same result.
+- `finally` and `__exit__` did not run on `return`, `break`, and `continue`.
+  Commit `7ab545a` fixes this. `tests/test_try_exits.py` compares each way out
+  with the output of CPython.
 
 ## Not Verified
 
