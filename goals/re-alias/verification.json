@@ -4,25 +4,25 @@
   "level": "L1",
   "outcome": "passed",
   "method": "evidence",
-  "spec_hash": "b9fd03f780a0ffb322d73d945bd6d7b2168b09a7f4e64b74630212c3bddfa222",
+  "spec_hash": "ad2354ef1869a3b4b60ba490389b68d06485ce66a5529f37737449c0f2c02b08",
   "subject": {
     "algorithm": "sha256",
-    "hash": "53310d5d80d0370f8be9b02cd570bc278d981f72a860204f2082b8926d82e478",
+    "hash": "6032ffd117c049dbc261eca517b6171898c70bc3379d0f704ac8a0afa9998652",
     "paths": [
       {
         "path": "Py2APK/compiler_j/base.py",
         "kind": "file",
-        "hash": "c569cf60a50411749c67e8d89193bd4d21895fa354d8ecbda2de65d76008da91"
+        "hash": "456571b08a7a4474858ae39efe0759d3354c120c42154ed4a4701e9eb633850c"
       },
       {
         "path": "Py2APK/compiler_j/indexer.py",
         "kind": "file",
-        "hash": "80d714ab861d6b56dab0850203479dd1d1a7b20f9af5321615394a5db0838f92"
+        "hash": "045740d6a1907066023be25824d74fb81c83fdacc4fb0fe7ddd9b9ba61b53d3d"
       },
       {
         "path": "Py2APK/compiler_j/module.py",
         "kind": "file",
-        "hash": "1b547d843c02b6591fd742c9dc5ec3bd8b592e1e4a86b83bca498e0ecc09d9b9"
+        "hash": "fac7783da9e666b974585500c082d513201e9238cde94f8609bd91731de66d64"
       },
       {
         "path": "Py2APK/stdlib/re.py",
@@ -42,12 +42,12 @@
       {
         "path": "docs/covered.md",
         "kind": "file",
-        "hash": "27bdd47534d8256b91265ffb6c7eb8ff1c570f09e9a7ca37f369b54391eb8f9d"
+        "hash": "cae2a6348bb727f860d1318a0a653ad720ed159a4bc1b3ee00e29570559efb4d"
       },
       {
         "path": "docs/not-covered.md",
         "kind": "file",
-        "hash": "ec83d436eba5cb708fd56a75afb86d687eab05da0ef45b6c45febb7a1b85eb99"
+        "hash": "3ba0b2011d4ae01dcda2f8f654ac0430b408a5e5b09b4323df5dc3f3d1db58b4"
       },
       {
         "path": "go.mod",
@@ -93,6 +93,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "a92097cf5eb9c7f1e171abb5cddcfc23aded351bdaad137a2a7d86cc23e945dc",
-  "verified_at": "2026-12-19T18:00:39Z"
+  "previous": "bddf284a69b3411e2a1fd9e7f5cfcbb43018e82f0f4208dfb49fa41ed5c50007",
+  "verified_at": "2026-12-19T18:30:35Z"
 }
