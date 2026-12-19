@@ -414,6 +414,7 @@ def _alias_catalog(database: Path) -> None:
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        ("java/util/LinkedHashMap", "get", "Ljava/lang/Object;", "Ljava/lang/Object;", 0, "invokevirtual"),
         ("java/lang/Throwable", "getMessage", "", string, 0, "invokevirtual"),
         *_format_runtime_rows(),
         ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),

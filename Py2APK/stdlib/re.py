@@ -671,6 +671,10 @@ class Match:
         self._starts = [matcher.start(i) for i in range(owner.groups + 1)]
         self._ends = [matcher.end(i) for i in range(owner.groups + 1)]
 
+    def __bool__(self) -> bool:
+        """A match is always true, so ``if found:`` tests only for ``None``."""
+        return True
+
     def group(self, index: int = 0) -> str | None:
         start = self.start(index)
         if start < 0:
@@ -695,6 +699,19 @@ class Match:
 
     def end_name(self, name: str) -> int:
         return self.end(self.re._number(name))
+
+    def groupdict(self, default: str | None = None) -> dict[str, str | None]:
+        """Return the text of each named group, or ``default`` without a match."""
+        owner = self.re
+        return {
+            name: self._group_or(number, default)
+            for number, name in enumerate(owner._names)
+            if len(name) > 0
+        }
+
+    def _group_or(self, index: int, default: str | None) -> str | None:
+        text = self.group(index)
+        return default if text is None else text
 
     def expand(self, template: str) -> str:
         return _filled(list(_template_parts(template, self.re)), self)

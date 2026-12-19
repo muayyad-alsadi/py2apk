@@ -318,6 +318,8 @@ signatures use optional `flags=0`, `count=0`, and `maxsplit=0`.
 ## Departures from this design
 
 These points replace the text above. Each one keeps the stated behavior.
+The text above is older than PR #18, which changed the type system. Phase 6 of
+the plan checks its limits again.
 
 - Phase 0 was done before this goal started (commit `3258507`), and it does
   more: `int | None` is a Java `Integer`. It is not rejected. A type such as
@@ -328,6 +330,14 @@ These points replace the text above. Each one keeps the stated behavior.
 - `escape` does not call `Pattern.quote`. The scanner must reject `\Q...\E`,
   so `re.compile(re.escape(x))` would always fail. The text is now the same as
   in CPython.
+- `Match.groupdict(default=None)` ships. The design omits it because `None` had
+  no default, and commit `3258507` changed that. `endpos` keeps its `int`
+  default, as in CPython.
+- `Match.__bool__` ships, so `if found:` compiles.
+- `lastindex` can have the type `int | None` now. It is still omitted, because
+  the Java `Matcher` does not tell which group closed last.
+- `span`, `groups`, `subn`, and `group("name")` are still omitted. Tuple types
+  and `str | int` do not compile after that commit.
 - `sub` uses `replaceAll` only when the replacement has no group. With a group,
   it uses `appendReplacement` for each `count`, because the text of each match
   is different.

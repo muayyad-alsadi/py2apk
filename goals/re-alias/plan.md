@@ -171,3 +171,25 @@ compiler pattern parser. Where the result departs from a task below, see
 - [x] Run `sila facts verify`, write `goals/re-alias/evidence.md` with a
       standalone `Verdict: PASS` line and `## Memory Writes`, commit with
       `[goal: re-alias]`, certify, run `sila goals`, and run `sila handoff`.
+
+## Phase 6 — Follow the new type system (PR #18)
+
+This plan is older than the pull request that changed the type system. This
+phase checks each limit of the plan again, and uses what compiles now.
+
+- [x] Probe each omitted API again: `None` defaults, `int | None`,
+      `dict[K, V]` results, tuple types, and `str | int` parameters.
+- [x] Add `Match.groupdict(default=None)`, because a `str | None` parameter can
+      have the default `None` now. Read `groupdict` and `groupindex` with
+      `.get(name)` into a `str | None` or an `int | None`.
+- [x] Add `Match.__bool__`, so `if found:` and `if not re.match(...)` compile.
+- [x] Run the new idioms with `re` on the JVM: `finditer` in a list and in a
+      dict comprehension and in `enumerate`, `in` on `findall`, a
+      `re.Match | None` field, and `flags |= re.M`.
+- [x] Type check a project that uses the module, with `py2apk check` stubs.
+- [x] Correct the reasons in `facts.md`, `docs/covered.md`, and
+      `docs/not-covered.md`.
+
+These stay out, because the new type system does not have them: `span`,
+`groups`, and `subn` (tuple types), and `group("name")` (`str | int`).
+`lastindex` stays out, because Java does not tell which group closed last.

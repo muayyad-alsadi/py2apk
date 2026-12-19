@@ -338,8 +338,10 @@ def user_of(line: str) -> str | None:
   `groupindex` with `in` or with `.get(name)`:
   `number: int | None = p.groupindex.get("user_name")`.
 - `Match` is a copy of one result: `group(n)`, `start(n)`, `end(n)`,
-  `expand(template)`, `string`, `re`, `pos`, and `endpos`. A group without a
-  match is `None`, and its offsets are `-1`.
+  `expand(template)`, `groupdict(default)`, `string`, `re`, `pos`, and
+  `endpos`. A group without a match is `None`, and its offsets are `-1`.
+- `if found:` is true for a match. `finditer` works in a `for`, in
+  `enumerate`, and in a comprehension.
 - `group_name(name)`, `start_name(name)`, and `end_name(name)` are additions of
   Py2APK. A Java method has one type for each parameter, so `group("name")`
   does not compile.

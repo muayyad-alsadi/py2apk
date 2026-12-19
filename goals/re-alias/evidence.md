@@ -14,20 +14,23 @@ Verdict: PASS
 - `Py2APK/cli_compile.py` writes `re$Match.j`, so a project `Match.py` keeps
   its own output. `Py2APK/cli_stubs.py` links the packaged `re.py` into
   `typings/`, so `py2apk check` knows `group_name`.
+- Phase 6 follows the type system of PR #18, which is newer than the plan. It
+  adds `Match.groupdict` and `Match.__bool__`, and tests the new idioms.
 - "Departures from this design" in `goals/re-alias/facts.md` lists each point
   that is different from the plan, with the reason.
 
 ## Verification Results
 
 - `just check`: exit 0. `just lint`: exit 0.
-- `python3 -m unittest discover -s tests`: 333 tests, OK. Before: 320.
+- `python3 -m unittest discover -s tests`: 335 tests, OK. Before: 320.
 - `tests/test_re_stdlib.py` runs the same case tables on the JVM with
   `-Xverify:all` and in CPython 3.15.2, and compares the results. It also
   compiles and type checks a project against the real `android.jar` with
   `minSdkVersion` 21.
 - One-time random comparison, not in the repository: 2,500 patterns. The JVM
   and CPython rejected the same patterns. 41 results were different, and all
-  41 come from the empty-match rule in `docs/not-covered.md`.
+  41 come from the empty-match rule in `docs/not-covered.md`. This ran before
+  Phase 6, which adds two methods to `Match` and does not change a pattern.
 - `ripwire . --quality-delta`: no gating rows.
 - `ripwire . --doc-drift`: `drift="0"`.
 - `sila facts verify`: exit 0, 101 / 101 blocks.

@@ -301,6 +301,47 @@ def check(text: str) -> str | None:
 """
 
 
+_IDIOMS = """from __future__ import annotations
+import re
+from dataclasses import dataclass
+@dataclass
+class Word:
+    text: str
+    size: int
+class Parser:
+    last: re.Match | None
+    rule: re.Pattern
+    def __init__(self) -> None:
+        self.last = None
+        self.rule = re.compile("[a-z]+")
+    def feed(self, text: str) -> bool:
+        self.last = self.rule.search(text)
+        return self.last is not None
+def main(args: list[str]) -> None:
+    words = [m.group() for m in re.finditer("[a-z]+", "ab c def")]
+    print(len(words))
+    for i, m in enumerate(re.finditer("[a-z]", "xy"), start=1):
+        print(f"{i} {m.group()} {m.start()}")
+    sizes = {m.group(): m.end() - m.start() for m in re.finditer("[a-z]+", "ab c")}
+    print("ab" in sizes)
+    print("c" in re.findall("[a-z]", "abc"))
+    parser = Parser()
+    print(parser.feed("12 ab"))
+    print(parser.feed("12"))
+    flags = re.I
+    flags |= re.M
+    print(flags)
+    made = [Word(m.group(), m.start()) for m in re.finditer("[a-z]+", "ab c")]
+    second = made[1]
+    print(second.text)
+    found = re.search("b", "ab")
+    if found:
+        print(found.start())
+    if not re.match("b", "ab"):
+        print("no match")
+"""
+
+
 class ReCompileTests(unittest.TestCase):
     def test_import_finds_the_packaged_module(self) -> None:
         found = resolve_module("re", Path("absent"))
@@ -382,7 +423,6 @@ class ReCompileTests(unittest.TestCase):
             "two groups": (use + "m.group(1, 2)\n", unknown),
             "span": (use + "m.span()\n", unknown),
             "groups": (use + "m.groups()\n", unknown),
-            "groupdict": (use + "m.groupdict()\n", unknown),
             "subn": (use + "re.subn('a', 'b', 'a')\n", ""),
             "lastindex": (use + "x = m.lastindex\n", ""),
         }
@@ -528,6 +568,51 @@ class ReComparisonTests(unittest.TestCase):
         )
         rows = [_row(*case) for case in cases]
         _run_jvm_case(self, source + _calls("show", rows), expected)
+
+    def test_groupdict_and_groupindex(self) -> None:
+        pattern, text = "(?P<first_name>a)(?P<b>x)?(c)", "ac"
+        found = re.search(pattern, text)
+        assert found is not None
+        expected = [
+            _shown(found.groupdict().get("first_name")),
+            _shown(found.groupdict().get("b")),
+            _shown(found.groupdict("none").get("b")),
+            str("c" in found.groupdict()).lower(),
+            str(found.re.groupindex.get("b")),
+        ]
+        source = _HEAD + _SHOW + (
+            "def main(args: list[str]) -> None:\n"
+            f"    p = re.compile({pattern!r})\n"
+            f"    m = p.search({text!r})\n"
+            "    if m is None:\n"
+            "        return\n"
+            "    first: str | None = m.groupdict().get('first_name')\n"
+            "    missing: str | None = m.groupdict().get('b')\n"
+            "    filled: str | None = m.groupdict('none').get('b')\n"
+            "    number: int | None = p.groupindex.get('b')\n"
+            "    print(shown(first))\n"
+            "    print(shown(missing))\n"
+            "    print(shown(filled))\n"
+            "    print('c' in m.groupdict())\n"
+            "    print(number)\n"
+        )
+        _run_jvm_case(self, source, expected)
+
+    def test_typed_python_idioms(self) -> None:
+        expected = [
+            "3",
+            "1 x 0",
+            "2 y 1",
+            "true",
+            "true",
+            "true",
+            "false",
+            "10",
+            "c",
+            "1",
+            "no match",
+        ]
+        _run_jvm_case(self, _IDIOMS, expected)
 
     def test_flags_names_errors_and_escape(self) -> None:
         special = "a.b*c[d]{e}(f)^$|\\ \t\n-&~#_\u00e9\U0001f600/"

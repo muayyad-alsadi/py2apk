@@ -199,7 +199,8 @@ These parts of `re` do not compile:
 
 - `span`, `groups`, `subn`, and `findall` with more than one group, because
   they need a tuple. `findall` raises `re.error`. Use `finditer`.
-- `groupdict`, `lastindex`, `lastgroup`, `template`, and `purge`.
+- `lastindex` and `lastgroup`, because Java does not tell which group closed
+  last. `template` and `purge`.
 - `group("name")`, `group(1, 2)`, and `found[1]`. Use `group_name("name")`.
 - A function as the replacement, `bytes`, and a compiled `Pattern` as the first
   argument of a module function. Call the method of the `Pattern`.
