@@ -376,6 +376,8 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/AutoCloseable", "close", "", "V", 0, "invokeinterface"),
         ("java/lang/Integer", "parseInt", string, "I", 1, "invokestatic"),
         ("java/lang/Integer", "valueOf", "I", "Ljava/lang/Integer;", 1, "invokestatic"),
+        ("java/lang/Float", "valueOf", "F", "Ljava/lang/Float;", 1, "invokestatic"),
+        ("java/lang/Boolean", "valueOf", "Z", "Ljava/lang/Boolean;", 1, "invokestatic"),
         ("java/lang/Float", "parseFloat", string, "F", 1, "invokestatic"),
         ("java/lang/Double", "parseDouble", string, "D", 1, "invokestatic"),
         ("java/lang/Double", "valueOf", "D", "Ljava/lang/Double;", 1, "invokestatic"),
@@ -414,12 +416,15 @@ def _alias_catalog(database: Path) -> None:
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        ("java/util/LinkedHashMap", "get", "Ljava/lang/Object;", "Ljava/lang/Object;", 0, "invokevirtual"),
+        ("java/lang/Throwable", "getMessage", "", string, 0, "invokevirtual"),
         *_format_runtime_rows(),
         ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     )
     _ = connection.executemany(
         "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
         (
+            ("java/lang/Exception", "java/lang/Throwable", 0),
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
             ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
             ("java/util/Locale", "java/lang/Object", 0),

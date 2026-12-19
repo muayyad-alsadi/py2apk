@@ -45,9 +45,9 @@ from Py2APK.compiler_j.types import (
     LocalType,
     _array_descriptor,
     _constant_annotation_descriptor,
-    _dataclass_default_constant,
     _dataclass_default_message,
     _descriptor,
+    _field_default,
     _function_type,
     _internal_name,
     _is_dataclass_def,
@@ -57,10 +57,12 @@ from Py2APK.compiler_j.types import (
     _list_element,
     _MethodSignature,
     _module_constant_literal,
+    _optional_member,
     _parameter_default_map,
     _project_constructor,
     _return_opcode,
     _super_receiver,
+    _unboxed,
     math_method,
 )
 
@@ -118,6 +120,17 @@ def _super_init_error(
         if child is not allowed:
             return child, _SUPER_INIT_PLACEMENT
     return None
+
+
+def _optional_fields(node: ast.ClassDef) -> set[str]:
+    """Return the names of the fields that have the type ``T | None``."""
+    return {
+        item.target.id
+        for item in node.body
+        if isinstance(item, ast.AnnAssign)
+        and isinstance(item.target, ast.Name)
+        and _optional_member(item.annotation) is not None
+    }
 
 
 def _json_getter(descriptor: str) -> tuple[str, str, bool]:
@@ -362,8 +375,53 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         ast.Import: "_import_statement",
         ast.ImportFrom: "_import_statement",
     }
-    EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {ast.Name: "_load_name"}
-    TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {ast.Name: "_type_of_name"}
+    EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
+        ast.Name: "_load_name",
+        ast.NamedExpr: "_named_value",
+    }
+    TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {
+        ast.Name: "_type_of_name",
+        ast.NamedExpr: "_type_of_named",
+    }
+
+    def _named_value(self, node: ast.NamedExpr) -> str:
+        """Store the value of ``name := value``, and leave it on the stack."""
+        target = node.target
+        sink = self.list_sink
+        descriptor = self._assigned_value(
+            target, node.value, self._held_number(target)
+        )
+        self.list_sink = sink
+        self._record_promise_store(target, node.value, descriptor, None)
+        self._record_async_store(target, node.value, descriptor, None)
+        self._store(target, descriptor)
+        return self._load_name(ast.copy_location(ast.Name(target.id), target))
+
+    def _type_of_named(self, node: ast.NamedExpr) -> str:
+        """Return the type, and reserve the local for the code that reads it."""
+        target = node.target
+        grows = isinstance(node.value, ast.List) and target.id in self.mutable_lists
+        descriptor = self._type_of(node.value)
+        if target.id in self.locals:
+            return self._type_of_name(target)
+        if descriptor in {"V", "lambda"}:
+            raise self.error(node, "the value of := needs a value type")
+        self._check_new_local(target)
+        if grows and descriptor.startswith("["):
+            descriptor = f"arraylist:{descriptor[1:]}"
+        self._track_local_list(target, descriptor)
+        _ = self._new_local(target.id, _jvm_descriptor(descriptor))
+        return descriptor
+
+    def _check_new_local(self, target: ast.Name) -> None:
+        if target.id not in self.locals and target.id in self.imported_constants:
+            raise self.error(target, f"cannot reassign constant {target.id!r}")
+
+    def _new_local(self, name: str, stored: str) -> tuple[int, str]:
+        local = (self.next_local, stored)
+        self.locals[name] = local
+        self.next_local += 2 if stored in {"D", "J"} else 1
+        return local
 
     def _import_statement(self, _node: ast.Import | ast.ImportFrom) -> None:
         """An import statement emits no instructions; names bind at module level."""
@@ -1159,7 +1217,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 owner=self.class_internal,
                 parameter_names=("text",),
             )
-            self._emit_dataclass_from_json(dc_fields, dc_defaults)
+            self._emit_dataclass_from_json(
+                dc_fields, dc_defaults, _optional_fields(node)
+            )
             self.project[self.class_internal] = LocalType(
                 self.class_internal,
                 None,
@@ -1197,7 +1257,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if name in self.fields:
             raise self.error(item, f"duplicate dataclass field {name!r}")
         descriptor = self._annotation(item.annotation)
-        if descriptor not in _DATACLASS_FIELD_TYPES:
+        if _unboxed(descriptor) not in _DATACLASS_FIELD_TYPES:
             raise self.error(
                 item.annotation, f"unsupported dataclass field type {descriptor}"
             )
@@ -1208,7 +1268,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 )
             self.fields[name] = descriptor
             return seen_default
-        default = _dataclass_default_constant(item.value, descriptor)
+        default = _field_default(item, descriptor)
         if default is None:
             raise self.error(item.value, _dataclass_default_message(name))
         self.fields[name] = descriptor
@@ -1238,6 +1298,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self,
         dc_fields: list[tuple[str, str]],
         dc_defaults: dict[str, ast.Constant],
+        optional: set[str],
     ) -> None:
         params = "".join(descriptor for _, descriptor in dc_fields)
         stack_limit = max(4, len(dc_fields) + 4)
@@ -1256,7 +1317,13 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.lines.append(f"    new {self.class_internal}")
         self.lines.append("    dup")
         for name, descriptor in dc_fields:
-            self._emit_json_field_read(name, descriptor, dc_defaults.get(name))
+            saved = self.instructions
+            self.instructions = []
+            self._emit_json_field_read(
+                name, descriptor, dc_defaults.get(name), name in optional
+            )
+            self.lines.extend(self.instructions)
+            self.instructions = saved
         self.lines.append(
             f"    invokespecial {self.class_internal}/<init>({params})V"
         )
@@ -1264,53 +1331,50 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.lines.append(".end method")
         self.lines.append("")
 
+    def _emit_json_call(self, name: str, method: str, result: str) -> None:
+        self._instruction("aload_1")
+        self._instruction(f"ldc {json.dumps(name)}")
+        self._instruction(f"invokevirtual {_JSON_OBJECT}/{method}({_STRING}){result}")
+
+    def _emit_json_get(self, name: str, descriptor: str) -> None:
+        """Push the value of a key. Java raises an error when it is missing."""
+        number = _unboxed(descriptor)
+        getter, result, needs_d2f = _json_getter(number)
+        self._emit_json_call(name, getter, result)
+        if needs_d2f:
+            self._instruction("d2f")
+        _ = self._widen(number, descriptor)
+
     def _emit_json_field_read(
         self,
         name: str,
         descriptor: str,
         default: ast.Constant | None,
+        optional: bool,
     ) -> None:
-        key = json.dumps(name)
-        getter, ret_desc, needs_d2f = _json_getter(descriptor)
-        if default is None:
-            self.lines.append("    aload_1")
-            self.lines.append(f"    ldc {key}")
-            self.lines.append(
-                f"    invokevirtual {_JSON_OBJECT}/{getter}({_STRING}){ret_desc}"
-            )
-            if needs_d2f:
-                self.lines.append("    d2f")
+        """Push the value of a key, its default, or ``None`` for ``T | None``."""
+        if default is None and not optional:
+            self._emit_json_get(name, descriptor)
             return
-        default_label = self._label("json_default")
-        done_label = self._label("json_done")
-        self.lines.append("    aload_1")
-        self.lines.append(f"    ldc {key}")
-        self.lines.append(
-            f"    invokevirtual {_JSON_OBJECT}/has({_STRING})Z"
-        )
-        self.lines.append(f"    ifeq {default_label}")
-        self.lines.append("    aload_1")
-        self.lines.append(f"    ldc {key}")
-        self.lines.append(
-            f"    invokevirtual {_JSON_OBJECT}/isNull({_STRING})Z"
-        )
-        self.lines.append(f"    ifne {default_label}")
-        self.lines.append("    aload_1")
-        self.lines.append(f"    ldc {key}")
-        self.lines.append(
-            f"    invokevirtual {_JSON_OBJECT}/{getter}({_STRING}){ret_desc}"
-        )
-        if needs_d2f:
-            self.lines.append("    d2f")
-        self.lines.append(f"    goto {done_label}")
-        self.lines.append(f"{default_label}:")
-        saved = self.instructions
-        self.instructions = []
-        _ = self._constant(default)
-        constant_lines = self.instructions
-        self.instructions = saved
-        self.lines.extend(constant_lines)
-        self.lines.append(f"{done_label}:")
+        value = self._label("json_value")
+        missing = self._label("json_default")
+        null = self._label("json_null")
+        done = self._label("json_done")
+        self._emit_json_call(name, "has", "Z")
+        self._instruction(f"ifeq {value if default is None else missing}")
+        self._emit_json_call(name, "isNull", "Z")
+        self._instruction(f"ifne {null if optional else missing}")
+        self._instruction(f"{value}:", indented=False)
+        self._emit_json_get(name, descriptor)
+        self._instruction(f"goto {done}")
+        if default is not None:
+            self._instruction(f"{missing}:", indented=False)
+            _ = self._expression_as(default, descriptor)
+            self._instruction(f"goto {done}")
+        if optional:
+            self._instruction(f"{null}:", indented=False)
+            self._instruction("aconst_null")
+        self._instruction(f"{done}:", indented=False)
 
     def _bind_generators(
         self, functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
@@ -1720,8 +1784,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         )
 
     def _store_name(self, target: ast.Name, descriptor: str, stored: str) -> None:
-        if target.id not in self.locals and target.id in self.imported_constants:
-            raise self.error(target, f"cannot reassign constant {target.id!r}")
+        self._check_new_local(target)
         self._track_local_list(target, descriptor)
         local = self.locals.get(target.id)
         if local is not None:
@@ -1729,9 +1792,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             if stored == "null" and local[1].startswith(("L", "[")):
                 stored = local[1]
         if local is None:
-            local = (self.next_local, stored)
-            self.locals[target.id] = local
-            self.next_local += 2 if stored in {"D", "J"} else 1
+            local = self._new_local(target.id, stored)
         elif local[1] != stored:
             raise self.error(
                 target,

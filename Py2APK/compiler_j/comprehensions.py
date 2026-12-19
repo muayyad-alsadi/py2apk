@@ -213,6 +213,8 @@ class _ComprehensionsMixin(_CompilerBase):
                 if clause.is_async:
                     raise self.error(node, "async comprehensions are unsupported")
                 self._preview_target(clause.target, clause.iter)
+                for test in clause.ifs:
+                    self._declare_named(test)
             types = tuple(self._type_of(item) for item in items)
         for item, found in zip(items, types, strict=True):
             if found in {"null", "lambda", "V"}:

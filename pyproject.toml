@@ -64,6 +64,7 @@ max-complexity = 20
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ARG"]
 "Py2APK/stdlib/py2apk.py" = ["A001", "ARG001"]
+"Py2APK/stdlib/re.py" = ["A001", "E741"]
 "ty-stubs/**" = ["A001"]
 "Py2APK/cli_*.py" = ["T201", "S603"]
 "Py2APK/jar_index.py" = ["S608"]

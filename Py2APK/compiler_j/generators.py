@@ -157,9 +157,16 @@ def _uses_super(node: ast.AST) -> bool:
     return False
 
 
+def _named_targets(node: ast.AST) -> set[str]:
+    """Return the names that ``:=`` stores in the body of a lambda."""
+    return {
+        child.target.id for child in ast.walk(node) if isinstance(child, ast.NamedExpr)
+    }
+
+
 def _loaded_names(node: ast.AST, bound: set[str]) -> list[str]:
     if isinstance(node, ast.Lambda):
-        inner = set(bound)
+        inner = bound | _named_targets(node.body)
         inner.update(arg.arg for arg in node.args.args)
         return _loaded_names(node.body, inner)
     if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):

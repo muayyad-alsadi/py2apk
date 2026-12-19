@@ -657,7 +657,8 @@ class _CollectionsMixin(_CompilerBase):
             raise self.error(node, "this list is an array and cannot be changed")
         self._instruction(f"aload {local[0]}")
         produced = self._expression_as(node.args[0], element)
-        if produced != element:
+        null = produced == "null" and element.startswith(("L", "["))
+        if produced != element and not null:
             raise self.error(
                 node.args[0], f"append has type {produced}, expected {element}"
             )
@@ -716,8 +717,13 @@ class _CollectionsMixin(_CompilerBase):
         appends: set[str] = set()
         captured: set[str] = set()
         escapes: list[tuple[ast.Call, str]] = []
+        named: list[ast.stmt] = [
+            ast.Assign([node.target], node.value)
+            for node in ast.walk(ast.Module(body=statements, type_ignores=[]))
+            if isinstance(node, ast.NamedExpr)
+        ]
         self._note_list_assignments(
-            statements, origins, literals, field_names, field_lists
+            named + statements, origins, literals, field_names, field_lists
         )
         self._note_list_uses(statements, origins, appends, captured, escapes)
         mutable: set[str] = set()

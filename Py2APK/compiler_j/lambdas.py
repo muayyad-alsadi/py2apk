@@ -10,6 +10,7 @@ from Py2APK.classfile import parameter_descriptors
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.generators import (
     _loaded_names,
+    _named_targets,
 )
 from Py2APK.compiler_j.types import (
     _STRING,
@@ -475,7 +476,7 @@ class _LambdasMixin(_CompilerBase):
 
         A function, a class, or a constant of a module is not a capture.
         """
-        loaded = _loaded_names(node.body, bound)
+        loaded = _loaded_names(node.body, bound | _named_targets(node.body))
         for name in loaded:
             if name not in self.locals and not self._is_module_name(name):
                 raise self.error(node, f"unknown local {name!r}")
@@ -591,6 +592,8 @@ class _LambdasMixin(_CompilerBase):
         saved_lists = dict(self.list_elements)
         saved_async = self.in_async
         self.in_async = False
+        for name in _named_targets(node.body):
+            _ = self.locals.pop(name, None)
         try:
             for name, descriptor in zip(names, param_types, strict=True):
                 self.locals[name] = (0, _jvm_descriptor(descriptor))
@@ -940,8 +943,10 @@ def _walk_assignments(
         for child in (*node.body, *node.orelse):
             _walk_assignments(child, in_loop=True, counts=counts, looped=looped)
         return
+    if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+        in_loop = True
     if isinstance(node, ast.While):
-        _walk_assignments(node.test, in_loop=in_loop, counts=counts, looped=looped)
+        _walk_assignments(node.test, in_loop=True, counts=counts, looped=looped)
         for child in (*node.body, *node.orelse):
             _walk_assignments(child, in_loop=True, counts=counts, looped=looped)
         return
@@ -955,7 +960,7 @@ def _walk_assignments(
         if node.value is not None:
             _walk_assignments(node.value, in_loop=in_loop, counts=counts, looped=looped)
         return
-    if isinstance(node, ast.AugAssign):
+    if isinstance(node, ast.AugAssign | ast.NamedExpr):
         _note_targets(node.target, in_loop=in_loop, counts=counts, looped=looped)
         _walk_assignments(node.value, in_loop=in_loop, counts=counts, looped=looped)
         return
