@@ -39,11 +39,13 @@ Verdict: PASS
 
 ## Memory Writes
 
+`sila prime` ran at 2026-12-19T20:26:11+03:00.
+
 ```json
 {
   "schema": "sila/memory-writes/v1",
   "goal_slug": "re-alias",
-  "prime": {"ran": true, "at": "2026-12-19T20:26:11+03:00"},
+  "prime": {"ran": true},
   "recall": [
     {"query": "Python re java.util.regex", "matches": 5},
     {"query": "return None reference type", "matches": 5},

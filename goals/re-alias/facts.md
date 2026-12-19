@@ -345,3 +345,5 @@ These points replace the text above. Each one keeps the stated behavior.
 
 ## Git Pin Points
 - goal claimed: `86c81b5`
+- goal first verification passed: `056ced4`
+- goal last verification passed: `056ced4`

@@ -1,0 +1,97 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "re-alias",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "36f6e5181b1d06c867c7495878ae9f1b41b311ab31d0462fbc584f4d797fca9a",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "e970c59a759750dd4e8a6edcdea33d4d8bd3790dd8af42249dcf4ccd713c8ac8",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/base.py",
+        "kind": "file",
+        "hash": "c569cf60a50411749c67e8d89193bd4d21895fa354d8ecbda2de65d76008da91"
+      },
+      {
+        "path": "Py2APK/compiler_j/indexer.py",
+        "kind": "file",
+        "hash": "80d714ab861d6b56dab0850203479dd1d1a7b20f9af5321615394a5db0838f92"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "1b547d843c02b6591fd742c9dc5ec3bd8b592e1e4a86b83bca498e0ecc09d9b9"
+      },
+      {
+        "path": "Py2APK/stdlib/re.py",
+        "kind": "file",
+        "hash": "dd4e3d961ffcda063958d6f99fcb6157a93dde5f496247754db4cc7ca9233d22"
+      },
+      {
+        "path": "Py2APK/stdlib_cache.py",
+        "kind": "file",
+        "hash": "48a8dd7f1943c211c71a8d5c5e93290a1a9c6ad73d2f11d19554aa87173e0d8d"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "d7dc1c0f7a522c64c54fd0ef368f9b417606fbb468dbe4f9e25733b0ab8255b1"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "c6697566cfe42b68d85e8079b28488d06f10fa211ab4205da6b0e53bfcb75575"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "0710a3faf358fc197560ee1873f822c2a803cff71e20f82480a73e0812e65755"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/test_re_stdlib.py",
+        "kind": "file",
+        "hash": "c398987717d0ee976d7e5a723a526385149a43172e14fe2bdd07e861dbfa94c1"
+      },
+      {
+        "path": "ty-stubs/java/lang.pyi",
+        "kind": "file",
+        "hash": "cd52186a285786ba8b2ba792b9022a176b932563c2ea1984c1c38dd0543e18b1"
+      },
+      {
+        "path": "ty-stubs/java/util/regex.pyi",
+        "kind": "file",
+        "hash": "dc308fafb77a8a15920d0947c555414a51800c780477ffafa2c787a0cf5a126e"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.4",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.2",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-19T17:47:49Z"
+}

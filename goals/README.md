@@ -29,18 +29,9 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 ## Summary
 - **Total Goals**: 11
 - 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🔵 **In Progress (Claimed)**: 1
-- 🟢 **Implemented**: 10 (0 verified 📜, 10 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 11 (1 verified 📜, 10 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 174/198 completed (87%)
-
----
-
-## 🔵 In Progress (Claimed Goals)
-
-| Goal Package | Tier | Mode | Agent | Status & Note | Started |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`re-alias`](re-alias/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@agent` | in progress | 0s ago |
+- 📋 **Execution Tasks Progress**: 198/198 completed (100%)
 
 ---
 
@@ -57,4 +48,5 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`format-specs`](format-specs/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c5421f2` |
 | [`async-await-trivial`](async-await-trivial/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4b1d03f` |
 | [`r8-jar`](r8-jar/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `5bc7637` |
+| [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `4010ebd` |
 | [`async-await-advanced`](async-await-advanced/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `9e3166c` |

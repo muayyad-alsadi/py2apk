@@ -1,0 +1,24 @@
+{
+  "goal_slug": "re-alias",
+  "certified_at": "2026-12-19T17:47:49.178806634Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/re-alias/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "facts_passed": 1,
+  "facts_total": 1,
+  "evidence_kind": "review_document",
+  "commit_sha": "4010ebde5e4bd72d13f7d81a8c999a26f7567bbc",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}
