@@ -7,7 +7,7 @@
   "spec_hash": "d07b3ce4c73c066c9ec90641223320dc65f33c53e20fdb442b2972eaeb6f4f3a",
   "subject": {
     "algorithm": "sha256",
-    "hash": "28fbf51225e6e65dbbd05176ece13167c0ce960e838bf4ce2697d6c94df7fa6b",
+    "hash": "59ba3e2e87292d0dac3d8c5809f130b6f3403d26339d68bc04a1d8ed6e4740ae",
     "paths": [
       {
         "path": "Py2APK/compiler_j/base.py",
@@ -37,7 +37,7 @@
       {
         "path": "ROADMAP.md",
         "kind": "file",
-        "hash": "09885760bc2e178d29d615a27a2895889f01a1bfd597edefb63acc516bdc338a"
+        "hash": "d19e2945547aa4c78304c8e6f159213beaacde8045b752c2e510435a0f702453"
       },
       {
         "path": "docs/covered.md",
@@ -47,7 +47,7 @@
       {
         "path": "docs/not-covered.md",
         "kind": "file",
-        "hash": "8dffd07c732acde273f1227ae7eda047e87c464965fc3aa68cfe7fb19c6805a7"
+        "hash": "46a37a75df836def52f723d7c67c45b79093593a8231bf0be85d9f4371179385"
       },
       {
         "path": "go.mod",
@@ -93,6 +93,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "34508cb4377c409762488bb14480ef58e1f67ba07038f9065d7b14d79e376ba9",
-  "verified_at": "2026-12-19T21:58:33Z"
+  "previous": "e8d1e29e88e98f6491b3323ca2ff2773d03781aad6b33a8e8313fafe8febc856",
+  "verified_at": "2026-12-19T22:10:01Z"
 }
