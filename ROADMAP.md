@@ -242,7 +242,8 @@ backed by `function-defaults`), `read`, `headers.get`,
 `status`/`getcode`, `url`/`geturl`, `close`, and `with`. The remaining
 follow-up slice is `urllib-errors` (`URLError` / `HTTPError`).
 
-The weather sample may keep OkHttp. That is an authored dependency, not
+The `weather_okhttp_gson` template keeps OkHttp and Gson, because it shows
+how to add a Java library. That is an authored dependency, not
 the compiler's translation of `urllib` or `socket`.
 
 ## Pure Python, later
@@ -280,9 +281,8 @@ or `pprint`.
 the interface method whose argument count matches, such as `Runnable`,
 `OnClickListener`, or `TextWatcher.afterTextChanged`. The other methods
 on that interface return immediately. A Java statement lambda
-(`() -> { ... }`) is still a named class, which is what
-`WeatherCallback` is: `onResponse` and `onFailure` both take two
-arguments. `Executors` and `Handler` need no alias. They are
+(`() -> { ... }`) is still a named class. `okhttp3.Callback` also needs
+a named class: `onResponse` and `onFailure` both take two arguments. `Executors` and `Handler` need no alias. They are
 `java.util.concurrent` and `android.os` calls once a `Runnable` exists.
 
 ```python
@@ -326,8 +326,8 @@ numbers is rejected. `fetchUser`'s `try` is
 blocked because there is no `.catch` yet. Python
 `except Exception as error` will become
 `.catch java/lang/Exception from start to end using handler`. The
-success and failure objects stay named classes, same as
-`WeatherCallback.onResponse` and `onFailure`.
+success and failure methods stay in a named class, like `onResponse` and
+`onFailure` of `okhttp3.Callback`.
 
 ## Callback is not a with statement
 
@@ -359,7 +359,9 @@ client.newCall(request).enqueue(
 
 That would lower an interface with two methods. A `lambda` still
 cannot hold `if` or several statements, so a real response body stays
-the named `WeatherCallback` class.
+a named class that implements `Callback`. The `weather_okhttp_gson`
+template does not need one: an `async def` calls `execute()` on a worker
+thread.
 
 ```python
 self.executor.execute(lambda: self.mainHandler.post(

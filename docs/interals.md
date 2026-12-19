@@ -133,7 +133,7 @@ It does not write or read `r8.pro`, ignores `proguard-rules.pro`, and writes
 no mapping file. So a broken keep rule cannot stop a debug build.
 Debug keeps all library code, also code that names a class that is not in the
 project. `--map-diagnostics:MissingDefinitionsDiagnostic error warning` makes
-that a warning. Without it, the `weather` template does not build in debug.
+that a warning. Without it, the `weather_okhttp_gson` template does not build in debug.
 
 In release, a missing class that the app can reach is an error. R8 9.4.24 reads
 `META-INF/proguard/*.pro` from each dependency jar, also with

@@ -895,6 +895,11 @@ class _CompilerCore:
     ) -> str:
         raise NotImplementedError((owner, name, arguments, static))
 
+    def _method_reference_lambda(
+        self, node: ast.Attribute, parameters: tuple[str, ...], result: str
+    ) -> ast.Lambda:
+        raise NotImplementedError((node, parameters, result))
+
     def _hold_temp(self, descriptor: str) -> str:
         raise NotImplementedError(descriptor)
 

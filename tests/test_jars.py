@@ -17,7 +17,6 @@ from unittest import mock
 
 import defusedxml.ElementTree as ET
 
-from Py2APK import cli
 from Py2APK.classfile import parse_class
 from Py2APK.cli_check import check_project
 from Py2APK.cli_compile import compile_project
@@ -722,32 +721,80 @@ def _fixture(database: Path) -> None:
     connection.close()
 
 
+_CATALOG_ACTIVITY = """\
+from android.app import Activity, AlertDialog
+from android.content import Context
+from android.location import LocationManager
+from android.os import Bundle
+from android.widget import Button, EditText, LinearLayout
+from okhttp3 import OkHttpClient, Request
+
+from .Reply import Reply
+
+
+class Main(Activity):
+    def onCreate(self, state: Bundle) -> None:
+        super().onCreate(state)
+        name = EditText(self)
+        name.addTextChangedListener(lambda text: self.greet(f"Hello, {text}"))
+        button = Button(self)
+        button.setOnClickListener(lambda _view: self.fetch())
+        layout = LinearLayout(self)
+        layout.setOrientation(LinearLayout.VERTICAL)
+        layout.addView(name)
+        layout.addView(button)
+        self.setContentView(layout)
+        manager: LocationManager = self.getSystemService(Context.LOCATION_SERVICE)
+
+    def greet(self, text: str) -> None:
+        AlertDialog.Builder(self).setTitle(text).setPositiveButton("OK", None).show()
+
+    def fetch(self) -> None:
+        request = Request.Builder().url("https://example.com").build()
+        OkHttpClient().newCall(request).enqueue(Reply(self))
+"""
+
+_CATALOG_CALLBACK = """\
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from com.google.gson import JsonParser
+from java.io import IOException
+from okhttp3 import Call, Callback, Response
+
+if TYPE_CHECKING:
+    from .Main import Main
+
+
+class Reply(Callback):
+    activity: Main
+
+    def __init__(self, activity: Main) -> None:
+        self.activity = activity
+
+    def onFailure(self, _call: Call, _error: IOException) -> None:
+        self.activity.greet("failed")
+
+    def onResponse(self, _call: Call, response: Response) -> None:
+        reply = JsonParser.parseString(response.body().string()).getAsJsonObject()
+        self.activity.greet(reply.get("name").getAsString())
+"""
+
+
 class CatalogCompileTests(unittest.TestCase):
-    def test_compiles_helloworld_and_weather_from_fixture(self) -> None:
+    def test_compiles_an_activity_and_a_callback_from_fixture(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for template, package, name in (
-                ("helloworld", "com.example.helloworld", "Hello"),
-                ("weather", "com.example.myweather", "My First Weather App"),
-            ):
-                destination = root / template
-                status = cli.main(
-                    [
-                        "init",
-                        "--template",
-                        template,
-                        "--pkg",
-                        package,
-                        "--name",
-                        name,
-                        str(destination),
-                    ]
-                )
-                self.assertEqual(status, 0)
-                _fixture(destination / "jars.db")
-                compile_status = compile_project(destination)
-                self.assertEqual(compile_status, 0, template)
-                self.assertTrue((destination / ".py2apk/j").rglob("*.j"))
+            package = root / "src" / "demo"
+            package.mkdir(parents=True)
+            _ = (package / "Main.py").write_text(_CATALOG_ACTIVITY, encoding="utf-8")
+            _ = (package / "Reply.py").write_text(_CATALOG_CALLBACK, encoding="utf-8")
+            _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _fixture(root / "jars.db")
+            self.assertEqual(compile_project(root), 0)
+            activity = (root / ".py2apk/j/demo/Main.j").read_text(encoding="utf-8")
+            self.assertIn("invokeinterface okhttp3/Call/enqueue(Lokhttp3/Callback;)V 2", activity)
 
 
 class DexSelectionTests(unittest.TestCase):

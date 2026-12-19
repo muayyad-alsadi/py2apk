@@ -22,5 +22,17 @@ Search, the profile, and Menu sit on the action bar. Settings has a
 switch, a theme dropdown, a calendar, a system-settings intent, and a
 file picker. Sending mail posts a `Handler` message and a broadcast.
 
-The subset has no `for` loop, so each letter is written out. `py2apk
-compile` is what decides the app builds.
+## The files
+
+| File | Python that it shows |
+| --- | --- |
+| `letters.py` | `@dataclass` with a default and a method, a generator |
+| `widgets.py` | Functions with defaults and keywords |
+| `pictures.py` | `with`, `closing`, and a `@contextmanager` |
+| `actions.py` | Constants, and a function that uses them |
+| `mail_handler.py`, `mail_receiver.py` | A callback in a `Callable` field |
+| `main_activity.py` | `async def`, `json.dumps`, f-strings, tuple loops |
+| `letter_activity.py` | `Letter.from_json` |
+
+An activity file holds only its class. The constants and the functions
+are in other files.

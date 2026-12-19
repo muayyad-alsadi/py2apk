@@ -304,14 +304,18 @@ def use() -> None:
 `@contextmanager` is the one decorator that compiles. The function
 yields once. Code before the yield is `__enter__`. Code after it,
 including a `finally`, is `__exit__`. `with` receives the yielded value.
+The return annotation is `Iterator[T]`, as in Python, or the yielded type
+`T` itself. A local that is set before the yield is not known after it.
+Pass such a value as a parameter.
 
 ```python
+from collections.abc import Iterator
 from contextlib import contextmanager, closing, nullcontext, suppress
 from java.lang import AutoCloseable
 from py2apk import Error
 
 @contextmanager
-def resource() -> int:
+def resource() -> Iterator[int]:
     try:
         yield 1
     finally:
@@ -492,14 +496,23 @@ It does not repeat it only because `deps.txt` changed.
 from __future__ import annotations
 from typing import TYPE_CHECKING
 from android.view import View
+from .letters import PREFIX, Letter, titles
 from .WeatherCallback import WeatherCallback
 
 if TYPE_CHECKING:
     from .MainActivity import MainActivity
 ```
 
-A relative import names the one class in that module. `TYPE_CHECKING`
-blocks hold imports only.
+A relative import names classes, functions, and constants of a file in the
+same package. The file name can differ from the class name.
+
+A file that has a function or a constant is a module. Its classes are
+below the module name: `demo/letters/Letter`. The class of any other file
+is directly in the package: `demo/Notice`. Thus the file of an activity
+holds only its class. If not, the name `.MainActivity` in
+`AndroidManifest.xml` does not match.
+
+`TYPE_CHECKING` blocks hold imports only.
 
 ## Locals, casts, and conditions
 
@@ -709,8 +722,8 @@ the method Java calls is `run`. The Python below is the same call.
 from `Looper.getMainLooper()` and that thread is the UI thread.
 
 Pass the method itself when its arguments match. `run` takes nothing
-after `self`, so `show_loaded` matches and `load_weather` does not:
-`load_weather` still needs a `url`. The `lambda` is the function
+after `self`, so the first method below matches and `load_weather` does
+not: `load_weather` still needs a `url`. The `lambda` is the function
 written at the call.
 
 ```python
@@ -974,6 +987,27 @@ def use(n: int) -> int:
 `direct` is `Callable[[], int]`. `added` closes over `n`. `square` is
 passed as a value and called inside `apply`. `Thread(target=fn)` stays
 rejected.
+
+A class can keep a function in a field and call it as `self.on_text(text)`.
+A method of `self` is also a function value for a `Callable` parameter:
+
+```python
+class Notice:
+    on_text: Callable[[str], None]
+
+    def __init__(self, on_text: Callable[[str], None]) -> None:
+        self.on_text = on_text
+
+    def send(self, text: str) -> None:
+        self.on_text(text)
+
+class Screen:
+    def show(self, text: str) -> None:
+        print(text)
+
+    def run(self) -> None:
+        Notice(self.show).send("hello")
+```
 
 ## map, filter, and sorted
 

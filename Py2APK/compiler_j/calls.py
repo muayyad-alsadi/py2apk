@@ -1150,6 +1150,10 @@ class _CallsMixin(_CompilerBase):
             raise self.error(node, "suppress is only supported in with")
         if self._names_imported(node.func, _JSON_DUMPS):
             return self._emit_json_dumps(node)
+        if isinstance(node.func, ast.Attribute):
+            called = _dispatch_named_call(self, node, emit=True)
+            if called is not None:
+                return called
         if (
             isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
@@ -1303,6 +1307,10 @@ class _CallsMixin(_CompilerBase):
         if self._names_imported(node.func, _JSON_DUMPS):
             _ = self._json_dumps_plan(node)
             return _STRING
+        if isinstance(node.func, ast.Attribute):
+            called = _dispatch_named_call(self, node, emit=False)
+            if called is not None:
+                return called
         if (
             isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
@@ -1642,6 +1650,15 @@ class _CallsMixin(_CompilerBase):
         if isinstance(argument, ast.Lambda) and _is_function_type(wanted):
             _ = self._emit_function_lambda(argument, wanted)
             return
+        function = _parse_function_type(wanted)
+        if (
+            function is not None
+            and isinstance(argument, ast.Attribute)
+            and self._is_method_reference(argument)
+        ):
+            bound = self._method_reference_lambda(argument, function[1], function[2])
+            _ = self._emit_function_lambda(bound, wanted)
+            return
         if isinstance(argument, ast.Lambda) or self._is_method_reference(argument):
             self._emit_listener(argument, wanted)
             return
@@ -1751,21 +1768,27 @@ def _lower_super_call(
     return signature.result
 
 
-def _local_function_signature(
+def _function_value_signature(
     compiler: _CompilerBase, node: ast.Call
 ) -> tuple[str, tuple[str, ...], str] | None:
-    if not isinstance(node.func, ast.Name):
-        return None
-    local = compiler.locals.get(node.func.id)
-    if local is None:
-        return None
-    return _parse_function_type(local[1])
+    """Return the function type of a called local or ``self`` field, if any."""
+    func = node.func
+    if isinstance(func, ast.Name) and func.id in compiler.locals:
+        return _parse_function_type(compiler.locals[func.id][1])
+    if (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "self"
+        and func.attr not in compiler.methods
+    ):
+        return _parse_function_type(compiler.fields.get(func.attr, ""))
+    return None
 
 
 def _dispatch_named_call(
     compiler: _CompilerBase, node: ast.Call, *, emit: bool
 ) -> str | None:
-    found = _local_function_signature(compiler, node)
+    found = _function_value_signature(compiler, node)
     if found is None:
         return None
     if node.keywords:
@@ -1781,9 +1804,7 @@ def _emit_local_function_call(
     fn: tuple[str, tuple[str, ...], str],
 ) -> str:
     internal, params, result = fn
-    if not isinstance(node.func, ast.Name):
-        raise compiler.error(node, "call target must be a known constructor or method")
-    compiler._load_local(node.func.id)
+    _ = compiler._expression(node.func)
     compiler._emit_arguments(node, params)
     compiler._instruction(f"invokevirtual {internal}/call({''.join(params)}){result}")
     return result

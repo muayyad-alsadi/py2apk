@@ -89,7 +89,7 @@ def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
 def _index_source(source: Path, found: dict[str, LocalType]) -> None:
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     package = _package_for(source, source)
-    imports = _collect_imports(tree, package)
+    imports = _collect_imports(tree, package, source)
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
     functions = [
         node
@@ -579,17 +579,38 @@ def _index_class_field(
         dc_names.append(item.target.id)
 
 
+def _relative_holder(source: Path, package: str, module: str) -> str:
+    """Return the internal name that holds the classes of a sibling module.
+
+    A file that has functions or constants is a class of its own, and its
+    classes are below that name. The classes of any other file are directly
+    in the package.
+    """
+    *folders, stem = module.split(".")
+    holder = "/".join(filter(None, (package, *folders)))
+    sibling = source.parent.joinpath(*folders, f"{stem}.py")
+    if not sibling.is_file():
+        return holder
+    tree = ast.parse(sibling.read_text(encoding="utf-8"), filename=str(sibling))
+    has_function = any(
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) for node in tree.body
+    )
+    if has_function or _index_module_constants(tree, sibling):
+        return "/".join(filter(None, (holder, stem)))
+    return holder
+
+
 def _collect_from_import(
-    statement: ast.ImportFrom, package: str, imports: dict[str, str]
+    statement: ast.ImportFrom, package: str, imports: dict[str, str], source: Path
 ) -> None:
     if statement.level:
         if statement.level != 1 or not statement.module:
             return
+        holder = _relative_holder(source, package, statement.module)
         for alias in statement.names:
-            if alias.name == statement.module:
-                imports[alias.asname or alias.name] = "/".join(
-                    filter(None, (package, alias.name))
-                )
+            imports[alias.asname or alias.name] = "/".join(
+                filter(None, (holder, alias.name))
+            )
         return
     if statement.module is None:
         return
@@ -607,7 +628,7 @@ def _collect_from_import(
             imports[alias.asname or alias.name] = f"{module}/{alias.name}"
 
 
-def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
+def _collect_imports(tree: ast.Module, package: str, source: Path) -> dict[str, str]:
     imports: dict[str, str] = {}
     statements = list(tree.body)
     for statement in tree.body:
@@ -619,7 +640,7 @@ def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
             statements.extend(statement.body)
     for statement in statements:
         if isinstance(statement, ast.ImportFrom):
-            _collect_from_import(statement, package, imports)
+            _collect_from_import(statement, package, imports, source)
         elif isinstance(statement, ast.Import):
             _collect_import(statement, imports)
     return imports

@@ -186,7 +186,7 @@ non-blocking `0`, `bind`, `listen`, `accept`, UDP, `makefile`, and
 milliseconds, `0` for no timeout); `Request`, POST (`data=`), auth,
 cookies, handlers, `URLError`, `HTTPError`, `read(n)`, two-argument
 `headers.get`, `http.client`, and `ssl` stay out of scope. OkHttp in
-the weather sample is a dependency
+the `weather_okhttp_gson` template is a dependency
 the project imported, not that lowering. kotlin-stdlib is only for an
 API `java.net` cannot express cleanly. `aiohttp` is the example, and
 it is not a builtin.

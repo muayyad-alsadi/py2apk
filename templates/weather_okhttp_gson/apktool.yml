@@ -1,5 +1,5 @@
 version: 3.0.3
-apkFileName: weather.apk
+apkFileName: weather_okhttp_gson.apk
 usesFramework:
   ids:
     - 1

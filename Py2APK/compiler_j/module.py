@@ -777,16 +777,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 raise self.error(
                     node, "only same-package relative imports are supported"
                 )
-            for alias in node.names:
-                if alias.name != node.module:
-                    raise self.error(
-                        node,
-                        "relative imports must import the class named by the module",
-                    )
-                local_name = alias.asname or alias.name
-                self.imports[local_name] = "/".join(
-                    filter(None, (self.package, alias.name))
-                )
+            self._record_relative_import(node, node.module)
             return
         if not node.module:
             raise self.error(node, "import must name a module")
@@ -880,6 +871,26 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return False
         self.imports[local_name] = internal
         return True
+
+    def _record_relative_import(self, node: ast.ImportFrom, module: str) -> None:
+        """Bind the classes, functions, and constants of a sibling module."""
+        *folders, stem = module.split(".")
+        holder = "/".join(filter(None, (self.package, *folders)))
+        internal = "/".join(filter(None, (holder, stem)))
+        members: list[ast.alias] = []
+        for alias in node.names:
+            direct = "/".join(filter(None, (holder, alias.name)))
+            if f"{internal}/{alias.name}" not in self.project and (
+                direct in self.project or alias.name == stem
+            ):
+                self.imports[alias.asname or alias.name] = direct
+                continue
+            members.append(alias)
+        if not members:
+            return
+        absolute = ast.ImportFrom(internal.replace("/", "."), members, 0)
+        if not self._bind_module_names(ast.copy_location(absolute, node)):
+            raise self.error(node, f"unsupported import .{module}.{members[0].name}")
 
     def _bind_module_names(self, node: ast.ImportFrom) -> bool:
         if node.module is None:
@@ -1316,7 +1327,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 function, self.imports
             ):
                 continue
-            element = self.methods[function.name].result
+            yielded = _iterator_slice(function.returns, self.imports)
+            element = (
+                self.methods[function.name].result
+                if yielded is None
+                else self._annotation(yielded)
+            )
             if element == "V":
                 raise self.error(function, "contextmanager requires a yielded type")
             serial += 1
