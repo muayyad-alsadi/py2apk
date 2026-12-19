@@ -1,8 +1,0 @@
-{
-  "goal_slug": "function-defaults",
-  "patch_id": "c514c3026c40ca26fd4d3bfd03dccb0e8498f800",
-  "base_ref": "main",
-  "merge_base": "35e776e27186d390523ffc81e4c656036df73f62",
-  "recorded_at": "2026-12-17T20:33:57.325682405Z",
-  "certified_by": "gate-clean"
-}

@@ -27,11 +27,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 11
+- **Total Goals**: 1
 - 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🟢 **Implemented**: 11 (1 verified 📜, 10 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 0 immediate (Tier 1), 11 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 208/208 completed (100%)
+- 🟢 **Implemented**: 1 (1 verified 📜, 0 unverified)
+- 🎯 **By Tier**: 0 immediate (Tier 1), 1 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 34/34 completed (100%)
 
 ---
 
@@ -39,14 +39,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
-| [`socket`](socket/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `3b0d076` |
-| [`promise-runtime`](promise-runtime/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4a45a5c` |
-| [`r8-keep-rules`](r8-keep-rules/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `5d99f82` |
-| [`super-init`](super-init/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `e81f29d` |
-| [`function-defaults`](function-defaults/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4927e6c` |
-| [`api-level-fields`](api-level-fields/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8342656` |
-| [`format-specs`](format-specs/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c5421f2` |
-| [`async-await-trivial`](async-await-trivial/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4b1d03f` |
-| [`r8-jar`](r8-jar/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `5bc7637` |
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `72bb133` |
-| [`async-await-advanced`](async-await-advanced/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `9e3166c` |

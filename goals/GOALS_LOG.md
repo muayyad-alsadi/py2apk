@@ -76,3 +76,33 @@ Period-end roll-forward ledger. Each entry records the exact commits where the g
 
 * urlopen: 2026-12-16 01996c7, 2026-12-16 0466af9, 2026-12-16 01996c7
   * Basic urllib.request.urlopen
+
+* socket: 2026-12-19 78a48eb, 2026-12-17 df9f8ca, 2026-12-19 78a48eb
+  * Hook import _socket onto java.net
+
+* promise-runtime: 2026-12-19 78a48eb, 2026-12-17 ec854c1, 2026-12-19 78a48eb
+  * Add Promise and shared executor runtime
+
+* async-await-trivial: 2026-12-19 78a48eb, 2026-12-17 4b1d03f, 2026-12-19 78a48eb
+  * Await promises with async def
+
+* async-await-advanced: 2026-12-19 78a48eb, 2026-12-17 1cb48f2, 2026-12-19 78a48eb
+  * Lower async generators and async for
+
+* r8-keep-rules: 2026-12-19 78a48eb, 2026-12-17 2619b9e, 2026-12-19 78a48eb
+  * Generate R8 keep rules from the Android manifest
+
+* r8-jar: 2026-12-19 78a48eb, 2026-12-19 833d5af, 2026-12-19 78a48eb
+  * Shrink APKs with R8 release build
+
+* super-init: 2026-12-19 78a48eb, 2026-12-17 88a1f03, 2026-12-19 78a48eb
+  * Support super().__init__ on Java base classes
+
+* function-defaults: 2026-12-19 78a48eb, 2026-12-17 347c01c, 2026-12-19 78a48eb
+  * Support default parameter values on functions and methods
+
+* api-level-fields: 2026-12-19 78a48eb, 2026-12-17 0a61d69, 2026-12-19 78a48eb
+  * Check minSdkVersion on field reads and class references
+
+* format-specs: 2026-12-19 78a48eb, 2026-12-17 c402c0f, 2026-12-19 78a48eb
+  * Lower the f-string format spec mini-language
