@@ -8,9 +8,21 @@ you want `py2apk check` or editor diagnostics:
 python3 -m pip install ty
 ```
 
+Each project that `py2apk init` creates is ready for both tools:
+
+```sh
+python3 -m pip install ty ruff
+just check   # find type errors
+just lint    # find other mistakes, with ruff
+just fix     # correct what ruff can correct
+```
+
+`just` lists the other recipes. `just check` first downloads the jars when
+`jars.db` is missing or older than `deps.txt` or `apktool.yml`. Without
+`just`, run the commands in the `justfile`.
+
 Other installers are listed at
-https://docs.astral.sh/ty/installation/. The current `ty` line is
-0.0.x, not 1.0. This package does not depend on it.
+https://docs.astral.sh/ty/installation/. This package does not depend on it.
 
 ## What `py2apk check` does
 
@@ -20,39 +32,44 @@ From the project directory, after `py2apk fetch_jars`:
 py2apk check
 ```
 
-`check` does not compile, dex, or write an APK. It writes `.pyi` stubs
-for the Java packages your `src/` tree imports, then runs:
+`check` does not compile, dex, or write an APK. It links the `.pyi` stubs
+of each jar into `typings/`, then runs:
 
 ```sh
 ty check -q --extra-search-path typings --project . src
 ```
 
-A clean project exits 0 and prints nothing. Type errors still print.
-`-qq` is not used, because that would hide them.
+All your projects share the stubs. `check` writes the stubs of a jar one
+time, in `~/.cache/py2apk/` beside the jar. The stubs of Android are 7 MB and
+take about 2 seconds. After that, a project with the same jar only gets
+links: `typings/` uses a few KB, and `py2apk stubs` takes 0.4 seconds.
+When you change a jar, `check` writes the stubs of that jar only.
+
+A clean project exits 0 and
+prints nothing. Type errors still print. `-qq` is not used, because that
+would hide them.
 
 If `ty` is not on `PATH`, `check` exits non-zero and prints the pip
 command above. `py2apk stubs` is the writer `check` calls. You do not
 need to run it yourself.
 
-## Editors
+## Settings and editors
 
-`ty` reads the generated stubs. `ruff` does not. Ruff lints and formats
-the Python you wrote. It never looks up `TextView` in `typings/`. It
-does lint `*.pyi` files by default, so leave `typings/` out or it will
-rewrite the files `check` just wrote.
+`pyproject.toml` in the project has the settings. `py2apk` does not read
+it. `ty`, `ruff`, and the editor do:
 
-Put this in the app project's `pyproject.toml`. Both editors read it.
+* `extra-paths = ["typings"]` is where `ty` finds the types of Android.
+* `unused-awaitable = "ignore"`, because a call to an `async def` starts it.
+  The app does not have to await it.
+* `extend-exclude = ["typings"]`, because `ruff` lints `.pyi` files too and
+  would rewrite the files that `check` wrote.
 
-```toml
-[tool.ty.environment]
-extra-paths = ["typings"]
+For a project from an older template, copy `justfile` and `pyproject.toml`
+from a new project.
 
-[tool.ruff]
-extend-exclude = ["typings"]
-```
-
-Run `py2apk check` once so `typings/` exists. The editor does not
-generate those files.
+Run `just check` once so `typings/` exists. The editor does not
+generate those files. Do not commit `typings/`. Its links are for your
+computer only. The `.gitignore` of a new project has it.
 
 ### VS Code and Cursor
 
@@ -99,10 +116,42 @@ https://docs.astral.sh/ruff/editors/setup/.
 ## What the checker will tell you
 
 Hover and errors for `setText` come from `ty`. A Java `String` is
-`str`, and a Java `String[]` parameter is `list[str]`. `float` and
-`double` are both `float`.
+`str`, and a Java `String[]` result is `list[str]`. A `lambda` fits an
+interface when its number of arguments fits.
 
-`py2apk compile` is what decides whether the app builds. `ty` does not
-know a few things the compiler does: an expression lambda, `append` on
-a list, and passing a list you changed into a method that wants a
-string array.
+### `None` and null
+
+Java has `int`, which cannot be null, and `Integer`, which can. In this
+language, `int` is the first and `int | None` is the second. The same is true
+for `float`, `double`, `long`, and `bool`. Each other Java type can be null, so
+`str | None` and `str` are the same type for Java. The annotations of the Java
+library tell `ty` more:
+
+| Java | `None` as an argument | The result |
+| --- | --- | --- |
+| `@NonNull`, `@NotNull` | An error | `T` |
+| `@Nullable` | Accepted | `T \| None`: test it before you use it |
+| No annotation | Accepted | `T`: nobody knows, so read the Java docs |
+| `@NullMarked` on the class or package | An error | `T` |
+
+This is the rule of Kotlin too. For example, `getStringExtra` is `@Nullable`:
+
+```python
+name = intent.getStringExtra("name")
+if name is None:
+    return
+print(name.upper())
+```
+
+### What passes ty
+
+Some mistakes pass `ty`, and `py2apk compile` finds them:
+
+* `float` and `double` are both `float` in the stubs. The compiler rejects
+  a `double` for a `float` parameter.
+* An `Object` from Java, such as `getSystemService(...)`, is `Any`. Give it a
+  type: `manager: LocationManager = self.getSystemService(...)`.
+* `ty` knows all of Python. The compiler knows a part of it.
+
+One mistake passes both. `ty` does not check the parameters when you
+override a callback that has overloads, such as `onCreate`.

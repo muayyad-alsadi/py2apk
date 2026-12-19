@@ -66,7 +66,7 @@ class CliTests(unittest.TestCase):
             self.assertTrue(
                 (
                     destination
-                    / "src/com/example/helloworld/MainActivity.py"
+                    / "src/com/example/myapp/main_activity.py"
                 ).is_file()
             )
             self.assertTrue((destination / "apktool.yml").is_file())
@@ -90,7 +90,7 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(status, 0)
             self.assertEqual(errors, "")
-            activity = destination / "src/com/example/blank/MainActivity.py"
+            activity = destination / "src/com/example/blank/main_activity.py"
             self.assertIn("Welcome to my first app", activity.read_text(encoding="utf-8"))
             self.assertIn(
                 'package="com.example.blank"',
@@ -117,7 +117,7 @@ class CliTests(unittest.TestCase):
             )
 
             picture = destination / "assets/alhambra.jpg"
-            source = destination / "src/com/example/kitchensink/MainActivity.py"
+            source = destination / "src/com/example/kitchensink/actions.py"
             self.assertEqual(status, 0)
             self.assertEqual(errors, "")
             self.assertFalse((destination / "src/__PACKAGE__").exists())

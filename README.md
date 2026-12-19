@@ -8,7 +8,7 @@ Then build your apk directly from that code.
 ```sh
 pip install py2apk-compiler
 py2apk setup
-py2apk init --template weather --pkg com.example.myweather --name "My First Weather App" myweather
+py2apk init --template weather_okhttp_gson --pkg com.example.myweather --name "My First Weather App" myweather
 cd myweather
 py2apk build
 ```
@@ -20,6 +20,16 @@ py2apk build
 * `py2apk build` - from the project directory, fetch jars when `jars.db` is
   missing, compile changed sources, shrink them with R8, assemble the APK,
   and sign it. `--debug` keeps every class and every name.
+
+The templates show the Python that compiles:
+
+| Template | What it shows |
+| --- | --- |
+| `blank` | The smallest app: one class and one view |
+| `helloworld` | Functions, defaults, a generator, `lambda` listeners |
+| `chart` | Functions as values, `math`, a library from JitPack |
+| `weather_okhttp_gson` | Common Java libraries, a dataclass, `async` and `await` |
+| `kitchensink` | Many screens: dataclasses, JSON, context managers, callbacks |
 
 `fetch_jars`, `fetch_platform`, and `compile` are the same stages `build`
 runs. Use them when you want that stage by itself.
@@ -33,8 +43,12 @@ runs. Use them when you want that stage by itself.
   command also downloads the SDK platform stub for `targetSdkVersion`.
 * `py2apk fetch_platform` - download only that platform stub.
 * `py2apk compile` - find missing or stale Jasmin outputs for Python-like sources.
-* `py2apk check` - typecheck with ty after refreshing stubs for imported
-  Java packages. ty is optional. See [docs/checking.md](docs/checking.md).
+* `py2apk check` - typecheck with ty after refreshing the stubs for the Java
+  packages. ty is optional. See [docs/checking.md](docs/checking.md).
+
+A new project has a `justfile`. `just check` finds type errors, `just lint`
+runs ruff, and `just build` and `just install` put the app on a device. Run
+`just` for the list. `just`, ty, and ruff are optional.
 
 `fetch_jars` caches Maven files under `~/.cache/py2apk/maven/` and the platform
 jar under `~/.cache/py2apk/platforms/<api>/`. Each cached jar gets a sibling
@@ -42,8 +56,9 @@ SQLite file of its public and protected members, in the same directory as the
 Maven `.pom` when the artifact has one. That scan is reused until the jar
 changes. An `.aar` with no `classes.jar` is skipped. The project `jars/`
 directory receives symlinks to the dependency jars. `fetch_jars` does not dex
-them. The platform stub stays in the cache. One merged `jars.db` sits at the
-project root. `jars.kind` is `direct`, `transitive`, or `platform`. Compile
+them. The platform stub stays in the cache. A small `jars.db` at the
+project root lists the jars. The compiler reads the cached member files, so
+projects do not copy them. `jars.kind` is `direct`, `transitive`, or `platform`. Compile
 reads every kind. A later build passes the dependency jars and the app classes
 to R8. The platform stub is passed to R8 with `--lib` so type lookup succeeds,
 and it is not written into the dex. The toolchain jars from `setup` are not
@@ -72,7 +87,8 @@ platform jar or a dependency symlink is not a real file. `fetch_jars` fetches
 the platform stub first and skips that download when it is already cached.
 Then compile, Jasmin, R8, and apktool, then signs that APK with
 `~/.local/share/py2apk/default.keystore`. The installable file is
-`dist/<name>.signed.apk`, for example `weather.signed.apk`. `init`
+`dist/<name>.signed.apk`, for example
+`weather_okhttp_gson.signed.apk`. `init`
 requires a destination that does not exist and recursively copies the
 selected template into it. Templates are package data, so
 this also works after `pip install --user py2apk-compiler`. The manifest,
@@ -106,7 +122,8 @@ constant, and `join` is not the full Python signature. When `==` or
 `!=` compares a variable with a constant, Jasmin pushes
 the constant first. An expression `lambda` implements an interface that
 has one method, such as `Runnable`. A Java block lambda is a named
-listener class, the way `WeatherCallback` implements `okhttp3.Callback`.
+listener class. [docs/covered.md](docs/covered.md) shows one for
+`okhttp3.Callback`.
 Names that are not aliased, the `re` versus `java.util.regex`
 differences, `java.net`, and those listener snippets are listed in
 [ROADMAP.md](ROADMAP.md).
@@ -166,7 +183,7 @@ on that APK with `~/.local/share/py2apk/default.keystore` and writes
 `dist/<name>.signed.apk`. Install that file:
 
 ```sh
-adb install -r dist/weather.signed.apk
+adb install -r dist/weather_okhttp_gson.signed.apk
 ```
 
 The same signer invocation, if you need to run it by hand, is:

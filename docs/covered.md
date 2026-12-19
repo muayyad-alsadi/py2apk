@@ -62,6 +62,10 @@ use the recorded default). `json.dumps` (and `from json import dumps`)
 serializes a basic `@dataclass` via `org.json.JSONObject` (with
 optional `indent: int`) or a `str`/`int`/`float`/`bool` scalar.
 
+The Python spelling of these calls compiles too, and a type checker knows
+it. `json.dumps(asdict(letter))` is `json.dumps(letter)`, and
+`Letter(**json.loads(text))` is `Letter.from_json(text)`.
+
 ```python
 class RefreshClickListener(View.OnClickListener):
     activity: MainActivity
@@ -99,6 +103,19 @@ Float `//` floors toward -inf. Float `%` is `a - (a // b) * b`. Two
 `int`s still use truncating `//` and `%`. `a, b = b, a + b` compiles
 when both sides have the same length and neither side uses a star.
 The right-hand side is evaluated into temporaries first.
+
+`+=`, `-=`, `*=`, `/=`, `//=`, and `%=` compile on a local, a field, and an
+item. `a += b` follows the rules of `a = a + b`, and `+=` also joins two
+`str`. `items[next_index()] += 1` evaluates the index one time.
+
+`X | None` is a type when `X` is a class, a `str`, or a list. It is the
+same Java type as `X`, because each Java reference can be null.
+
+`int | None`, `float | None`, and `bool | None` are `Integer`, `Float`, and
+`Boolean` in Java. `double` and `long` work in the same way. A value of this
+type is a number where the code needs a number. If it is `None` there, Java
+raises `NullPointerException`, so test it first. A plain `int` is the Java
+`int`, which cannot be `None`.
 
 ## Constants
 
@@ -255,6 +272,41 @@ tuple such as `(1, 2, 3)` is an array. `for a, b in pairs` compiles
 when `pairs` is an array of those arrays. Each slot is stored in its
 own local.
 
+`enumerate(sequence, start=0)` compiles as the sequence of a `for` or of a
+comprehension. It needs two targets, and the item can be a tuple of names:
+
+```python
+for number, (name, city) in enumerate(people, start=1):
+    print(f"{number}. {name}, {city}")
+```
+
+## Comprehensions
+
+A list, set, or dict comprehension compiles, with many `for` and `if`
+parts. The sequence of each `for` follows the rules above. The names that
+it defines do not exist after it, as in Python.
+
+```python
+squares = [x * x for x in range(10) if x % 2 == 0]
+lengths = {name: len(name) for name in names}
+first_letters = {name[:1] for name in names}
+```
+
+A list comprehension gives an `ArrayList`, a set comprehension a
+`HashSet`, and a dict comprehension a `LinkedHashMap`. Where the program
+needs a `list[T]` array, the compiler copies the `ArrayList` to one.
+
+A generator expression compiles as the argument of `join`, `sorted`, and
+`list`. The call reads all of it, so the compiler makes a list first.
+`list(sequence)` makes a new list from a sequence or a generator.
+
+## in and not in
+
+`x in container` compiles for a `str`, an array, an `ArrayList`, a tuple, a
+set, a dict, a Java `Collection` or `Map`, and a generator. A dict looks for
+the key. A generator stops at the first equal value. A chained test such as
+`1 < x in items` is rejected.
+
 ## try, raise, and with
 
 `try` is a `.catch`. `except Error as error` catches that class and
@@ -304,14 +356,18 @@ def use() -> None:
 `@contextmanager` is the one decorator that compiles. The function
 yields once. Code before the yield is `__enter__`. Code after it,
 including a `finally`, is `__exit__`. `with` receives the yielded value.
+The return annotation is `Iterator[T]`, as in Python, or the yielded type
+`T` itself. A local that is set before the yield is not known after it.
+Pass such a value as a parameter.
 
 ```python
+from collections.abc import Iterator
 from contextlib import contextmanager, closing, nullcontext, suppress
 from java.lang import AutoCloseable
 from py2apk import Error
 
 @contextmanager
-def resource() -> int:
+def resource() -> Iterator[int]:
     try:
         yield 1
     finally:
@@ -403,7 +459,9 @@ is `float`, not `double`. `time.sleep` takes `int` seconds.
 A method or a module-level function that contains `yield` is a
 generator. `-> T` is the element
 type, for any annotation the method could already use. `-> Iterator[T]`
-is the same element. `collections.abc.Iterator` is `java.util.Iterator`.
+is the same element, and so are `-> Generator[T]` and
+`-> Generator[T, None, None]`. `collections.abc.Iterator` is
+`java.util.Iterator`.
 `-> None` is
 rejected. The call returns a synthetic class that implements
 `java.util.Iterator`, and the body runs on `next`, not at the call.
@@ -482,8 +540,8 @@ com.github.PhilJay:MPAndroidChart:v3.1.0
 
 A `#` starts a comment. After editing `deps.txt`, run
 `py2apk fetch_jars`. That downloads each line, the runtime jars it
-needs, and rebuilds `jars.db`, which is the method list the compiler
-can call. `py2apk build` does this download when `jars.db` is missing.
+needs, and rebuilds `jars.db`, which lists the jars whose methods the
+compiler can call. `py2apk build` does this download when `jars.db` is missing.
 It does not repeat it only because `deps.txt` changed.
 
 ## Imports
@@ -492,14 +550,23 @@ It does not repeat it only because `deps.txt` changed.
 from __future__ import annotations
 from typing import TYPE_CHECKING
 from android.view import View
+from .letters import PREFIX, Letter, titles
 from .WeatherCallback import WeatherCallback
 
 if TYPE_CHECKING:
     from .MainActivity import MainActivity
 ```
 
-A relative import names the one class in that module. `TYPE_CHECKING`
-blocks hold imports only.
+A relative import names classes, functions, and constants of a file in the
+same package. The file name can differ from the class name.
+
+A file that has a function or a constant is a module. Its classes are
+below the module name: `demo/letters/Letter`. The class of any other file
+is directly in the package: `demo/Notice`. Thus the file of an activity
+holds only its class. If not, the name `.MainActivity` in
+`AndroidManifest.xml` does not match.
+
+`TYPE_CHECKING` blocks hold imports only.
 
 ## Locals, casts, and conditions
 
@@ -546,7 +613,8 @@ message = f"Hello, {name}" if name else "Hello, world"
 ```
 
 A conditional expression leaves one value. Both arms must be
-compatible. `if name` is the same truth test as `if not name`.
+compatible. Two numbers widen to the wider type. `if name` is the same
+truth test as `if not name`.
 
 ```python
 service = self.getSystemService(Context.LOCATION_SERVICE)
@@ -554,6 +622,38 @@ manager: LocationManager = service
 ```
 
 The annotation inserts a `checkcast` when both sides are objects.
+
+### Number conversions
+
+```python
+paint.setStrokeWidth(2)
+location.setLatitude(24.7136)
+ratio: float = 1
+started: long = 0
+```
+
+A number widens without a cast when Java allows it: `int` to `long`,
+`float`, or `double`; `long` to `float` or `double`; and `float` to
+`double`. A Java `byte`, `short`, or `char` widens the same way. This
+works for an argument, an annotated local, a later assignment, a field
+of `self`, `return`, `yield`, a list item, `append`, a lambda result,
+and the two arms of a conditional expression. `min` and `max` of two
+different number types return the wider one.
+
+The other direction loses data, so it needs a cast. A `double` argument
+does not fit a `float` parameter. Write `float(x)` there, not
+`double(x)`. `ty` cannot find this mistake, because it sees both types
+as `float`. `py2apk compile` finds it, and the error lists the argument
+types and the parameter lists that the Java class accepts.
+
+A literal in a `double` or `long` place is stored with full precision.
+A `float` variable keeps about 7 digits, also after it widens. Like
+Java, `long` to `float` can lose digits.
+
+When more than one overload fits, the compiler chooses like Java. It
+looks at the class and all its bases. A match without boxing wins, and
+then the most specific one: an `int` goes to `set(long)`, not to
+`set(float)` or `set(Object)`.
 
 ## Strings
 
@@ -636,8 +736,8 @@ platform class references whose API level is newer than that threshold.
 The error names the dotted owner and member (or dotted class), the
 required API level, and `minSdkVersion`, and points at the reference
 line (including string annotations). Levels come from `api-versions.xml`
-in the platform archive, stored as `api_levels` in `jars.db`, with
-class introduction levels keyed under `API_CLASS_MEMBER` (`<class>`). A
+in the platform archive, stored as `api_levels` beside the cached
+`android.jar`, with class introduction levels keyed under `API_CLASS_MEMBER` (`<class>`). A
 member's own `since` wins over its class's `since`.
 
 The check covers instance calls, static calls, imported static
@@ -649,8 +749,7 @@ class). When both a class and an invoked member are newer than
 Project-local classes and entries absent from the table are never
 rejected. A project with no `apktool.yml` is not checked. Editing
 `minSdkVersion` recompiles sources even when their `.py` mtimes are
-unchanged. Existing projects with an older `jars.db` gain class rows on
-the next `py2apk fetch_jars`.
+unchanged.
 
 ## Thread pool, callback, and Runnable
 
@@ -676,8 +775,8 @@ the method Java calls is `run`. The Python below is the same call.
 from `Looper.getMainLooper()` and that thread is the UI thread.
 
 Pass the method itself when its arguments match. `run` takes nothing
-after `self`, so `show_loaded` matches and `load_weather` does not:
-`load_weather` still needs a `url`. The `lambda` is the function
+after `self`, so the first method below matches and `load_weather` does
+not: `load_weather` still needs a `url`. The `lambda` is the function
 written at the call.
 
 ```python
@@ -941,6 +1040,27 @@ def use(n: int) -> int:
 `direct` is `Callable[[], int]`. `added` closes over `n`. `square` is
 passed as a value and called inside `apply`. `Thread(target=fn)` stays
 rejected.
+
+A class can keep a function in a field and call it as `self.on_text(text)`.
+A method of `self` is also a function value for a `Callable` parameter:
+
+```python
+class Notice:
+    on_text: Callable[[str], None]
+
+    def __init__(self, on_text: Callable[[str], None]) -> None:
+        self.on_text = on_text
+
+    def send(self, text: str) -> None:
+        self.on_text(text)
+
+class Screen:
+    def show(self, text: str) -> None:
+        print(text)
+
+    def run(self) -> None:
+        Notice(self.show).send("hello")
+```
 
 ## map, filter, and sorted
 

@@ -80,21 +80,21 @@ possible optimizer for that Smali, not part of the current pipeline.
 
 ## Type checking
 
-The user command is `py2apk check`. It refreshes `.pyi` stubs for the
-Java packages `src/` imports, then runs `ty check` when `ty` is on
+The user command is `py2apk check`. It refreshes the `.pyi` stubs for
+every Java package in `jars.db`, then runs `ty check` when `ty` is on
 `PATH`. It does not compile or write an APK. `ty` is a soft dependency:
 `setup`, `init`, `fetch_jars`, `compile`, and `build` do not need it.
-`py2apk compile` stays the authority for this language. ty will disagree
-on expression lambdas, `append`, and a stored list passed to `String[]`.
+`py2apk compile` stays the authority for this language. The templates
+pass both, and a test keeps that true.
 
-`check` writes one stub per imported Java package under `typings/`. A
-file is rewritten when it is missing or older than `jars.db`. A missing
-index tells the user to run `fetch_jars`. API 34
-is 5,720 classes and 58,073 methods. `android.widget` is 183 classes
-and 3,068 methods, about 134 KB as one line per method. `ty check` on
-that file was 0.09 s. Stuffing the whole platform into the imported
-module was 2.4 MB and 0.75 s. A weather file pays for the packages it
-imports, not for `android.jar`.
+`check` writes the stubs of each jar one time, in the cache beside the jar.
+All projects share them, and `typings/` has only links. A missing index tells the user to run
+`fetch_jars`. Stubs for the imported packages alone were not enough:
+`chart.getDescription().setEnabled(False)` needs a class that no file
+imports. API 34 with OkHttp and Gson is 7,379 classes and 64,250 methods.
+The stubs are 8 MB. To write them takes 2 s, one time for each computer,
+and `ty check` on the weather app takes 0.2 s, because ty reads only the files that it
+needs.
 
 mypy was not picked. A plugin cannot invent `android.widget` before a
 file is found. A launcher can import mypy and patch `FindModuleCache`
@@ -102,7 +102,7 @@ and `FileSystemCache.read` so the shells come from sqlite, then use
 `get_attribute_hook` for signatures. That patch is private, it must
 invent constructors and base classes, and the incremental cache reloads
 those names unless it is disabled. The same `TextView` answers come
-from the 134 KB stub without that patch.
+from the stubs without that patch.
 
 ## Format specs not covered
 
@@ -130,9 +130,8 @@ These are not aliased. The Java call is what you write.
   including `key` and `reverse`. `key` runs on every comparison.
 * `reversed`. It returns an iterator, not a reversed copy.
   `descendingIterator` is a different object.
-* `enumerate`. It needs iteration. Same-length unpacking assignment
-  compiles. A same-type tuple is an array, and `for a, b in pairs`
-  unpacks it. `enumerate` itself is not implemented.
+* `enumerate` as a value. It compiles in a `for` and in a comprehension.
+  There is no tuple of an `int` and another type to store.
 * `zip`. It stops at the shortest input and yields tuples. No
   `java.lang` method has that shape, and `zip` is not implemented.
 * `map` and `filter` of more than one sequence, and `map(str, xs)` or
@@ -153,11 +152,11 @@ These are not aliased. The Java call is what you write.
   the same call is an array. A stored list that the method can change
   is an `ArrayList`, and `append` is `add`. A dict literal is a
   `LinkedHashMap`. `HashMap` drops insertion order, so it is the wrong
-  dict. A set literal is a `HashSet`. `in`, `for`, `add`, `remove`,
+  dict. A set literal is a `HashSet`. `for`, `add`, `remove`,
   `set()`, `frozenset`, and `set[T]` are later.
 * `tuple`. No Java type is an immutable heterogeneous record.
-* `json`. `loads` and `dumps` do not match `org.json.JSONObject` or Gson.
-  Those stay explicit dependencies.
+* `json` for free-form data. `dumps` and `loads` compile for a dataclass
+  only. Gson and `org.json.JSONObject` stay explicit for the rest.
 * `pickle`. There is no Java counterpart, and it is the wrong
   serialization tool on Android.
 * `pathlib`. `/` is not an expression, and `Path` methods do not match
@@ -242,7 +241,8 @@ backed by `function-defaults`), `read`, `headers.get`,
 `status`/`getcode`, `url`/`geturl`, `close`, and `with`. The remaining
 follow-up slice is `urllib-errors` (`URLError` / `HTTPError`).
 
-The weather sample may keep OkHttp. That is an authored dependency, not
+The `weather_okhttp_gson` template keeps OkHttp and Gson, because it shows
+how to add a Java library. That is an authored dependency, not
 the compiler's translation of `urllib` or `socket`.
 
 ## Pure Python, later
@@ -280,9 +280,8 @@ or `pprint`.
 the interface method whose argument count matches, such as `Runnable`,
 `OnClickListener`, or `TextWatcher.afterTextChanged`. The other methods
 on that interface return immediately. A Java statement lambda
-(`() -> { ... }`) is still a named class, which is what
-`WeatherCallback` is: `onResponse` and `onFailure` both take two
-arguments. `Executors` and `Handler` need no alias. They are
+(`() -> { ... }`) is still a named class. `okhttp3.Callback` also needs
+a named class: `onResponse` and `onFailure` both take two arguments. `Executors` and `Handler` need no alias. They are
 `java.util.concurrent` and `android.os` calls once a `Runnable` exists.
 
 ```python
@@ -326,8 +325,8 @@ numbers is rejected. `fetchUser`'s `try` is
 blocked because there is no `.catch` yet. Python
 `except Exception as error` will become
 `.catch java/lang/Exception from start to end using handler`. The
-success and failure objects stay named classes, same as
-`WeatherCallback.onResponse` and `onFailure`.
+success and failure methods stay in a named class, like `onResponse` and
+`onFailure` of `okhttp3.Callback`.
 
 ## Callback is not a with statement
 
@@ -359,7 +358,9 @@ client.newCall(request).enqueue(
 
 That would lower an interface with two methods. A `lambda` still
 cannot hold `if` or several statements, so a real response body stays
-the named `WeatherCallback` class.
+a named class that implements `Callback`. The `weather_okhttp_gson`
+template does not need one: an `async def` calls `execute()` on a worker
+thread.
 
 ```python
 self.executor.execute(lambda: self.mainHandler.post(

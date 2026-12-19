@@ -19,6 +19,29 @@ ACC_INTERFACE = 0x0200
 ACC_SYNTHETIC = 0x1000
 
 
+# What an annotation says about null.
+NOT_NULL = "!"
+CAN_BE_NULL = "?"
+UNKNOWN = "."
+_NULL_ANNOTATIONS = {
+    "NonNull": NOT_NULL,
+    "Nonnull": NOT_NULL,
+    "NotNull": NOT_NULL,
+    "RecentlyNonNull": NOT_NULL,
+    "CheckForNull": CAN_BE_NULL,
+    "Nullable": CAN_BE_NULL,
+    "RecentlyNullable": CAN_BE_NULL,
+}
+_NULL_DEFAULTS = {"NullMarked": NOT_NULL, "NullUnmarked": UNKNOWN}
+# The size of the target in a type annotation of a class member (JVMS 4.7.20.1).
+_TARGET_SIZES = {
+    0x00: 1, 0x01: 1, 0x10: 2, 0x11: 2, 0x12: 2,
+    0x13: 0, 0x14: 0, 0x15: 0, 0x16: 1, 0x17: 2,
+}
+_RESULT_TARGET = 0x14
+_PARAMETER_TARGET = 0x16
+
+
 @dataclass(frozen=True)
 class ClassMember:
     owner: str
@@ -27,6 +50,8 @@ class ClassMember:
     is_static: bool
     opcode: str = ""
     param_names: tuple[str, ...] = ()
+    # One mark for each parameter, and then one for the result.
+    nullness: str = ""
 
 
 @dataclass(frozen=True)
@@ -37,6 +62,8 @@ class ParsedClass:
     interfaces: tuple[str, ...]
     methods: tuple[ClassMember, ...]
     fields: tuple[ClassMember, ...]
+    # NOT_NULL for `@NullMarked`, UNKNOWN for `@NullUnmarked`, else "".
+    null_default: str = ""
 
 
 class ClassFileError(ValueError):
@@ -107,7 +134,10 @@ def parse_class(data: bytes) -> ParsedClass:
     is_interface = bool(access & ACC_INTERFACE)
     fields = tuple(_members(reader, pool, internal, is_interface, methods=False))
     methods = tuple(_members(reader, pool, internal, is_interface, methods=True))
-    return ParsedClass(internal, super_internal, is_interface, interfaces, methods, fields)
+    null_default = _class_null_default(reader, pool)
+    return ParsedClass(
+        internal, super_internal, is_interface, interfaces, methods, fields, null_default
+    )
 
 
 def _constant_pool(reader: _Reader) -> list[object]:
@@ -165,11 +195,14 @@ def _members(
         descriptor = _utf8(pool, reader.u2())
         is_static = bool(access & ACC_STATIC)
         attribute_count = reader.u2()
-        param_names = (
-            _method_param_names(reader, pool, descriptor, is_static, attribute_count)
-            if methods
-            else _skip_attributes(reader, attribute_count)
-        )
+        param_names: tuple[str, ...] = ()
+        nullness = ""
+        if methods:
+            param_names, nullness = _method_facts(
+                reader, pool, descriptor, is_static, attribute_count
+            )
+        else:
+            _skip_attributes(reader, attribute_count)
         visible = bool(access & (ACC_PUBLIC | ACC_PROTECTED))
         if not visible or access & ACC_SYNTHETIC or access & ACC_PRIVATE:
             continue
@@ -184,25 +217,106 @@ def _members(
             else:
                 opcode = "invokevirtual"
         found.append(
-            ClassMember(owner, name, descriptor, is_static, opcode, param_names)
+            ClassMember(
+                owner, name, descriptor, is_static, opcode, param_names, nullness
+            )
         )
     return found
 
 
-def _skip_attributes(reader: _Reader, count: int) -> tuple[str, ...]:
+def _skip_attributes(reader: _Reader, count: int) -> None:
     for _attribute in range(count):
         _ = reader.u2()
         reader.skip(reader.u4())
-    return ()
 
 
-def _method_param_names(
+def _class_null_default(reader: _Reader, pool: list[object]) -> str:
+    found = ""
+    for _attribute in range(reader.u2()):
+        name = _utf8(pool, reader.u2())
+        end = reader.u4() + reader.offset
+        if name in {"RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"}:
+            for annotation in _annotations(reader, pool):
+                found = _NULL_DEFAULTS.get(annotation, found)
+        reader.offset = end
+    return found
+
+
+def _annotations(reader: _Reader, pool: list[object]) -> list[str]:
+    """Read a list of annotations. Return the last part of each name."""
+    return [_annotation(reader, pool) for _ in range(reader.u2())]
+
+
+def _annotation(reader: _Reader, pool: list[object]) -> str:
+    descriptor = _utf8(pool, reader.u2())
+    for _pair in range(reader.u2()):
+        _ = reader.u2()
+        _skip_element_value(reader, pool)
+    return descriptor[1:-1].replace("$", "/").rsplit("/", 1)[-1]
+
+
+def _skip_element_value(reader: _Reader, pool: list[object]) -> None:
+    tag = chr(reader.u1())
+    if tag == "e":
+        reader.skip(4)
+    elif tag == "@":
+        _ = _annotation(reader, pool)
+    elif tag == "[":
+        for _item in range(reader.u2()):
+            _skip_element_value(reader, pool)
+    else:
+        reader.skip(2)
+
+
+def _read_nullness(
+    reader: _Reader, pool: list[object], attribute: str, marks: list[str]
+) -> None:
+    """Put what one attribute of a method says about null in ``marks``."""
+    if attribute.endswith("ParameterAnnotations"):
+        count = reader.u1()
+        # A constructor can have hidden first parameters without an entry.
+        first = len(marks) - 1 - count
+        for index in range(first, first + count):
+            names = _annotations(reader, pool)
+            if index >= 0:
+                _mark(marks, index, names)
+    elif attribute.endswith("TypeAnnotations"):
+        for _ in range(reader.u2()):
+            target = reader.u1()
+            info = reader.read(_TARGET_SIZES[target])
+            depth = reader.u1()
+            reader.skip(2 * depth)
+            names = [_annotation(reader, pool)]
+            if depth == 0 and target == _RESULT_TARGET:
+                _mark(marks, len(marks) - 1, names)
+            elif depth == 0 and target == _PARAMETER_TARGET and info[0] < len(marks) - 1:
+                _mark(marks, info[0], names)
+    else:
+        _mark(marks, len(marks) - 1, _annotations(reader, pool))
+
+
+def _mark(marks: list[str], index: int, annotations: list[str]) -> None:
+    for name in annotations:
+        marks[index] = _NULL_ANNOTATIONS.get(name, marks[index])
+
+
+_NULLNESS_ATTRIBUTES = {
+    f"Runtime{kind}{place}Annotations"
+    for kind in ("Visible", "Invisible")
+    for place in ("", "Parameter", "Type")
+}
+
+
+def _method_facts(
     reader: _Reader,
     pool: list[object],
     descriptor: str,
     is_static: bool,
     count: int,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], str]:
+    """Return the parameter names of a method, and its null marks."""
+    expected = len(parameter_descriptors(split_method_descriptor(descriptor)[0]))
+    marks = [UNKNOWN] * (expected + 1)
     from_parameters: tuple[str, ...] | None = None
     from_locals: tuple[str, ...] | None = None
     for _attribute in range(count):
@@ -213,16 +327,16 @@ def _method_param_names(
             from_parameters = _read_method_parameters(reader, pool)
         elif name == "Code":
             from_locals = _read_code_parameter_names(reader, pool, descriptor, is_static)
+        elif name in _NULLNESS_ATTRIBUTES:
+            _read_nullness(reader, pool, name, marks)
         end = start + length
         if reader.offset > end:
             raise ClassFileError(f"{name} overruns its attribute")
         reader.offset = end
-    expected = len(parameter_descriptors(split_method_descriptor(descriptor)[0]))
+    nullness = "".join(marks)
     if from_parameters is not None and len(from_parameters) == expected:
-        return from_parameters
-    if from_locals is not None:
-        return from_locals
-    return ()
+        return from_parameters, nullness
+    return from_locals or (), nullness
 
 
 def _read_method_parameters(reader: _Reader, pool: list[object]) -> tuple[str, ...]:

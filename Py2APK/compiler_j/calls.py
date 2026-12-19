@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import json
+from collections.abc import Iterator
+from itertools import chain
 from typing import Any, ClassVar
 
 from Py2APK.classfile import parameter_descriptors
@@ -23,20 +25,23 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _STRING_ARRAY,
     _SUPER_INIT_PLACEMENT,
-    _WIDEN,
+    _UNBOXED,
     LocalType,
-    _array_descriptor,
+    _converts_box,
     _descriptor,
     _internal_name,
     _is_function_type,
     _java_method_name,
-    _list_element,
     _MethodSignature,
+    _Number,
+    _parameters_label,
     _parse_function_type,
     _project_constructor,
     _return_opcode,
     _static_matches,
     _super_receiver,
+    _unboxed,
+    _wider_number,
     math_method,
 )
 
@@ -62,6 +67,72 @@ def _positional_compatible(
     )
 
 
+# These builtins need a number. Python raises for None, and so does the app.
+_NUMBER_CALLS = {"abs", "chr", "double", "float", "int", "max", "min", "range"}
+
+
+def _needs_boxing(parameters: tuple[str, ...], arguments: tuple[str, ...]) -> bool:
+    return any(
+        _converts_box(actual, wanted)
+        or (wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS)
+        for actual, wanted in zip(arguments, parameters, strict=True)
+    )
+
+
+def _at_least_as_specific(
+    compiler: _CompilerBase, item: _MethodSignature, other: _MethodSignature
+) -> bool:
+    """Return whether each call that fits ``item`` also fits ``other``."""
+    if item.parameters == other.parameters:
+        return True
+    call = compiler._keyword_call
+    named = call is not None and bool(call.keywords)
+    if named and item.parameter_names != other.parameter_names:
+        return False
+    return _types_match(
+        compiler, other.parameters, item.parameters
+    ) and not _needs_boxing(other.parameters, item.parameters)
+
+
+def _most_specific(
+    compiler: _CompilerBase,
+    matches: list[tuple[_MethodSignature, tuple[str, ...]]],
+) -> _MethodSignature | None:
+    """Return the match Java chooses, or ``None`` when the call is ambiguous.
+
+    Each match holds a signature and the argument types in its parameter
+    order. A match without boxing wins. Then a match wins when its parameters
+    fit every other match. The first of two equal matches wins, because the
+    nearest class comes first.
+    """
+    plain = [item for item in matches if not _needs_boxing(item[0].parameters, item[1])]
+    pool = [signature for signature, _types in plain or matches]
+    for item in pool:
+        if all(_at_least_as_specific(compiler, item, other) for other in pool):
+            return item
+    return None
+
+
+def _no_match(
+    label: str, arguments: tuple[str, ...], known: list[_MethodSignature]
+) -> str:
+    """Return the error text for a call that fits none of the ``known`` members."""
+    if not known:
+        return label
+    closest = sorted(
+        dict.fromkeys(item.parameters for item in known),
+        key=lambda parameters: abs(len(parameters) - len(arguments)),
+    )
+    accepted = " or ".join(_parameters_label(item) for item in closest[:4])
+    return f"{label}{_parameters_label(arguments)}; it accepts {accepted}"
+
+
+def _all_types(compiler: _CompilerBase, node: ast.Call) -> tuple[str, ...]:
+    """Return the types of the positional arguments, then of the keywords."""
+    named = (compiler._type_of(item.value) for item in node.keywords)
+    return (*compiler._argument_types(node), *named)
+
+
 def _best_signature(
     candidates: list[_MethodSignature],
     arguments: tuple[str, ...],
@@ -79,12 +150,10 @@ def _best_signature(
             for actual, wanted in zip(arguments, item.parameters, strict=True)
         )
     ]
-    if len(compatible) == 1:
-        return compatible[0]
-    if compatible and len({(item.parameters, item.result) for item in compatible}) == 1:
-        return compatible[0]
     if exact:
         return exact[0]
+    if compatible:
+        return _most_specific(compiler, [(item, arguments) for item in compatible])
     defaulted = [
         item
         for item in candidates
@@ -234,7 +303,9 @@ def _bound_constructor(
 ) -> _MethodSignature:
     found = _direct_constructor(compiler, owner, node)
     if found is None:
-        raise compiler.error(node, f"unknown constructor {owner}")
+        known = _catalog_signatures(compiler, owner, "<init>", static=False)
+        label = f"unknown constructor {owner}"
+        raise compiler.error(node, _no_match(label, _all_types(compiler, node), known))
     return found
 
 
@@ -345,7 +416,7 @@ def _select_keywords(
         matches.append((signature, types))
     if not matches:
         return None
-    chosen = _pick_keyword_match(matches)
+    chosen = _pick_keyword_match(compiler, matches)
     if chosen is None:
         raise compiler.error(call, "ambiguous keyword call")
     return chosen
@@ -398,14 +469,11 @@ def _catalog_signatures(
 
 
 def _pick_keyword_match(
+    compiler: _CompilerBase,
     matches: list[tuple[_MethodSignature, tuple[str, ...]]],
 ) -> _MethodSignature | None:
     exact = [item for item in matches if item[0].parameters == item[1]]
-    pool = exact or matches
-    descriptors = {(item[0].parameters, item[0].result) for item in pool}
-    if len(descriptors) == 1 or len(pool) == 1:
-        return pool[0][0]
-    return None
+    return _most_specific(compiler, exact or matches)
 
 
 def _append_is_list(compiler: _CallsMixin, node: ast.Call) -> bool:
@@ -630,7 +698,7 @@ def _emit_print_call(
         zip(node.args, descriptors, strict=True)
     ):
         compiler._instruction(_SYSTEM_OUT)
-        _ = compiler._expression(argument)
+        compiler._name_none(compiler._expression(argument))
         method = "println" if index == last else "print"
         compiler._instruction(f"invokevirtual {_PRINT_STREAM}/{method}({desc})V")
         if index < last:
@@ -667,19 +735,28 @@ def _emit_builtin_op(
     return _emit_math_builtin(compiler, node, name, types)
 
 
+def _math_builtin_types(name: str, types: tuple[str, ...]) -> tuple[str, ...] | None:
+    """Return the ``Math`` parameters for ``abs``, ``min``, or ``max``.
+
+    ``min`` and ``max`` widen two different numbers to the wider type.
+    """
+    if not all(item in {"I", "J", "F", "D"} for item in types):
+        return None
+    if name == "abs" and len(types) == 1:
+        return types
+    if name not in {"min", "max"} or len(types) != 2:
+        return None
+    wider = _wider_number(types[0], types[1])
+    return None if wider is None else (wider, wider)
+
+
 def _emit_math_builtin(
     compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
 ) -> str:
-    if name == "abs" and len(types) == 1 and types[0] in {"I", "F", "D"}:
-        return compiler._static_invoke(node, "java/lang/Math", "abs", types)
-    if (
-        name in {"min", "max"}
-        and len(types) == 2
-        and types[0] == types[1]
-        and types[0] in {"I", "F", "D"}
-    ):
-        return compiler._static_invoke(node, "java/lang/Math", name, types)
-    raise compiler.error(node, f"unsupported builtin {name}")
+    parameters = _math_builtin_types(name, types)
+    if parameters is None:
+        raise compiler.error(node, f"unsupported builtin {name}")
+    return compiler._static_invoke(node, "java/lang/Math", name, parameters)
 
 
 def _type_parse_builtin(
@@ -698,22 +775,12 @@ def _type_parse_builtin(
 def _type_math_builtin(
     compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
 ) -> str:
-    if name == "abs" and len(types) == 1 and types[0] in {"I", "F", "D"}:
-        if compiler._find_method("java/lang/Math", "abs", types, static=True) is None:
-            raise compiler.error(node, "unknown method signature java/lang/Math.abs")
-        return types[0]
-    if (
-        name in {"min", "max"}
-        and len(types) == 2
-        and types[0] == types[1]
-        and types[0] in {"I", "F", "D"}
-    ):
-        if compiler._find_method("java/lang/Math", name, types, static=True) is None:
-            raise compiler.error(
-                node, f"unknown method signature java/lang/Math.{name}"
-            )
-        return types[0]
-    raise compiler.error(node, f"unsupported builtin {name}")
+    parameters = _math_builtin_types(name, types)
+    if parameters is None:
+        raise compiler.error(node, f"unsupported builtin {name}")
+    return compiler._require_method(
+        "java/lang/Math", name, parameters, static=True, node=node
+    ).result
 
 
 def _type_builtin_op(
@@ -955,7 +1022,7 @@ class _CallsMixin(_CompilerBase):
             found = self._find_method(owner, java_name, types, static=True, call=call)
             if found is not None:
                 return found
-        widened = tuple("D" if item in {"I", "F"} else item for item in types)
+        widened = tuple("D" if item in {"I", "J", "F"} else item for item in types)
         if not force_double and widened == types:
             return None
         return self._find_method(owner, java_name, widened, static=True, call=call)
@@ -975,7 +1042,7 @@ class _CallsMixin(_CompilerBase):
         signature = self._math_signature(
             owner,
             java_name,
-            self._argument_types(node),
+            tuple(map(_unboxed, self._argument_types(node))),
             node,
             row[2],
         )
@@ -1008,9 +1075,34 @@ class _CallsMixin(_CompilerBase):
         higher = self._dispatch_higher_order(node, emit=emit)
         if higher is not None:
             return higher
+        node = self._number_call(node)
         if emit:
             return self._builtin_call_body(node)
         return self._builtin_result_body(node)
+
+    def _number_call(self, node: ast.Call) -> ast.Call:
+        """Return the call with a number for each ``int | None`` argument."""
+        name = node.func.id if isinstance(node.func, ast.Name) else ""
+        if name != "str" and name not in _NUMBER_CALLS:
+            return node
+        boxed = [
+            not isinstance(item, ast.Lambda | ast.Starred)
+            and self._argument_type(item) in _UNBOXED
+            for item in node.args
+        ]
+        if not any(boxed):
+            return node
+        if name == "str":
+            if len(node.args) != 1:
+                return node
+            text = ast.JoinedStr([ast.FormattedValue(node.args[0], -1)])
+            arguments: list[ast.expr] = [ast.copy_location(text, node)]
+        else:
+            arguments = [
+                _Number(item) if wrap else item
+                for item, wrap in zip(node.args, boxed, strict=True)
+            ]
+        return ast.copy_location(ast.Call(node.func, arguments, node.keywords), node)
 
     def _builtin_result_body(self, node: ast.Call) -> str:
         if not isinstance(node.func, ast.Name):
@@ -1030,6 +1122,8 @@ class _CallsMixin(_CompilerBase):
         opcode = _NUMERIC_CASTS.get((actual, target))
         if opcode is None:
             raise self.error(node, f"cannot convert {actual} to {target}")
+        if _wider_number(actual, target) == target:
+            return self._expression_as(node.args[0], target)
         _ = self._expression(node.args[0])
         if opcode:
             self._instruction(opcode)
@@ -1088,6 +1182,10 @@ class _CallsMixin(_CompilerBase):
             raise self.error(node, "suppress is only supported in with")
         if self._names_imported(node.func, _JSON_DUMPS):
             return self._emit_json_dumps(node)
+        if isinstance(node.func, ast.Attribute):
+            called = _dispatch_named_call(self, node, emit=True)
+            if called is not None:
+                return called
         if (
             isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
@@ -1128,6 +1226,7 @@ class _CallsMixin(_CompilerBase):
                     f"invokestatic {signature.owner}/{node.func.attr}{signature.descriptor}"
                 )
                 return signature.result
+            self._reject_static_mismatch(node, owner, node.func.attr)
             return self._emit_constructor(self._resolve_type_name(node.func), node)
         if self._is_type_reference(node.func):
             return self._emit_constructor(self._resolve_type_name(node.func), node)
@@ -1151,7 +1250,10 @@ class _CallsMixin(_CompilerBase):
             owner, method_name, self._argument_types(node), static=False, call=node
         )
         if signature is None:
-            raise self.error(node, f"unknown method signature {owner}.{method_name}")
+            types = _all_types(self, node)
+            raise self.error(
+                node, self._unknown_method(owner, method_name, types, static=False)
+            )
         self._emit_arguments(
             node, signature.parameters, _ordered_exprs(self, node, signature)
         )
@@ -1237,6 +1339,10 @@ class _CallsMixin(_CompilerBase):
         if self._names_imported(node.func, _JSON_DUMPS):
             _ = self._json_dumps_plan(node)
             return _STRING
+        if isinstance(node.func, ast.Attribute):
+            called = _dispatch_named_call(self, node, emit=False)
+            if called is not None:
+                return called
         if (
             isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
@@ -1448,7 +1554,7 @@ class _CallsMixin(_CompilerBase):
         self._keyword_call = call
         self._keyword_failures = []
         try:
-            found = self._search_method(owner, name, arguments, static, set())
+            found = self._search_method(owner, name, arguments, static)
         finally:
             failure = self._keyword_failures
             self._keyword_call = previous_call
@@ -1474,15 +1580,55 @@ class _CallsMixin(_CompilerBase):
             )
 
     def _search_method(
+        self, owner: str, name: str, arguments: tuple[str, ...], static: bool
+    ) -> _MethodSignature | None:
+        """Return the overload Java chooses from ``owner`` and all its bases.
+
+        An exact match in the nearest class ends the search. Any other match
+        waits, because a base class can have a better overload.
+        """
+        call = self._keyword_call
+        positional = call is None or not call.keywords
+        known: list[_MethodSignature] = []
+        for level in self._method_levels(owner, name, arguments, static, set()):
+            if positional:
+                for item in level:
+                    if item.parameters == arguments:
+                        return item
+            known.extend(level)
+        return _select_signature(self, known, arguments)
+
+    def _unknown_method(
+        self, owner: str, name: str, arguments: tuple[str, ...], *, static: bool
+    ) -> str:
+        """Return the error text for a method call that fits no overload."""
+        levels = self._method_levels(owner, name, arguments, static, set())
+        known = list(chain.from_iterable(levels))
+        return _no_match(f"unknown method signature {owner}.{name}", arguments, known)
+
+    def _reject_static_mismatch(self, node: ast.Call, owner: str, name: str) -> None:
+        """Fail when ``owner`` has static methods ``name``, but none fits.
+
+        Without this, the name looks like a nested class with no constructor.
+        """
+        arguments = _all_types(self, node)
+        levels = self._method_levels(owner, name, arguments, True, set())
+        if any(levels):
+            raise self.error(
+                node, self._unknown_method(owner, name, arguments, static=True)
+            )
+
+    def _method_levels(
         self,
         owner: str,
         name: str,
         arguments: tuple[str, ...],
         static: bool,
         seen: set[str],
-    ) -> _MethodSignature | None:
+    ) -> Iterator[list[_MethodSignature]]:
+        """Yield the methods ``name`` of ``owner``, then of each base type."""
         if owner in seen:
-            return None
+            return
         seen.add(owner)
         candidates: list[_MethodSignature] = []
         generated = self._generator_method(owner, name, arguments, static)
@@ -1502,9 +1648,7 @@ class _CallsMixin(_CompilerBase):
         ):
             candidates.append(local.methods[name])
         candidates.extend(_catalog_signatures(self, owner, name, static))
-        match = _select_signature(self, candidates, arguments)
-        if match is not None:
-            return match
+        yield candidates
         bases: list[str] = []
         if local is not None and local.base:
             bases.append(local.base)
@@ -1518,10 +1662,7 @@ class _CallsMixin(_CompilerBase):
             bases.append(super_name)
         bases.extend(self.catalog.interfaces_of(owner))
         for base in bases:
-            found = self._search_method(base, name, arguments, static, seen)
-            if found is not None:
-                return found
-        return None
+            yield from self._method_levels(base, name, arguments, static, seen)
 
     def _emit_arguments(
         self,
@@ -1541,22 +1682,19 @@ class _CallsMixin(_CompilerBase):
         if isinstance(argument, ast.Lambda) and _is_function_type(wanted):
             _ = self._emit_function_lambda(argument, wanted)
             return
+        function = _parse_function_type(wanted)
+        if (
+            function is not None
+            and isinstance(argument, ast.Attribute)
+            and self._is_method_reference(argument)
+        ):
+            bound = self._method_reference_lambda(argument, function[1], function[2])
+            _ = self._emit_function_lambda(bound, wanted)
+            return
         if isinstance(argument, ast.Lambda) or self._is_method_reference(argument):
             self._emit_listener(argument, wanted)
             return
-        actual = self._expression_expected(argument, wanted)
-        element = _list_element(actual)
-        if element is not None and wanted == _array_descriptor(element):
-            if not element.startswith(("L", "[")):
-                raise self.error(
-                    argument, "a changed number list cannot be passed as an array"
-                )
-            self._emit_to_array(element)
-            actual = wanted
-        widen = _WIDEN.get((actual, wanted))
-        if widen is not None:
-            self._instruction(widen)
-            actual = wanted
+        actual = self._expression_as(argument, wanted)
         if wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS:
             self._box(actual)
             actual = wanted
@@ -1654,21 +1792,27 @@ def _lower_super_call(
     return signature.result
 
 
-def _local_function_signature(
+def _function_value_signature(
     compiler: _CompilerBase, node: ast.Call
 ) -> tuple[str, tuple[str, ...], str] | None:
-    if not isinstance(node.func, ast.Name):
-        return None
-    local = compiler.locals.get(node.func.id)
-    if local is None:
-        return None
-    return _parse_function_type(local[1])
+    """Return the function type of a called local or ``self`` field, if any."""
+    func = node.func
+    if isinstance(func, ast.Name) and func.id in compiler.locals:
+        return _parse_function_type(compiler.locals[func.id][1])
+    if (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "self"
+        and func.attr not in compiler.methods
+    ):
+        return _parse_function_type(compiler.fields.get(func.attr, ""))
+    return None
 
 
 def _dispatch_named_call(
     compiler: _CompilerBase, node: ast.Call, *, emit: bool
 ) -> str | None:
-    found = _local_function_signature(compiler, node)
+    found = _function_value_signature(compiler, node)
     if found is None:
         return None
     if node.keywords:
@@ -1684,9 +1828,7 @@ def _emit_local_function_call(
     fn: tuple[str, tuple[str, ...], str],
 ) -> str:
     internal, params, result = fn
-    if not isinstance(node.func, ast.Name):
-        raise compiler.error(node, "call target must be a known constructor or method")
-    compiler._load_local(node.func.id)
+    _ = compiler._expression(node.func)
     compiler._emit_arguments(node, params)
     compiler._instruction(f"invokevirtual {internal}/call({''.join(params)}){result}")
     return result

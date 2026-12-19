@@ -183,15 +183,8 @@ class _LambdasMixin(_CompilerBase):
     ) -> None:
         bound = {name for name, _descriptor in parameters}
         captures = [
-            (name, self.locals[name][1])
-            for name in _loaded_names(node.body, bound)
-            if name in self.locals
+            (name, self.locals[name][1]) for name in self._captured_names(node, bound)
         ]
-        missing = [
-            name for name in _loaded_names(node.body, bound) if name not in self.locals
-        ]
-        if missing:
-            raise self.error(node, f"unknown local {missing[0]!r}")
         self.lambda_serial += 1
         simple = self.class_internal.rsplit("/", 1)[-1]
         internal = f"{self.class_internal}$lambda${self.lambda_serial}"
@@ -312,7 +305,7 @@ class _LambdasMixin(_CompilerBase):
         }
         try:
             self._load_captures(internal, captures, body_locals)
-            produced = self._expression(node.body)
+            produced = self._expression_as(node.body, result)
             self._finish_lambda_result(node, produced, result, mismatch)
             body = list(self.instructions)
             limit = self.next_local
@@ -467,14 +460,7 @@ class _LambdasMixin(_CompilerBase):
     def _function_captures(
         self, node: ast.Lambda, bound: set[str]
     ) -> list[tuple[str, str]]:
-        loaded = _loaded_names(node.body, bound)
-        missing = [
-            name
-            for name in loaded
-            if name not in self.locals and name not in _BUILTIN_CALLS
-        ]
-        if missing:
-            raise self.error(node, f"unknown local {missing[0]!r}")
+        loaded = self._captured_names(node, bound)
         captured = [name for name in loaded if name in self.non_final_locals]
         if captured:
             raise self.error(
@@ -482,7 +468,34 @@ class _LambdasMixin(_CompilerBase):
                 f"captured local {captured[0]!r} is reassigned; "
                 "only effectively final locals can be captured",
             )
-        return [(name, self.locals[name][1]) for name in loaded if name in self.locals]
+        return [(name, self.locals[name][1]) for name in loaded]
+
+    def _captured_names(self, node: ast.Lambda, bound: set[str]) -> list[str]:
+        """Return the locals that the lambda reads.
+
+        A function, a class, or a constant of a module is not a capture.
+        """
+        loaded = _loaded_names(node.body, bound)
+        for name in loaded:
+            if name not in self.locals and not self._is_module_name(name):
+                raise self.error(node, f"unknown local {name!r}")
+        return [name for name in loaded if name in self.locals]
+
+    def _is_module_name(self, name: str) -> bool:
+        if name in _BUILTIN_CALLS or name == self.class_name:
+            return True
+        if name in self.methods and self.methods[name].opcode == "invokestatic":
+            return True
+        if (
+            name in self.imports
+            or name in self.imported_functions
+            or name in self.imported_constants
+        ):
+            return True
+        if any(dotted.split(".")[0] == name for dotted in self.dotted_modules):
+            return True
+        module = self.project.get(self.class_internal.rpartition("/")[0])
+        return module is not None and name in module.methods
 
     def _ensure_function_base(
         self, internal: str, parameters: tuple[str, ...], result: str
@@ -664,6 +677,7 @@ _BUILTIN_CALLS = {
     "map",
     "max",
     "min",
+    "print",
     "range",
     "set",
     "sorted",

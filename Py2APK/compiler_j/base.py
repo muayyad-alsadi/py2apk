@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -16,11 +17,16 @@ from Py2APK.compiler_j.types import (
     _JAVA_ITERATOR,
     _STRING,
     _STRING_BUILDER,
+    _UNBOX_METHODS,
+    _UNBOXED,
+    _WIDEN,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
     _callable_parts,
+    _converts_box,
     _descriptor,
+    _float_text,
     _function_type,
     _internal_name,
     _is_function_type,
@@ -28,9 +34,17 @@ from Py2APK.compiler_j.types import (
     _listed_element,
     _literal_int,
     _MethodSignature,
+    _optional_descriptor,
+    _optional_member,
     _package_for,
+    _unboxed,
+    _wide_literal,
+    _yielded_type,
 )
 from Py2APK.jar_index import API_CLASS_MEMBER, JarCatalog
+
+# The JVM types that are not a reference, so they cannot be None.
+_NUMBERS = frozenset("ZBCSIJFD")
 
 
 def _copy_node_location(parsed: ast.AST, source: ast.AST) -> None:
@@ -334,7 +348,7 @@ class _CompilerCore:
     ) -> _MethodSignature:
         signature = self._find_method(owner, name, arguments, static=static)
         if signature is None:
-            message = f"unknown method signature {owner}.{name}"
+            message = self._unknown_method(owner, name, arguments, static=static)
             if node is None:
                 raise JasminCompilerError(message)
             raise self.error(node, message)
@@ -359,7 +373,7 @@ class _CompilerCore:
             self._emit_int(value)
             return "I"
         if isinstance(value, float):
-            self._instruction(f"ldc {value!r}")
+            self._instruction(f"ldc {_float_text(value)}")
             return "F"
         if isinstance(value, str):
             self._instruction(f"ldc {json.dumps(value)}")
@@ -400,10 +414,12 @@ class _CompilerCore:
             return self._lambda_target(wanted)
         element = _list_element(actual)
         if element is not None:
-            if wanted == _array_descriptor(element) and element.startswith(("L", "[")):
+            if wanted == _array_descriptor(element):
                 return True
             actual = _ARRAY_LIST
-        if actual == wanted or actual == "null":
+        if actual == "null":
+            return wanted not in _NUMBERS
+        if actual == wanted:
             return True
         if wanted == "Ljava/lang/Object;" and actual.startswith(("L", "[")):
             return True
@@ -414,11 +430,74 @@ class _CompilerCore:
         return self._related(_internal_name(actual), _internal_name(wanted), set())
 
     def _argument_compatible(self, actual: str, wanted: str) -> bool:
-        if self._compatible(actual, wanted):
+        if self._compatible(actual, wanted) or (actual, wanted) in _WIDEN:
             return True
-        if actual == "I" and wanted == "J":
+        if _converts_box(actual, wanted):
             return True
         return wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
+
+    def _unbox(self, actual: str) -> str:
+        """Change an ``Integer`` on the stack to an ``int``. ``None`` raises."""
+        kind = _unboxed(actual)
+        if kind != actual:
+            owner, name, descriptor = _UNBOX_METHODS[kind]
+            self._instruction(f"invokevirtual {owner}/{name}{descriptor}")
+        return kind
+
+    def _name_none(self, actual: str) -> None:
+        """Change a null ``int | None`` on the stack to the text ``None``."""
+        if actual not in _UNBOXED:
+            return
+        known = self._label("known")
+        self._instruction("dup")
+        self._instruction(f"ifnonnull {known}")
+        self._instruction("pop")
+        self._instruction('ldc "None"')
+        self._instruction(f"{known}:", indented=False)
+
+    def _number_type(self, node: ast.expr) -> str:
+        """Return the type of ``node`` where the program needs its number."""
+        return _unboxed(self._type_of(node))
+
+    def _number(self, node: ast.expr) -> str:
+        return self._unbox(self._expression(node))
+
+    def _widen(self, actual: str, wanted: str) -> str:
+        """Widen the number on the stack to ``wanted``. Return the new type.
+
+        It also boxes an ``int`` for ``int | None``, and the reverse. A value
+        that Java does not widen stays as it is.
+        """
+        if _converts_box(actual, wanted):
+            number = self._widen(self._unbox(actual), _unboxed(wanted))
+            if number != wanted:
+                self._box(number)
+            return wanted
+        opcode = _WIDEN.get((actual, wanted))
+        if opcode is None:
+            return actual
+        if opcode:
+            self._instruction(opcode)
+        return wanted
+
+    def _expression_as(self, node: ast.expr, wanted: str) -> str:
+        """Emit ``node`` for a place of type ``wanted``. Return the stack type.
+
+        This is the one place that widens a number for its destination. The
+        caller still checks the result, because other types do not change.
+        """
+        if isinstance(node, ast.IfExp) and (wanted in {"J", "F", "D"} or wanted in _UNBOXED):
+            return self._conditional(node, wanted)
+        literal = _wide_literal(node, wanted)
+        if literal is not None:
+            self._instruction(f"ldc2_w {literal}")
+            return wanted
+        actual = self._widen(self._expression_expected(node, wanted), wanted)
+        element = _list_element(actual)
+        if element is not None and wanted == _array_descriptor(element):
+            self._emit_to_array(element)
+            return wanted
+        return actual
 
     def _expression_expected(self, node: ast.expr, wanted: str) -> str:
         _ = wanted
@@ -508,6 +587,12 @@ class _CompilerCore:
             )
         if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
             return _BUILTIN_TYPES[node.id]
+        optional = _optional_member(node)
+        if optional is not None:
+            try:
+                return _optional_descriptor(self._annotation(optional))
+            except JasminCompilerError as exc:
+                raise self.error(node, str(exc)) from exc
         listed = _listed_element(node)
         if listed is not None:
             return _array_descriptor(self._annotation(listed))
@@ -524,9 +609,8 @@ class _CompilerCore:
             return special
         if not isinstance(node.value, ast.Name):
             return None
-        if self.imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
-            node.slice, ast.Tuple
-        ):
+        iterator = self.imports.get(node.value.id) == _JAVA_ITERATOR
+        if iterator and _yielded_type(node) is not None:
             return _descriptor(_JAVA_ITERATOR)
         return self._callable_annotation(node)
 
@@ -644,7 +728,7 @@ class _CompilerCore:
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
             self._emit_int_expr(node.operand)
             return
-        actual = self._expression(node)
+        actual = self._number(node)
         if actual != "I":
             raise self.error(node, "slice bound must be int")
 
@@ -860,8 +944,57 @@ class _CompilerCore:
     ) -> _MethodSignature | None:
         raise NotImplementedError((owner, name, arguments, static))
 
+    def _conditional(self, node: ast.IfExp, wanted: str | None = None) -> str:
+        raise NotImplementedError((node, wanted))
+
+    def _unknown_method(
+        self, owner: str, name: str, arguments: tuple[str, ...], *, static: bool
+    ) -> str:
+        raise NotImplementedError((owner, name, arguments, static))
+
+    def _method_reference_lambda(
+        self, node: ast.Attribute, parameters: tuple[str, ...], result: str
+    ) -> ast.Lambda:
+        raise NotImplementedError((node, parameters, result))
+
+    def _each_index(
+        self, sequence: str, descriptor: str, step: Callable[[str], None]
+    ) -> None:
+        """Run ``step`` with the name of the index, for each item."""
+        self._emit_sequence_length(sequence, descriptor)
+        length = self._hold_temp("I")
+        self._emit_int(0)
+        index = self._hold_temp("I")
+        test = self._label("seq")
+        end = self._label("seqend")
+        self._instruction(f"{test}:", indented=False)
+        self._load_local(index)
+        self._load_local(length)
+        self._instruction(f"if_icmpge {end}")
+        step(index)
+        self._load_local(index)
+        self._emit_int(1)
+        self._instruction("iadd")
+        self._keep(index, "I", ast.Pass())
+        self._instruction(f"goto {test}")
+        self._instruction(f"{end}:", indented=False)
+
     def _hold_temp(self, descriptor: str) -> str:
         raise NotImplementedError(descriptor)
+
+    def _hold_value(self, node: ast.expr) -> ast.Name:
+        raise NotImplementedError(node)
+
+    def _check_contains(self, node: ast.AST, left: str, right: str) -> None:
+        raise NotImplementedError((node, left, right))
+
+    def _emit_contains(self, node: ast.AST, left: ast.expr, right: ast.expr) -> None:
+        raise NotImplementedError((node, left, right))
+
+    def _enumerate_targets(
+        self, target: ast.expr, call: ast.Call
+    ) -> tuple[ast.Name, ast.expr]:
+        raise NotImplementedError((target, call))
 
     def _interface_bases(self, internal: str) -> set[str]:
         raise NotImplementedError(internal)

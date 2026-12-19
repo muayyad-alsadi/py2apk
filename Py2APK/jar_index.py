@@ -1,28 +1,39 @@
-"""SQLite indexes of jar members and the merged project ``jars.db``."""
+"""SQLite indexes of jar members, and the project ``jars.db`` that lists the jars."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
 import sqlite3
 import sys
+import tempfile
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from tqdm.auto import tqdm
 
 from Py2APK.classfile import (
+    UNKNOWN,
     ClassFileError,
     ParsedClass,
+    parameter_descriptors,
     parse_class,
     split_method_descriptor,
 )
 
-MEMBER_SCHEMA = """
+# Increase this when the schema or the content of a jar index changes.
+INDEX_VERSION = 1
+
+MEMBER_SCHEMA = f"""
+PRAGMA user_version = {INDEX_VERSION};
 CREATE TABLE IF NOT EXISTS classes (
     internal TEXT PRIMARY KEY,
     super_internal TEXT,
-    is_interface INTEGER NOT NULL
+    is_interface INTEGER NOT NULL,
+    null_default TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS class_interfaces (
     owner TEXT NOT NULL,
@@ -35,7 +46,8 @@ CREATE TABLE IF NOT EXISTS methods (
     result TEXT NOT NULL,
     is_static INTEGER NOT NULL,
     opcode TEXT NOT NULL,
-    param_names TEXT NOT NULL DEFAULT ''
+    param_names TEXT NOT NULL DEFAULT '',
+    nullness TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS fields (
     owner TEXT NOT NULL,
@@ -43,6 +55,9 @@ CREATE TABLE IF NOT EXISTS fields (
     descriptor TEXT NOT NULL,
     is_static INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS interfaces_by_owner ON class_interfaces (owner);
+CREATE INDEX IF NOT EXISTS methods_by_owner ON methods (owner, name);
+CREATE INDEX IF NOT EXISTS fields_by_owner ON fields (owner, name);
 """
 
 PROJECT_SCHEMA = """
@@ -53,45 +68,10 @@ CREATE TABLE jars (
     kind TEXT NOT NULL,
     sha256 TEXT NOT NULL
 );
-CREATE TABLE classes (
-    jar_id INTEGER NOT NULL,
-    internal TEXT NOT NULL,
-    super_internal TEXT,
-    is_interface INTEGER NOT NULL
-);
-CREATE TABLE class_interfaces (
-    jar_id INTEGER NOT NULL,
-    owner TEXT NOT NULL,
-    interface TEXT NOT NULL
-);
-CREATE TABLE methods (
-    jar_id INTEGER NOT NULL,
-    owner TEXT NOT NULL,
-    name TEXT NOT NULL,
-    params TEXT NOT NULL,
-    result TEXT NOT NULL,
-    is_static INTEGER NOT NULL,
-    opcode TEXT NOT NULL,
-    param_names TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE fields (
-    jar_id INTEGER NOT NULL,
-    owner TEXT NOT NULL,
-    name TEXT NOT NULL,
-    descriptor TEXT NOT NULL,
-    is_static INTEGER NOT NULL
-);
-CREATE TABLE api_levels (
-    jar_id INTEGER NOT NULL,
-    owner TEXT NOT NULL,
-    member TEXT NOT NULL,
-    since INTEGER NOT NULL
-);
-CREATE INDEX idx_api_levels_owner_member ON api_levels (owner, member);
 """
 
 API_CLASS_MEMBER = "<class>"
-API_TABLE_VERSION = 2
+API_TABLE_VERSION = 3
 
 API_SCHEMA = """
 CREATE TABLE api_levels (
@@ -99,6 +79,7 @@ CREATE TABLE api_levels (
     member TEXT NOT NULL,
     since INTEGER NOT NULL
 );
+CREATE INDEX api_levels_by_owner ON api_levels (owner, member);
 """
 
 
@@ -108,7 +89,7 @@ def api_database_path(jar_path: Path) -> Path:
 
 
 def api_table_version(database_path: Path, *, timeout: float = 5.0) -> int:
-    """Return the SQLite ``user_version`` marker of ``database_path``.
+    """Return the SQLite ``user_version`` stamp of an API table or a jar index.
 
     A missing file, a file without a stamp, or a file that is not a SQLite
     database reads as 0, so the caller rebuilds it. A locked file or a
@@ -164,40 +145,55 @@ def index_jar(jar_path: Path) -> Path:
             stray.replace(database_path)
         elif stray.is_file():
             stray.unlink()
-    if database_path.is_file() and not _sqlite_has_param_names(database_path):
-        database_path.unlink()
     if (
         database_path.is_file()
         and database_path.stat().st_mtime_ns >= real_jar.stat().st_mtime_ns
+        and _index_is_current(database_path)
     ):
         return database_path
-    with zipfile.ZipFile(real_jar) as archive:
+    # Other projects read this index now. So write aside, and rename once.
+    handle, name = tempfile.mkstemp(
+        prefix=f"{real_jar.stem}.", suffix=".part", dir=real_jar.parent
+    )
+    os.close(handle)
+    aside = Path(name)
+    try:
+        _write_index(real_jar, aside)
+        aside.chmod(0o644)
+        _ = aside.replace(database_path)
+    finally:
+        aside.unlink(missing_ok=True)
+    return database_path
+
+
+def _write_index(jar_path: Path, database_path: Path) -> None:
+    with zipfile.ZipFile(jar_path) as archive:
         names = [info.filename for info in archive.infolist() if info.filename.endswith(".class")]
         connection = sqlite3.connect(database_path)
         try:
             _ = connection.executescript(MEMBER_SCHEMA)
-            _ = connection.execute("DELETE FROM fields")
-            _ = connection.execute("DELETE FROM methods")
-            _ = connection.execute("DELETE FROM class_interfaces")
-            _ = connection.execute("DELETE FROM classes")
             with _progress(names, desc=f"Indexing {jar_path.name}", unit="class") as progress:
                 for name in progress:
                     try:
                         parsed = parse_class(archive.read(name))
                     except ClassFileError:
                         continue
-                    _insert_class(connection, parsed, jar_id=None)
+                    _insert_class(connection, parsed)
             connection.commit()
         finally:
             connection.close()
-    return database_path
+
+
 
 
 def write_project_database(
     database_path: Path,
     jars: Sequence[tuple[Path, str, str | None]],
 ) -> None:
-    """Rewrite ``jars.db`` from ``(jar, kind, coordinate)`` rows."""
+    """Rewrite ``jars.db`` from ``(jar, kind, coordinate)`` rows.
+
+    It only lists the jars. The index of each jar stays in the cache.
+    """
     temporary = database_path.with_name(database_path.name + ".part")
     temporary.unlink(missing_ok=True)
     connection = sqlite3.connect(temporary)
@@ -206,181 +202,247 @@ def write_project_database(
         for jar_path, kind, coordinate in jars:
             digest = hashlib.sha256(jar_path.read_bytes()).hexdigest()
             filename = _project_filename(database_path.parent, jar_path)
-            cursor = connection.execute(
+            _ = connection.execute(
                 "INSERT INTO jars (filename, coordinate, kind, sha256) VALUES (?, ?, ?, ?)",
                 (filename, coordinate, kind, digest),
             )
-            row_id = cursor.lastrowid
-            if row_id is None:
-                raise sqlite3.DatabaseError("insert into jars returned no row id")
-            jar_id = row_id
-            member_db = index_jar(jar_path)
-            source = sqlite3.connect(member_db)
-            try:
-                _copy_members(connection, source, jar_id, jar_path.name)
-            finally:
-                source.close()
-            if kind == "platform":
-                _copy_api_levels(connection, jar_id, api_database_path(jar_path))
+            _ = index_jar(jar_path)
         connection.commit()
     finally:
         connection.close()
     temporary.replace(database_path)
 
 
-class JarCatalog:
-    """Read-only view of a project ``jars.db``."""
+@dataclass(frozen=True)
+class JavaMethod:
+    name: str
+    parameters: tuple[str, ...]
+    result: str
+    is_static: bool
+    parameter_names: tuple[str, ...]
+    # One mark of `classfile` for each parameter, and then one for the result.
+    nullness: str
 
-    def __init__(self, database_path: Path) -> None:
-        self.connection = sqlite3.connect(database_path)
-        self._has_param_names = _table_has_column(self.connection, "methods", "param_names")
-        self._has_api_levels = _table_exists(self.connection, "api_levels")
+
+@dataclass
+class JavaClass:
+    """One class of the index, with the members that its own file declares."""
+
+    internal: str
+    super_name: str | None
+    is_interface: bool
+    null_default: str
+    interfaces: list[str] = field(default_factory=list)
+    methods: list[JavaMethod] = field(default_factory=list)
+    fields: list[tuple[str, str]] = field(default_factory=list)
+
+
+def jar_classes(jar_path: Path) -> dict[str, JavaClass]:
+    """Return the classes of one jar from its index, which the cache shares."""
+    connection = sqlite3.connect(index_jar(jar_path))
+    try:
+        return _read_classes(connection)
+    finally:
+        connection.close()
+
+
+def _null_default(classes: dict[str, JavaClass], internal: str) -> str:
+    """Return the mark of the nearest `@NullMarked`: a class, or its package."""
+    name = internal
+    while name:
+        java = classes.get(name)
+        if java is not None and java.null_default:
+            return java.null_default
+        outer, _dollar, _inner = name.rpartition("$")
+        name = outer
+    package = classes.get(internal.rpartition("/")[0] + "/package-info")
+    return package.null_default or UNKNOWN if package is not None else UNKNOWN
+
+
+def _read_classes(connection: sqlite3.Connection) -> dict[str, JavaClass]:
+    classes = {
+        str(internal): JavaClass(internal, super_name, bool(is_interface), null_default)
+        for internal, super_name, is_interface, null_default in connection.execute(
+            "SELECT internal, super_internal, is_interface, null_default "
+            "FROM classes ORDER BY internal"
+        )
+    }
+    for owner, interface in connection.execute(
+        "SELECT owner, interface FROM class_interfaces ORDER BY rowid"
+    ):
+        classes[owner].interfaces.append(interface)
+    for owner, name, params, result, is_static, names, nullness in connection.execute(
+        "SELECT owner, name, params, result, is_static, param_names, nullness "
+        "FROM methods WHERE name != '<clinit>' ORDER BY owner, name, params"
+    ):
+        parameters = parameter_descriptors(params)
+        marks = [
+            _null_default(classes, owner) if mark == UNKNOWN else mark
+            for mark in nullness or UNKNOWN * (len(parameters) + 1)
+        ]
+        classes[owner].methods.append(
+            JavaMethod(
+                name,
+                parameters,
+                result,
+                bool(is_static),
+                _split_param_names(names),
+                "".join(marks),
+            )
+        )
+    for owner, name, descriptor in connection.execute(
+        "SELECT owner, name, descriptor FROM fields ORDER BY owner, name"
+    ):
+        classes[owner].fields.append((name, descriptor))
+    return classes
+
+
+class JarCatalog:
+    """Read-only view of the classes in one or more SQLite indexes.
+
+    The order of ``databases`` is the class path: the first class wins.
+    """
+
+    def __init__(self, *databases: Path) -> None:
+        self._connections = [sqlite3.connect(database) for database in databases]
+        self._indexes = [
+            connection
+            for connection in self._connections
+            if _table_exists(connection, "classes")
+        ]
+        self._api_tables = [
+            connection
+            for connection in self._connections
+            if _table_exists(connection, "api_levels")
+        ]
+        self._has_param_names = all(
+            _table_has_column(connection, "methods", "param_names")
+            for connection in self._indexes
+        )
+
+    @classmethod
+    def of_project(cls, database_path: Path) -> JarCatalog:
+        """Open the cached index of each jar that ``jars.db`` lists.
+
+        A ``jars.db`` from an older version has all the classes in it.
+        """
+        with contextlib.closing(sqlite3.connect(database_path)) as connection:
+            if _table_exists(connection, "classes") or not _table_exists(connection, "jars"):
+                return cls(database_path)
+            rows = connection.execute("SELECT filename, kind FROM jars ORDER BY id").fetchall()
+        databases: list[Path] = []
+        for filename, kind in rows:
+            jar = database_path.parent / str(filename)
+            databases.append(index_jar(jar))
+            api = api_database_path(jar)
+            if kind == "platform" and api.is_file():
+                databases.append(api)
+        return cls(*databases)
 
     def close(self) -> None:
-        self.connection.close()
+        for connection in self._connections:
+            connection.close()
+
+    def _rows(self, query: str, *arguments: str) -> Iterator[tuple[object, ...]]:
+        for connection in self._indexes:
+            yield from connection.execute(query, arguments)
 
     def api_since(self, owner: str, member: str) -> int | None:
         """Return the API level that introduced ``member``, or ``None`` if unlisted."""
-        if not self._has_api_levels:
-            return None
-        row = self.connection.execute(
-            "SELECT MIN(since) FROM api_levels WHERE owner = ? AND member = ?",
-            (owner, member),
-        ).fetchone()
-        if row is None or row[0] is None:
-            return None
-        return int(row[0])
+        for connection in self._api_tables:
+            row = connection.execute(
+                "SELECT MIN(since) FROM api_levels WHERE owner = ? AND member = ?",
+                (owner, member),
+            ).fetchone()
+            if row[0] is not None:
+                return int(row[0])
+        return None
+
 
     def class_since(self, owner: str) -> int | None:
         """Return the API level that introduced ``owner``, or ``None`` if unlisted."""
         return self.api_since(owner, API_CLASS_MEMBER)
 
     def super_of(self, internal: str) -> str | None:
-        row = self.connection.execute(
-            "SELECT super_internal FROM classes WHERE internal = ? LIMIT 1",
-            (internal,),
-        ).fetchone()
-        if row is None or row[0] is None:
-            return None
-        return str(row[0])
+        row = next(
+            self._rows("SELECT super_internal FROM classes WHERE internal = ?", internal),
+            (None,),
+        )
+        return None if row[0] is None else str(row[0])
 
     def is_interface(self, internal: str) -> bool:
-        row = self.connection.execute(
-            "SELECT is_interface FROM classes WHERE internal = ? LIMIT 1",
-            (internal,),
-        ).fetchone()
-        return bool(row and row[0])
+        row = next(
+            self._rows("SELECT is_interface FROM classes WHERE internal = ?", internal),
+            (0,),
+        )
+        return bool(row[0])
 
     def interfaces_of(self, internal: str) -> list[str]:
-        return [
-            str(row[0])
-            for row in self.connection.execute(
-                "SELECT interface FROM class_interfaces WHERE owner = ?",
-                (internal,),
-            )
-        ]
+        query = "SELECT interface FROM class_interfaces WHERE owner = ?"
+        return [str(interface) for (interface,) in self._rows(query, internal)]
 
     def interface_methods(self, owner: str) -> list[tuple[str, str, str]]:
         """Return instance methods declared on one interface."""
         return [
             (str(name), str(params), str(result))
-            for name, params, result, is_static in self.connection.execute(
+            for name, params, result, is_static in self._rows(
                 "SELECT name, params, result, is_static FROM methods WHERE owner = ?",
-                (owner,),
+                owner,
             )
             if not is_static and str(name) not in {"<init>", "<clinit>"}
         ]
 
+
     def methods(
         self, owner: str, name: str
     ) -> list[tuple[str, str, str, bool, str, tuple[str, ...]]]:
-        if self._has_param_names:
-            query = (
-                "SELECT params, result, owner, is_static, opcode, param_names "
-                "FROM methods WHERE owner = ? AND name = ?"
+        names = "param_names" if self._has_param_names else "''"
+        query = (
+            f"SELECT params, result, owner, is_static, opcode, {names} "
+            "FROM methods WHERE owner = ? AND name = ?"
+        )
+        return [
+            (
+                str(params),
+                str(result),
+                str(declaring),
+                bool(is_static),
+                str(opcode),
+                _split_param_names(param_names),
             )
-        else:
-            query = (
-                "SELECT params, result, owner, is_static, opcode "
-                "FROM methods WHERE owner = ? AND name = ?"
+            for params, result, declaring, is_static, opcode, param_names in self._rows(
+                query, owner, name
             )
-        found: list[tuple[str, str, str, bool, str, tuple[str, ...]]] = []
-        for row in self.connection.execute(query, (owner, name)):
-            names = _split_param_names(row[5]) if self._has_param_names else ()
-            found.append(
-                (str(row[0]), str(row[1]), str(row[2]), bool(row[3]), str(row[4]), names)
-            )
-        return found
+        ]
 
     def field(self, owner: str, name: str) -> tuple[str, bool] | None:
-        row = self.connection.execute(
-            "SELECT descriptor, is_static FROM fields WHERE owner = ? AND name = ? LIMIT 1",
-            (owner, name),
-        ).fetchone()
-        if row is None:
-            return None
-        return str(row[0]), bool(row[1])
-
-    def has_package(self, package: str) -> bool:
-        """Return whether any class lives in ``package`` (``android/widget``)."""
-        prefix = package.strip("/") + "/"
-        row = self.connection.execute(
-            "SELECT 1 FROM classes WHERE internal LIKE ? ESCAPE '\\' LIMIT 1",
-            (_like_prefix(prefix),),
-        ).fetchone()
-        return row is not None
-
-    def classes_in_package(self, package: str) -> list[tuple[str, str | None, bool]]:
-        """Return top-level classes whose internal name is ``package/Name``."""
-        prefix = package.strip("/") + "/"
-        rows = self.connection.execute(
-            """
-            SELECT internal, MIN(super_internal), MAX(is_interface)
-            FROM classes
-            WHERE internal LIKE ? ESCAPE '\\'
-              AND internal NOT LIKE ? ESCAPE '\\'
-              AND instr(internal, '$') = 0
-            GROUP BY internal
-            ORDER BY internal
-            """,
-            (_like_prefix(prefix), _like_nested(prefix)),
-        ).fetchall()
-        return [
-            (str(internal), None if super_name is None else str(super_name), bool(is_interface))
-            for internal, super_name, is_interface in rows
-        ]
+        query = "SELECT descriptor, is_static FROM fields WHERE owner = ? AND name = ?"
+        row = next(self._rows(query, owner, name), None)
+        return None if row is None else (str(row[0]), bool(row[1]))
 
     def methods_of(self, owner: str) -> list[tuple[str, str, str, bool]]:
         """Return ``(name, params, result, is_static)`` for one class."""
-        return [
-            (str(name), str(params), str(result), bool(is_static))
-            for name, params, result, is_static in self.connection.execute(
-                """
-                SELECT name, params, result, is_static
-                FROM methods
-                WHERE owner = ? AND name != '<clinit>'
-                GROUP BY name, params, result, is_static
-                ORDER BY name, params
-                """,
-                (owner,),
-            )
-        ]
+        query = (
+            "SELECT name, params, result, is_static "
+            "FROM methods WHERE owner = ? AND name != '<clinit>'"
+        )
+        return sorted(
+            {
+                (str(name), str(params), str(result), bool(is_static))
+                for name, params, result, is_static in self._rows(query, owner)
+            }
+        )
 
-    def fields_of(self, owner: str) -> list[tuple[str, str, bool]]:
-        """Return ``(name, descriptor, is_static)`` for one class."""
-        return [
-            (str(name), str(descriptor), bool(is_static))
-            for name, descriptor, is_static in self.connection.execute(
-                """
-                SELECT name, descriptor, is_static
-                FROM fields
-                WHERE owner = ?
-                GROUP BY name, descriptor, is_static
-                ORDER BY name
-                """,
-                (owner,),
-            )
-        ]
+
+def missing_jar(database_path: Path) -> Path | None:
+    """Return the first jar of ``jars.db`` that is not a real file.
+
+    ``Path.is_file`` is false for a missing cache file and for a broken symlink.
+    """
+    jars = [*library_jars(database_path), *dex_jars(database_path)]
+    return next((jar for jar in jars if not jar.is_file()), None)
+
+
 
 
 def dex_jars(database_path: Path) -> list[Path]:
@@ -399,6 +461,8 @@ def _jars_of_kind(database_path: Path, kinds: tuple[str, ...]) -> list[Path]:
     marks = ", ".join("?" for _ in kinds)
     connection = sqlite3.connect(database_path)
     try:
+        if not _table_exists(connection, "jars"):
+            return []
         rows = connection.execute(
             f"SELECT filename FROM jars WHERE kind IN ({marks}) ORDER BY filename",
             kinds,
@@ -410,7 +474,7 @@ def _jars_of_kind(database_path: Path, kinds: tuple[str, ...]) -> list[Path]:
 
 
 def _progress(items, *, desc: str, unit: str):
-    """A stderr bar that updates while a jar is indexed or merged."""
+    """A stderr bar that updates while a jar is indexed."""
     return tqdm(
         items,
         desc=desc,
@@ -422,91 +486,6 @@ def _progress(items, *, desc: str, unit: str):
     )
 
 
-def _copy_members(
-    destination: sqlite3.Connection,
-    source: sqlite3.Connection,
-    jar_id: int,
-    label: str,
-) -> None:
-    tables = (
-        (
-            "classes",
-            "internal, super_internal, is_interface",
-            "?, ?, ?",
-        ),
-        (
-            "class_interfaces",
-            "owner, interface",
-            "?, ?",
-        ),
-        (
-            "methods",
-            "owner, name, params, result, is_static, opcode, param_names",
-            "?, ?, ?, ?, ?, ?, ?",
-        ),
-        (
-            "fields",
-            "owner, name, descriptor, is_static",
-            "?, ?, ?, ?",
-        ),
-    )
-    total = 0
-    for table, _columns, _marks in tables:
-        total += int(source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-    progress = tqdm(
-        total=total,
-        desc=f"Merging {label}",
-        unit="row",
-        file=sys.stderr,
-        mininterval=0.2,
-        dynamic_ncols=True,
-        leave=True,
-    )
-    copied = 0
-    try:
-        for table, columns, marks in tables:
-            cursor = source.execute(f"SELECT {columns} FROM {table}")
-            batch: list[tuple[object, ...]] = []
-            while True:
-                rows = cursor.fetchmany(1000)
-                if not rows:
-                    break
-                batch.extend((jar_id, *row) for row in rows)
-                if len(batch) >= 1000:
-                    _ = destination.executemany(
-                        f"INSERT INTO {table} (jar_id, {columns}) VALUES (?, {marks})",
-                        batch,
-                    )
-                    copied += len(batch)
-                    progress.update(len(batch))
-                    batch = []
-            if batch:
-                _ = destination.executemany(
-                    f"INSERT INTO {table} (jar_id, {columns}) VALUES (?, {marks})",
-                    batch,
-                )
-                copied += len(batch)
-                progress.update(len(batch))
-    finally:
-        progress.close()
-    if copied != total:
-        raise RuntimeError(f"merged {copied} rows from {label}, expected {total}")
-
-
-def _copy_api_levels(destination: sqlite3.Connection, jar_id: int, api_path: Path) -> None:
-    """Merge ``android.api.sqlite`` rows into ``jars.db``; a missing file adds none."""
-    if not api_path.is_file():
-        return
-    source = sqlite3.connect(api_path)
-    try:
-        rows = source.execute("SELECT owner, member, since FROM api_levels").fetchall()
-    finally:
-        source.close()
-    _ = destination.executemany(
-        "INSERT INTO api_levels (jar_id, owner, member, since) VALUES (?, ?, ?, ?)",
-        [(jar_id, *row) for row in rows],
-    )
-
 
 def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
     row = connection.execute(
@@ -516,24 +495,26 @@ def _table_exists(connection: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def _insert_class(connection: sqlite3.Connection, parsed: ParsedClass, jar_id: int | None) -> None:
-    prefix: tuple[object, ...] = () if jar_id is None else (jar_id,)
-    columns = "" if jar_id is None else "jar_id, "
-    marks = "" if jar_id is None else "?, "
+def _insert_class(connection: sqlite3.Connection, parsed: ParsedClass) -> None:
     _ = connection.execute(
-        f"INSERT INTO classes ({columns}internal, super_internal, is_interface) VALUES ({marks}?, ?, ?)",
-        (*prefix, parsed.internal, parsed.super_internal, int(parsed.is_interface)),
+        "INSERT INTO classes (internal, super_internal, is_interface, null_default) "
+        "VALUES (?, ?, ?, ?)",
+        (
+            parsed.internal,
+            parsed.super_internal,
+            int(parsed.is_interface),
+            parsed.null_default,
+        ),
     )
     _ = connection.executemany(
-        f"INSERT INTO class_interfaces ({columns}owner, interface) VALUES ({marks}?, ?)",
-        [(*prefix, parsed.internal, name) for name in parsed.interfaces],
+        "INSERT INTO class_interfaces (owner, interface) VALUES (?, ?)",
+        [(parsed.internal, name) for name in parsed.interfaces],
     )
     method_rows = []
     for method in parsed.methods:
         params, result = split_method_descriptor(method.descriptor)
         method_rows.append(
             (
-                *prefix,
                 method.owner,
                 method.name,
                 params,
@@ -541,20 +522,23 @@ def _insert_class(connection: sqlite3.Connection, parsed: ParsedClass, jar_id: i
                 int(method.is_static),
                 method.opcode,
                 _join_param_names(method.param_names),
+                method.nullness,
             )
         )
     _ = connection.executemany(
-        f"INSERT INTO methods ({columns}owner, name, params, result, is_static, opcode, param_names) "
-        f"VALUES ({marks}?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO methods "
+        "(owner, name, params, result, is_static, opcode, param_names, nullness) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         method_rows,
     )
     _ = connection.executemany(
-        f"INSERT INTO fields ({columns}owner, name, descriptor, is_static) VALUES ({marks}?, ?, ?, ?)",
+        "INSERT INTO fields (owner, name, descriptor, is_static) VALUES (?, ?, ?, ?)",
         [
-            (*prefix, field.owner, field.name, field.descriptor, int(field.is_static))
+            (field.owner, field.name, field.descriptor, int(field.is_static))
             for field in parsed.fields
         ],
     )
+
 
 
 def _table_has_column(connection: sqlite3.Connection, table: str, column: str) -> bool:
@@ -562,14 +546,9 @@ def _table_has_column(connection: sqlite3.Connection, table: str, column: str) -
     return any(str(row[1]) == column for row in rows)
 
 
-def _sqlite_has_param_names(database_path: Path) -> bool:
-    connection = sqlite3.connect(database_path)
-    try:
-        return _table_has_column(connection, "methods", "param_names")
-    except sqlite3.DatabaseError:
-        return False
-    finally:
-        connection.close()
+def _index_is_current(database_path: Path) -> bool:
+    return api_table_version(database_path) == INDEX_VERSION
+
 
 
 def _split_param_names(text: object) -> tuple[str, ...]:
@@ -583,20 +562,6 @@ def _split_param_names(text: object) -> tuple[str, ...]:
 
 def _join_param_names(names: tuple[str, ...]) -> str:
     return ",".join(names)
-
-
-def _like_escape(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _like_prefix(prefix: str) -> str:
-    """Escape a class-name prefix and add a SQL ``LIKE`` wildcard."""
-    return _like_escape(prefix) + "%"
-
-
-def _like_nested(prefix: str) -> str:
-    """Match ``prefix`` plus one or more extra package segments."""
-    return _like_escape(prefix) + "%/%"
 
 
 def _project_filename(project_root: Path, jar_path: Path) -> str:

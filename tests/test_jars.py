@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import io
 import os
+import shutil
 import sqlite3
 import struct
 import sys
@@ -17,7 +18,6 @@ from unittest import mock
 
 import defusedxml.ElementTree as ET
 
-from Py2APK import cli
 from Py2APK.classfile import parse_class
 from Py2APK.cli_check import check_project
 from Py2APK.cli_compile import compile_project
@@ -31,7 +31,7 @@ from Py2APK.cli_fetch_platform import (
     fetch_platform,
     select_platform_archive,
 )
-from Py2APK.cli_stubs import write_stubs
+from Py2APK.cli_stubs import _link_stubs, write_stubs
 from Py2APK.downloader import (
     PARALLEL_DOWNLOADS,
     _download_urllib,
@@ -42,11 +42,13 @@ from Py2APK.jar_index import (
     API_CLASS_MEMBER,
     API_SCHEMA,
     API_TABLE_VERSION,
+    MEMBER_SCHEMA,
     JarCatalog,
     api_database_path,
     api_table_version,
     dex_jars,
     index_jar,
+    jar_classes,
     library_jars,
     write_api_table,
     write_project_database,
@@ -91,6 +93,7 @@ def sample_class(*, interface: bool) -> bytes:
                 struct.pack(">H", 1),
                 struct.pack(">HHH", 0x0401, 11, 9),
                 struct.pack(">H", 0),
+                struct.pack(">H", 0),
             )
         )
     else:
@@ -111,6 +114,7 @@ def sample_class(*, interface: bool) -> bytes:
                 struct.pack(">HHH", 0x0004, 11, 12),
                 struct.pack(">H", 0),
                 struct.pack(">HHH", 0x0009, 13, 14),
+                struct.pack(">H", 0),
                 struct.pack(">H", 0),
             )
         )
@@ -139,6 +143,52 @@ class ClassFileTests(unittest.TestCase):
         self.assertEqual(parsed.methods[0].opcode, "invokeinterface")
         self.assertEqual(parsed.methods[0].param_names, ())
 
+
+class NullAnnotationTests(unittest.TestCase):
+    def test_reads_the_null_annotations(self) -> None:
+        plain = parse_class(_null_class("demo/Plain"))
+        self.assertEqual(plain.methods[0].nullness, "...")
+        self.assertEqual(plain.null_default, "")
+
+        marked = parse_class(_null_class("demo/Box", default="NullMarked", annotated=True))
+        self.assertEqual(marked.methods[0].nullness, "!.?")
+        self.assertEqual(marked.null_default, "!")
+
+    def test_null_marked_reaches_the_classes_inside(self) -> None:
+        with TemporaryDirectory() as temporary:
+            jar = Path(temporary, "demo.jar")
+            with zipfile.ZipFile(jar, "w") as archive:
+                for internal, default, annotated in (
+                    ("demo/Plain", "", True),
+                    ("demo/Marked", "NullMarked", True),
+                    ("demo/Marked$Inner", "", False),
+                    ("demo/Marked$Off", "NullUnmarked", False),
+                    ("pack/package-info", "NullMarked", False),
+                    ("pack/Box", "", False),
+                ):
+                    archive.writestr(
+                        f"{internal}.class",
+                        _null_class(internal, default=default, annotated=annotated),
+                    )
+            expected = {
+                "demo/Plain": "!.?",
+                "demo/Marked": "!!?",
+                "demo/Marked$Inner": "!!!",
+                "demo/Marked$Off": "...",
+                "pack/package-info": "!!!",
+                "pack/Box": "!!!",
+            }
+            self.assertEqual(_null_marks(jar), expected)
+
+            # An index from an older version has no marks. It is written again.
+            connection = sqlite3.connect(jar.with_suffix(".sqlite"))
+            _ = connection.execute("ALTER TABLE methods DROP COLUMN nullness")
+            _ = connection.execute("PRAGMA user_version = 0")
+            connection.close()
+            self.assertEqual(_null_marks(jar), expected)
+
+
+class ParameterNameTests(unittest.TestCase):
     def test_reads_method_parameters_before_local_variables(self) -> None:
         parsed = parse_class(
             _named_class(
@@ -254,6 +304,10 @@ def _attribute(name_index: int, body: bytes) -> bytes:
     return struct.pack(">HI", name_index, len(body)) + body
 
 
+def _null_marks(jar: Path) -> dict[str, str]:
+    return {name: java.methods[0].nullness for name, java in jar_classes(jar).items()}
+
+
 def _named_class(
     *,
     static: bool,
@@ -314,6 +368,46 @@ def _named_class(
     body += method + struct.pack(">H", 0)
     pool = b"".join(entries)
     return b"\xCA\xFE\xBA\xBE" + struct.pack(">HHH", 0, 55, len(entries) + 1) + pool + body
+
+
+def _null_class(internal: str, *, default: str = "", annotated: bool = False) -> bytes:
+    """Return a class with `String mix(String, String)`.
+
+    ``default`` is an annotation of the class. With ``annotated``, the first
+    parameter has `@NonNull`, and the type of the result has `@Nullable`.
+    """
+    entries: list[bytes] = []
+
+    def add(entry: bytes) -> int:
+        entries.append(entry)
+        return len(entries)
+
+    def annotation(name: str) -> bytes:
+        return struct.pack(">HH", add(_utf8(f"Lorg/jspecify/annotations/{name};")), 0)
+
+    this_class = add(_class_entry(add(_utf8(internal))))
+    super_class = add(_class_entry(add(_utf8("java/lang/Object"))))
+    text = "Ljava/lang/String;"
+    method = struct.pack(
+        ">HHH", 0x0001, add(_utf8("mix")), add(_utf8(f"({text}{text}){text}"))
+    )
+    attributes: list[bytes] = []
+    if annotated:
+        first = struct.pack(">BH", 2, 1) + annotation("NonNull") + struct.pack(">H", 0)
+        result = struct.pack(">HBB", 1, 0x14, 0) + annotation("Nullable")
+        attributes = [
+            _attribute(add(_utf8("RuntimeInvisibleParameterAnnotations")), first),
+            _attribute(add(_utf8("RuntimeVisibleTypeAnnotations")), result),
+        ]
+    method += struct.pack(">H", len(attributes)) + b"".join(attributes)
+    marks = b""
+    if default:
+        mark = struct.pack(">H", 1) + annotation(default)
+        marks = _attribute(add(_utf8("RuntimeVisibleAnnotations")), mark)
+    body = struct.pack(">HHHHHH", 0x0021, this_class, super_class, 0, 0, 1) + method
+    body += struct.pack(">H", 1 if default else 0) + marks
+    header = b"\xCA\xFE\xBA\xBE" + struct.pack(">HHH", 0, 55, len(entries) + 1)
+    return header + b"".join(entries) + body
 
 
 def _write_named_jar(jar_path: Path) -> None:
@@ -722,32 +816,80 @@ def _fixture(database: Path) -> None:
     connection.close()
 
 
+_CATALOG_ACTIVITY = """\
+from android.app import Activity, AlertDialog
+from android.content import Context
+from android.location import LocationManager
+from android.os import Bundle
+from android.widget import Button, EditText, LinearLayout
+from okhttp3 import OkHttpClient, Request
+
+from .Reply import Reply
+
+
+class Main(Activity):
+    def onCreate(self, state: Bundle) -> None:
+        super().onCreate(state)
+        name = EditText(self)
+        name.addTextChangedListener(lambda text: self.greet(f"Hello, {text}"))
+        button = Button(self)
+        button.setOnClickListener(lambda _view: self.fetch())
+        layout = LinearLayout(self)
+        layout.setOrientation(LinearLayout.VERTICAL)
+        layout.addView(name)
+        layout.addView(button)
+        self.setContentView(layout)
+        manager: LocationManager = self.getSystemService(Context.LOCATION_SERVICE)
+
+    def greet(self, text: str) -> None:
+        AlertDialog.Builder(self).setTitle(text).setPositiveButton("OK", None).show()
+
+    def fetch(self) -> None:
+        request = Request.Builder().url("https://example.com").build()
+        OkHttpClient().newCall(request).enqueue(Reply(self))
+"""
+
+_CATALOG_CALLBACK = """\
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from com.google.gson import JsonParser
+from java.io import IOException
+from okhttp3 import Call, Callback, Response
+
+if TYPE_CHECKING:
+    from .Main import Main
+
+
+class Reply(Callback):
+    activity: Main
+
+    def __init__(self, activity: Main) -> None:
+        self.activity = activity
+
+    def onFailure(self, _call: Call, _error: IOException) -> None:
+        self.activity.greet("failed")
+
+    def onResponse(self, _call: Call, response: Response) -> None:
+        reply = JsonParser.parseString(response.body().string()).getAsJsonObject()
+        self.activity.greet(reply.get("name").getAsString())
+"""
+
+
 class CatalogCompileTests(unittest.TestCase):
-    def test_compiles_helloworld_and_weather_from_fixture(self) -> None:
+    def test_compiles_an_activity_and_a_callback_from_fixture(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for template, package, name in (
-                ("helloworld", "com.example.helloworld", "Hello"),
-                ("weather", "com.example.myweather", "My First Weather App"),
-            ):
-                destination = root / template
-                status = cli.main(
-                    [
-                        "init",
-                        "--template",
-                        template,
-                        "--pkg",
-                        package,
-                        "--name",
-                        name,
-                        str(destination),
-                    ]
-                )
-                self.assertEqual(status, 0)
-                _fixture(destination / "jars.db")
-                compile_status = compile_project(destination)
-                self.assertEqual(compile_status, 0, template)
-                self.assertTrue((destination / ".py2apk/j").rglob("*.j"))
+            package = root / "src" / "demo"
+            package.mkdir(parents=True)
+            _ = (package / "Main.py").write_text(_CATALOG_ACTIVITY, encoding="utf-8")
+            _ = (package / "Reply.py").write_text(_CATALOG_CALLBACK, encoding="utf-8")
+            _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
+            _fixture(root / "jars.db")
+            self.assertEqual(compile_project(root), 0)
+            activity = (root / ".py2apk/j/demo/Main.j").read_text(encoding="utf-8")
+            self.assertIn("invokeinterface okhttp3/Call/enqueue(Lokhttp3/Callback;)V 2", activity)
 
 
 class DexSelectionTests(unittest.TestCase):
@@ -820,7 +962,7 @@ class ApiLevelTests(unittest.TestCase):
             ],
         )
 
-    def test_catalog_returns_none_when_table_or_row_is_absent(self) -> None:
+    def test_catalog_returns_none_without_an_api_table(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             bare = root / "bare.db"
@@ -830,30 +972,8 @@ class ApiLevelTests(unittest.TestCase):
             self.assertIsNone(catalog.class_since("android/app/A"))
             catalog.close()
 
-            cached = root / "cache" / "android.jar"
-            cached.parent.mkdir()
-            with zipfile.ZipFile(cached, "w"):
-                pass
-            write_api_table(
-                [
-                    ("android/app/A", API_CLASS_MEMBER, 24),
-                    ("android/app/A", "m(I)V", 26),
-                ],
-                api_database_path(cached),
-            )
-            project = root / "proj"
-            project.mkdir()
-            write_project_database(
-                project / "jars.db", [(cached, "platform", "platform:android:34")]
-            )
-            catalog = JarCatalog(project / "jars.db")
-            self.assertEqual(catalog.class_since("android/app/A"), 24)
-            self.assertIsNone(catalog.class_since("android/app/Other"))
-            self.assertEqual(catalog.api_since("android/app/A", "m(I)V"), 26)
-            self.assertIsNone(catalog.api_since("android/app/A", "other()V"))
-            catalog.close()
 
-    def test_platform_rows_merge_and_direct_rows_do_not(self) -> None:
+    def test_platform_levels_count_and_direct_levels_do_not(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             platform = root / "cache" / "android.jar"
@@ -888,18 +1008,71 @@ class ApiLevelTests(unittest.TestCase):
                 ],
             )
 
-            connection = sqlite3.connect(project / "jars.db")
-            rows = connection.execute(
-                "SELECT owner, member, since FROM api_levels ORDER BY owner, member"
+            with contextlib.closing(
+                JarCatalog.of_project(project / "jars.db")
+            ) as catalog:
+                self.assertEqual(catalog.class_since("android/app/A"), 24)
+                self.assertEqual(catalog.api_since("android/app/A", "m(I)V"), 26)
+                self.assertIsNone(catalog.class_since("lib/Direct"))
+                self.assertIsNone(catalog.class_since("android/app/Other"))
+                self.assertIsNone(catalog.api_since("android/app/A", "other()V"))
+
+
+class ProjectCatalogTests(unittest.TestCase):
+    def _project_with_jars(self, root: Path, count: int) -> list[Path]:
+        (root / "src").mkdir()
+        (root / "AndroidManifest.xml").write_text("<manifest/>", encoding="utf-8")
+        jars = [root / "cache" / f"demo{number}.jar" for number in range(count)]
+        jars[0].parent.mkdir()
+        for number, jar in enumerate(jars):
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr(f"demo/C{number}.class", _null_class(f"demo/C{number}"))
+        write_project_database(root / "jars.db", [(jar, "direct", None) for jar in jars])
+        return jars
+
+    def test_database_lists_jars_and_the_catalog_reads_each_index(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # SQLite can attach 10 databases to one connection. A project can need more.
+            jars = self._project_with_jars(root, 12)
+            connection = sqlite3.connect(root / "jars.db")
+            tables = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
             ).fetchall()
             connection.close()
-            self.assertEqual(
-                rows,
-                [
-                    ("android/app/A", API_CLASS_MEMBER, 24),
-                    ("android/app/A", "m(I)V", 26),
-                ],
+            self.assertEqual(tables, [("jars",)])
+
+            jars[3].with_suffix(".sqlite").unlink()
+            with contextlib.closing(JarCatalog.of_project(root / "jars.db")) as catalog:
+                for number in range(12):
+                    owner = f"demo/C{number}"
+                    self.assertEqual(catalog.super_of(owner), "java/lang/Object")
+                    self.assertEqual(len(catalog.methods(owner, "mix")), 1)
+                self.assertIsNone(catalog.super_of("demo/Absent"))
+            self.assertEqual(list((root / "cache").glob("*.part")), [])
+
+    def test_compile_uses_the_cached_index_and_names_a_missing_jar(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jars = self._project_with_jars(root, 2)
+            (root / "src" / "app.py").write_text(
+                "from demo import C1\n\n\nclass App:\n"
+                "    def run(self, box: C1) -> str:\n        return box.mix('a', 'b')\n",
+                encoding="utf-8",
             )
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(compile_project(root), 0)
+            jasmin = "".join(
+                path.read_text(encoding="utf-8")
+                for path in (root / ".py2apk" / "j").rglob("*.j")
+            )
+            self.assertIn("invokevirtual demo/C1/mix(", jasmin)
+
+            jars[1].unlink()
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                self.assertEqual(compile_project(root), 1)
+            self.assertIn("demo1.jar is missing. run: py2apk fetch_jars", errors.getvalue())
 
 
 def _stamp_api_table(database: Path) -> None:
@@ -1052,40 +1225,119 @@ class FetchWithoutDexTests(unittest.TestCase):
 
 
 class StubTests(unittest.TestCase):
-    def test_writes_stubs_for_imported_packages(self) -> None:
+    def test_writes_a_stub_for_each_package(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _project(root)
-            _overload_set_text(root / "jars.db")
+            _overload_set_text(root / "jars" / "demo.sqlite")
 
             status = write_stubs(root)
 
             self.assertEqual(status, 0)
-            widget = (root / "typings" / "android" / "widget.pyi").read_text(encoding="utf-8")
-            view = (root / "typings" / "android" / "view.pyi").read_text(encoding="utf-8")
-            self.assertIn("from android.view import View", widget)
-            self.assertIn("class TextView(View):", widget)
-            self.assertIn("def setText(self, arg0: object) -> None: ...", widget)
-            self.assertIn("@overload", widget)
-            self.assertIn("VERTICAL: int", widget)
+            widget = _stub(root, "widget").read_text(encoding="utf-8")
+            view = _stub(root, "view").read_text(encoding="utf-8")
+            self.assertIn("import android.view as _android_view", widget)
+            self.assertIn("class TextView(_android_view.View):", widget)
+            self.assertIn("@_t.overload", widget)
+            self.assertIn("VERTICAL: _b.int", widget)
             self.assertNotIn("$", widget)
-            self.assertIn("class View(object):", view)
-            self.assertFalse((root / "typings" / "android" / "app.pyi").exists())
+            self.assertIn("class View(", view)
+            self.assertIn("    class OnClickListener(", view)
+            self.assertTrue(_stub(root, "app").is_file())
 
-    def test_leaves_a_newer_stub_alone(self) -> None:
+
+class SharedStubTests(unittest.TestCase):
+    def test_null_annotations_decide_where_none_fits(self) -> None:
+        text = "Ljava/lang/CharSequence;"
+        for mark, expected in (
+            (".", "_CharSequence | _b.str | None"),
+            ("?", "_CharSequence | _b.str | None"),
+            ("!", "_CharSequence | _b.str"),
+        ):
+            with self.subTest(mark=mark), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _project(root)
+                connection = sqlite3.connect(root / "jars" / "demo.sqlite")
+                changed = connection.execute(
+                    "UPDATE methods SET nullness = ? WHERE name = 'setText' AND params = ?",
+                    (f"{mark}.", text),
+                ).rowcount
+                connection.commit()
+                connection.close()
+                self.assertEqual(changed, 1)
+
+                self.assertEqual(write_stubs(root), 0)
+
+                widget = _stub(root, "widget").read_text(encoding="utf-8")
+                self.assertIn(f"{expected}) -> None: ...", widget)
+
+    def test_projects_share_the_stubs_of_a_jar(self) -> None:
+        with TemporaryDirectory() as temporary:
+            first, second = Path(temporary, "first"), Path(temporary, "second")
+            _project(first)
+            self.assertEqual(write_stubs(first), 0)
+            shared = (first / "typings" / "android").resolve()
+            written = _stub(first, "widget").stat().st_mtime_ns
+
+            second.mkdir()
+            shutil.copy(first / "jars.db", second / "jars.db")
+            (second / "jars").symlink_to(first / "jars")
+            self.assertEqual(write_stubs(second), 0)
+
+            self.assertTrue((second / "typings" / "android").is_symlink())
+            self.assertEqual((second / "typings" / "android").resolve(), shared)
+            self.assertEqual(_stub(second, "widget").stat().st_mtime_ns, written)
+            self.assertEqual(list((first / "jars").glob("*.part")), [])
+
+    def test_a_new_jar_replaces_its_stubs_and_keeps_yours(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _project(root)
+            own = root / "typings" / "mine" / "__init__.pyi"
+            own.parent.mkdir(parents=True)
+            own.write_text("x: int\n", encoding="utf-8")
+            old = root / "typings" / "gone" / "__init__.pyi"
+            old.parent.mkdir()
+            old.write_text("# Written by py2apk. Old.\n", encoding="utf-8")
             self.assertEqual(write_stubs(root), 0)
-            stub = root / "typings" / "android" / "widget.pyi"
-            stub.write_text("sentinel\n", encoding="utf-8")
-            newer = (root / "jars.db").stat().st_mtime_ns + 1_000_000_000
-            os.utime(stub, ns=(newer, newer))
+            self.assertTrue(own.is_file())
+            self.assertFalse(old.exists())
 
+            stub = _stub(root, "widget")
+            stub.write_text("old\n", encoding="utf-8")
+            jar = next((root / "jars").glob("*.jar"))
+            newer = jar.stat().st_mtime_ns + 10_000_000_000
+            for path in (jar, jar.with_suffix(".sqlite")):
+                os.utime(path, ns=(newer, newer))
             self.assertEqual(write_stubs(root), 0)
+            self.assertIn("class TextView(", stub.read_text(encoding="utf-8"))
 
-            self.assertEqual(stub.read_text(encoding="utf-8"), "sentinel\n")
+    def test_merges_a_package_that_two_jars_have(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sources = [root / "one", root / "two"]
+            for name, source in zip(("A", "B"), sources, strict=True):
+                package = source / "kit"
+                package.mkdir(parents=True)
+                (package / "__init__.pyi").write_text(
+                    f"import typing as _t\nimport {name.lower()} as _{name}\n\n"
+                    f"class {name}: ...\n",
+                    encoding="utf-8",
+                )
+            (sources[1] / "kit" / "extra").mkdir()
+            target = root / "typings"
+            target.mkdir()
 
+            _link_stubs(sources, target)
+
+            text = (target / "kit" / "__init__.pyi").read_text(encoding="utf-8")
+            self.assertEqual(text.count("import typing as _t"), 1)
+            self.assertIn("class A: ...", text)
+            self.assertIn("class B: ...", text)
+            self.assertTrue((target / "kit" / "extra").is_symlink())
+
+
+class MissingToolTests(unittest.TestCase):
     def test_missing_database_asks_for_fetch(self) -> None:
         with TemporaryDirectory() as temporary:
             errors = io.StringIO()
@@ -1136,11 +1388,48 @@ class StubTests(unittest.TestCase):
 
             self.assertEqual(status, 1)
             self.assertIn("python3 -m pip install ty", errors.getvalue())
-            self.assertTrue((root / "typings" / "android" / "widget.pyi").is_file())
+            self.assertTrue(_stub(root, "widget").is_file())
+
+
+def _stub(root: Path, package: str) -> Path:
+    return root / "typings" / "android" / package / "__init__.pyi"
+
+
+def _index_of_jar(database: Path, jar: Path) -> None:
+    """Write ``jar`` with no class, and its index with the rows of ``database``."""
+    with zipfile.ZipFile(jar, "w"):
+        pass
+    connection = sqlite3.connect(jar.with_suffix(".sqlite"))
+    _ = connection.executescript(MEMBER_SCHEMA)
+    _ = connection.execute("ATTACH ? AS project", (str(database),))
+    _ = connection.executescript(
+        """
+        INSERT INTO main.classes (internal, super_internal, is_interface)
+        SELECT DISTINCT internal, super_internal, is_interface FROM project.classes;
+        INSERT INTO main.class_interfaces (owner, interface)
+        SELECT DISTINCT owner, interface FROM project.class_interfaces;
+        INSERT INTO main.methods (owner, name, params, result, is_static, opcode)
+        SELECT DISTINCT owner, name, params, result, is_static, opcode
+        FROM project.methods;
+        INSERT INTO main.fields (owner, name, descriptor, is_static)
+        SELECT DISTINCT owner, name, descriptor, is_static FROM project.fields;
+        """
+    )
+    connection.commit()
+    connection.close()
 
 
 def _project(root: Path) -> None:
+    root.mkdir(exist_ok=True)
     _fixture(root / "jars.db")
+    connection = sqlite3.connect(root / "jars.db")
+    _ = connection.execute(
+        "INSERT INTO jars (filename, kind) VALUES ('jars/demo.jar', 'platform')"
+    )
+    connection.commit()
+    connection.close()
+    (root / "jars").mkdir()
+    _index_of_jar(root / "jars.db", root / "jars" / "demo.jar")
     source = root / "src" / "app.py"
     source.parent.mkdir(parents=True)
     source.write_text(
@@ -1153,8 +1442,8 @@ def _overload_set_text(database: Path) -> None:
     connection = sqlite3.connect(database)
     connection.execute(
         """
-        INSERT INTO methods (jar_id, owner, name, params, result, is_static, opcode)
-        VALUES (1, 'android/widget/TextView', 'setText', 'I', 'V', 0, 'invokevirtual')
+        INSERT INTO methods (owner, name, params, result, is_static, opcode)
+        VALUES ('android/widget/TextView', 'setText', 'I', 'V', 0, 'invokevirtual')
         """
     )
     connection.commit()

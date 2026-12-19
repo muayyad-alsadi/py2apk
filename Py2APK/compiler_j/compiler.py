@@ -10,6 +10,7 @@ from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.calls import _CallsMixin
 from Py2APK.compiler_j.collections import _CollectionsMixin, _HigherOrderMixin
 from Py2APK.compiler_j.compare import _CompareMixin
+from Py2APK.compiler_j.comprehensions import _ComprehensionsMixin, rewrite_calls
 from Py2APK.compiler_j.exceptions import _ExceptionsMixin
 from Py2APK.compiler_j.expr import _ExprMixin
 from Py2APK.compiler_j.generators import _GeneratorsMixin
@@ -31,6 +32,7 @@ class _Compiler(
     _AsyncMixin,
     _LambdasMixin,
     _LoopsMixin,
+    _ComprehensionsMixin,
     _CallsMixin,
     _HigherOrderMixin, _CollectionsMixin,
     _CompareMixin,
@@ -60,7 +62,7 @@ def compile_py2j(
         location = f"{source}:{exc.lineno or '?'}"
         raise JasminCompilerError(f"{location}: invalid syntax: {exc.msg}") from exc
 
-    compiler = _Compiler(source, output, tree, catalog, project, min_api)
+    compiler = _Compiler(source, output, rewrite_calls(tree), catalog, project, min_api)
     compiler.project_root = _project_root(source)
     try:
         jasmin = compiler.emit()

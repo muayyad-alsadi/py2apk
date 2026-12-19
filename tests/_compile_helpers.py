@@ -205,21 +205,21 @@ def _compile_and_assemble(
 
 def _run_jvm_case(
     test: unittest.TestCase,
-    source: str,
+    source: str | dict[str, str],
     expected: list[str],
     *,
     timeout: int = 20,
 ) -> None:
+    """Run ``Main.py``, or a project given as a dict of paths and sources."""
     from test_print_call_and_bytes_text import _find_jvm_tools
 
     tools = _find_jvm_tools()
     if tools is None:
         test.skipTest("jasmin or JDK not available")
     jasmin_jar, _javac_bin, java_bin = tools
+    files = {"Main.py": source} if isinstance(source, str) else source
     with tempfile.TemporaryDirectory() as temporary:
-        classes = _compile_and_assemble(
-            Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
-        )
+        classes = _compile_and_assemble(Path(temporary), files, jasmin_jar, java_bin)
         result = _run_verified_class(java_bin, classes, "Main", timeout=timeout)
         test.assertEqual(result.stderr, "")
         test.assertEqual(result.stdout.splitlines(), expected)
@@ -382,6 +382,9 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/Math", "abs", "I", "I", 1, "invokestatic"),
         ("java/lang/Math", "min", "II", "I", 1, "invokestatic"),
         ("java/lang/Math", "max", "II", "I", 1, "invokestatic"),
+        ("java/lang/Math", "abs", "J", "J", 1, "invokestatic"),
+        ("java/lang/Math", "min", "JJ", "J", 1, "invokestatic"),
+        ("java/lang/Math", "max", "FF", "F", 1, "invokestatic"),
         *_math_double_rows(),
         ("java/util/Arrays", "copyOfRange", "[BII", "[B", 1, "invokestatic"),
         ("java/util/Arrays", "copyOfRange", "[ZII", "[Z", 1, "invokestatic"),

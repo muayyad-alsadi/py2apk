@@ -19,6 +19,7 @@ from Py2APK.compiler_j.types import (
     _jvm_descriptor,
     _MethodSignature,
     _return_opcode,
+    _yielded_type,
 )
 
 
@@ -105,17 +106,18 @@ def _subscript_slice(
         if not isinstance(parsed, ast.expr):
             return None
         return _subscript_slice(parsed, imports, async_interface=async_interface)
-    if not isinstance(node, ast.Subscript) or isinstance(node.slice, ast.Tuple):
+    if not isinstance(node, ast.Subscript):
         return None
     if async_interface:
         if _async_interface_ref(node.value, imports) is None:
             return None
-    elif not (
+        return None if isinstance(node.slice, ast.Tuple) else node.slice
+    if not (
         isinstance(node.value, ast.Name)
         and imports.get(node.value.id) == _JAVA_ITERATOR
     ):
         return None
-    return node.slice
+    return _yielded_type(node)
 
 
 def _iterator_slice(node: ast.expr | None, imports: dict[str, str]) -> ast.expr | None:
@@ -160,6 +162,8 @@ def _loaded_names(node: ast.AST, bound: set[str]) -> list[str]:
         inner = set(bound)
         inner.update(arg.arg for arg in node.args.args)
         return _loaded_names(node.body, inner)
+    if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+        return _comprehension_names(node, bound)
     found: list[str] = []
     if (
         isinstance(node, ast.Name)
@@ -172,6 +176,26 @@ def _loaded_names(node: ast.AST, bound: set[str]) -> list[str]:
             if name not in found:
                 found.append(name)
     return found
+
+
+def _comprehension_names(
+    node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    bound: set[str],
+) -> list[str]:
+    """Return the loaded names. The targets are local to the comprehension."""
+    inner = set(bound)
+    found: list[str] = []
+    for clause in node.generators:
+        found.extend(_loaded_names(clause.iter, inner))
+        inner.update(
+            child.id for child in ast.walk(clause.target) if isinstance(child, ast.Name)
+        )
+        for test in clause.ifs:
+            found.extend(_loaded_names(test, inner))
+    items = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+    for item in items:
+        found.extend(_loaded_names(item, inner))
+    return list(dict.fromkeys(found))
 
 
 def _emit_generator_wrapper(
@@ -633,7 +657,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self._instruction("iconst_0")
                 self._instruction("ireturn")
             else:
-                actual = self._expression(yielded)
+                actual = self._expression_as(yielded, result)
                 if actual != result and not self._compatible(actual, result):
                     raise self.error(
                         yielded, f"yield has type {actual}, expected {result}"
@@ -792,6 +816,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self._classify_lists(node.body)
             for statement in node.body:
                 self._statement(statement)
+            # A yield saves every local. Some paths to it skip an assignment.
+            self._define_born(0, {name for name, _descriptor in captures})
             self._instruction(f"goto {self.generator_exhausted}")
             self._instruction(f"{self.generator_exhausted}:", indented=False)
             self._emit_generator_stop()
@@ -908,10 +934,10 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         ):
             raise self.error(node, "yield is only supported in a generator method")
         element = self.generator_element
-        actual = self._expression_expected(node.value, element)
+        actual = self._expression_as(node.value, element)
         if actual != element:
             if (
-                actual.startswith(("L", "["))
+                actual.startswith(("L", "[", "null"))
                 and element.startswith(("L", "["))
                 and self._compatible(actual, element)
             ):

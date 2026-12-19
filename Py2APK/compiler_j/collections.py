@@ -21,6 +21,7 @@ from Py2APK.compiler_j.types import (
     _OBJECT_ARRAY,
     _STRING, _function_type, _jvm_descriptor, _parse_function_type,
     _array_descriptor,
+    _is_none,
     _list_origin,
     _literal_int,
     _MethodSignature,
@@ -67,7 +68,7 @@ class _CollectionsMixin(_CompilerBase):
         if isinstance(node.slice, ast.Slice):
             return self._subscript_slice_load(node)
         sequence = self._expression(node.value)
-        index = self._expression(node.slice)
+        index = self._number(node.slice)
         if index != "I":
             raise self.error(node.slice, "a subscript index must be int")
         if sequence == _STRING:
@@ -96,13 +97,13 @@ class _CollectionsMixin(_CompilerBase):
         element = self._sequence_element(sequence)
         if element is None:
             raise self.error(target, "subscript assignment needs an array or a list")
-        produced = self._expression(value)
+        produced = self._expression_as(value, element)
         if produced != element and not self._compatible(produced, element):
             raise self.error(value, f"element type {produced} does not match {element}")
         held = self._hold_temp(produced)
         _ = self._expression(target.value)
         sequence_name = self._hold_temp(sequence)
-        index = self._expression(target.slice)
+        index = self._number(target.slice)
         if index != "I":
             raise self.error(target.slice, "a subscript index must be int")
         index_name = self._hold_temp("I")
@@ -655,7 +656,7 @@ class _CollectionsMixin(_CompilerBase):
         if element is None:
             raise self.error(node, "this list is an array and cannot be changed")
         self._instruction(f"aload {local[0]}")
-        produced = self._expression(node.args[0])
+        produced = self._expression_as(node.args[0], element)
         if produced != element:
             raise self.error(
                 node.args[0], f"append has type {produced}, expected {element}"
@@ -669,6 +670,9 @@ class _CollectionsMixin(_CompilerBase):
         return "V"
 
     def _emit_to_array(self, element: str) -> None:
+        if element in _NEWARRAY:
+            self._emit_number_array(element)
+            return
         self._instruction("dup")
         size = self._require_method(_ARRAY_LIST_OWNER, "size", (), static=False)
         self._invoke(size, "size")
@@ -686,6 +690,23 @@ class _CollectionsMixin(_CompilerBase):
         )
         self._invoke(signature, "toArray")
         self._instruction(f"checkcast {_array_descriptor(element)}")
+
+    def _emit_number_array(self, element: str) -> None:
+        """Copy the list on the stack to a new array of numbers or bools."""
+        listed = f"arraylist:{element}"
+        source = self._hold_temp(listed)
+        self._emit_sequence_length(source, listed)
+        self._emit_blank_array(element)
+        target = self._hold_temp(_array_descriptor(element))
+
+        def copy_at(index: str) -> None:
+            self._load_local(target)
+            self._load_local(index)
+            self._emit_element(source, listed, index, element)
+            self._instruction(_ARRAY_STORE[element])
+
+        self._each_index(source, listed, copy_at)
+        self._load_local(target)
 
     def _classify_lists(self, statements: list[ast.stmt]) -> None:
         origins: dict[str, str] = {}
@@ -1075,7 +1096,7 @@ class _HigherOrderMixin(_CompilerBase):
                 sequence, descriptor, element, out, add, index, index
             )
 
-        self._each_index(node, sequence, descriptor, copy_at)
+        self._each_index(sequence, descriptor, copy_at)
 
     def _map_loop(
         self,
@@ -1099,7 +1120,7 @@ class _HigherOrderMixin(_CompilerBase):
             self._invoke(add, "add")
             self._instruction("pop")
 
-        self._each_index(node, sequence, descriptor, map_at)
+        self._each_index(sequence, descriptor, map_at)
         self._load_local(out)
 
     def _filter_loop(
@@ -1130,7 +1151,7 @@ class _HigherOrderMixin(_CompilerBase):
             self._instruction("pop")
             self._instruction(f"{skip}:", indented=False)
 
-        self._each_index(node, sequence, descriptor, filter_at)
+        self._each_index(sequence, descriptor, filter_at)
         self._load_local(out)
 
     def _sort_natural(self, node: ast.AST) -> None:
@@ -1168,31 +1189,6 @@ class _HigherOrderMixin(_CompilerBase):
         self._instruction(
             f"invokestatic java/util/Collections/sort{signature.descriptor}"
         )
-
-    def _each_index(
-        self,
-        node: ast.AST,
-        sequence: str,
-        descriptor: str,
-        step: Callable[[str], None],
-    ) -> None:
-        self._emit_sequence_length(sequence, descriptor)
-        length = self._hold_temp("I")
-        self._emit_int(0)
-        index = self._hold_temp("I")
-        test = self._label("seq")
-        end = self._label("seqend")
-        self._instruction(f"{test}:", indented=False)
-        self._load_local(index)
-        self._load_local(length)
-        self._instruction(f"if_icmpge {end}")
-        step(index)
-        self._load_local(index)
-        self._emit_int(1)
-        self._instruction("iadd")
-        self._keep(index, "I", node)
-        self._instruction(f"goto {test}")
-        self._instruction(f"{end}:", indented=False)
 
     def _list_add(self, node: ast.AST) -> _MethodSignature:
         return self._require_method(
@@ -1275,10 +1271,6 @@ def _sorted_keywords(
         else:
             reverse = keyword.value
     return key, reverse
-
-
-def _is_none(node: ast.expr) -> bool:
-    return isinstance(node, ast.Constant) and node.value is None
 
 
 def _checked_function(

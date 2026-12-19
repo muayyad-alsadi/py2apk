@@ -23,6 +23,7 @@ from Py2APK.compiler_j.indexer import (
 from Py2APK.compiler_j.lambdas import _non_final_names
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERATOR_DESCRIPTOR,
+    _BOX_METHODS,
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
     _DATACLASS_FIELD_TYPES,
@@ -38,8 +39,11 @@ from Py2APK.compiler_j.types import (
     _PY2APK_PROMISE,
     _STRING,
     _SUPER_INIT_PLACEMENT,
+    _TYPE_LABELS,
+    _UNBOXED,
     JasminCompilerError,
     LocalType,
+    _array_descriptor,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
     _dataclass_default_message,
@@ -48,6 +52,7 @@ from Py2APK.compiler_j.types import (
     _internal_name,
     _is_dataclass_def,
     _is_function_type,
+    _is_none,
     _jvm_descriptor,
     _list_element,
     _MethodSignature,
@@ -352,6 +357,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Assign: "_assign_statement",
         ast.AnnAssign: "_ann_assign",
+        ast.AugAssign: "_augmented_assign",
         ast.Return: "_emit_return",
         ast.Import: "_import_statement",
         ast.ImportFrom: "_import_statement",
@@ -366,6 +372,17 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if len(node.targets) != 1:
             raise self.error(node, "chained assignments are unsupported")
         self._assign(node.targets[0], node.value)
+
+    def _augmented_assign(self, node: ast.AugAssign) -> None:
+        """Lower ``a += b`` to ``a = a + b``. Evaluate an index one time."""
+        target: ast.expr = node.target
+        if isinstance(target, ast.Subscript) and not isinstance(
+            target.slice, ast.Slice
+        ):
+            place = (self._hold_value(target.value), self._hold_value(target.slice))
+            target = ast.copy_location(ast.Subscript(*place, ast.Store()), target)
+        value = ast.BinOp(target, node.op, node.value)
+        self._assign(target, ast.copy_location(value, node))
 
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
@@ -777,16 +794,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 raise self.error(
                     node, "only same-package relative imports are supported"
                 )
-            for alias in node.names:
-                if alias.name != node.module:
-                    raise self.error(
-                        node,
-                        "relative imports must import the class named by the module",
-                    )
-                local_name = alias.asname or alias.name
-                self.imports[local_name] = "/".join(
-                    filter(None, (self.package, alias.name))
-                )
+            self._record_relative_import(node, node.module)
             return
         if not node.module:
             raise self.error(node, "import must name a module")
@@ -804,8 +812,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def _record_dataclass_import(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
+            if alias.name == "asdict":
+                continue
             if alias.name != "dataclass":
-                raise self.error(node, "only dataclasses.dataclass is supported")
+                raise self.error(
+                    node, "only dataclasses.dataclass and asdict are supported"
+                )
             self.imports[alias.asname or alias.name] = _DATACLASS_DECORATOR
 
     def _record_json_import(self, node: ast.ImportFrom) -> None:
@@ -836,7 +848,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _record_abc_import(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
             local_name = alias.asname or alias.name
-            if alias.name == "Iterator":
+            if alias.name in {"Iterator", "Generator"}:
                 self.imports[local_name] = _JAVA_ITERATOR
                 continue
             if alias.name == "AsyncIterator":
@@ -850,8 +862,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 continue
             raise self.error(
                 node,
-                "only collections.abc.Iterator, AsyncIterator, AsyncIterable, "
-                "and Callable are supported",
+                "only collections.abc.Iterator, Generator, AsyncIterator, "
+                "AsyncIterable, and Callable are supported",
             )
 
     def _bind_math_from_import(self, node: ast.ImportFrom) -> None:
@@ -880,6 +892,26 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return False
         self.imports[local_name] = internal
         return True
+
+    def _record_relative_import(self, node: ast.ImportFrom, module: str) -> None:
+        """Bind the classes, functions, and constants of a sibling module."""
+        *folders, stem = module.split(".")
+        holder = "/".join(filter(None, (self.package, *folders)))
+        internal = "/".join(filter(None, (holder, stem)))
+        members: list[ast.alias] = []
+        for alias in node.names:
+            direct = "/".join(filter(None, (holder, alias.name)))
+            if f"{internal}/{alias.name}" not in self.project and (
+                direct in self.project or alias.name == stem
+            ):
+                self.imports[alias.asname or alias.name] = direct
+                continue
+            members.append(alias)
+        if not members:
+            return
+        absolute = ast.ImportFrom(internal.replace("/", "."), members, 0)
+        if not self._bind_module_names(ast.copy_location(absolute, node)):
+            raise self.error(node, f"unsupported import .{module}.{members[0].name}")
 
     def _bind_module_names(self, node: ast.ImportFrom) -> bool:
         if node.module is None:
@@ -1316,7 +1348,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 function, self.imports
             ):
                 continue
-            element = self.methods[function.name].result
+            yielded = _iterator_slice(function.returns, self.imports)
+            element = (
+                self.methods[function.name].result
+                if yielded is None
+                else self._annotation(yielded)
+            )
             if element == "V":
                 raise self.error(function, "contextmanager requires a yielded type")
             serial += 1
@@ -1356,6 +1393,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return True
         if node.name == "executor":
             self._compile_executor_intrinsic(node)
+            return True
+        if node.name == "next_or":
+            self.lines.append(_NEXT_OR_JASMIN)
             return True
         return False
 
@@ -1565,18 +1605,21 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._instruction(f"goto {self.generator_exhausted}")
 
     def _emit_plain_return(self, node: ast.Return) -> None:
-        if node.value is None or (
-            isinstance(node.value, ast.Constant) and node.value.value is None
-        ):
-            if self.method_result != "V":
-                raise self.error(node, "this return needs a value")
+        if node.value is None and self.method_result != "V":
+            raise self.error(node, "this return needs a value")
+        if node.value is None or (self.method_result == "V" and _is_none(node.value)):
             self._instruction("return")
             return
         if isinstance(node.value, ast.Lambda) and _is_function_type(self.method_result):
             _ = self._emit_function_lambda(node.value, self.method_result)
             self._instruction("areturn")
             return
-        actual = self._expression_expected(node.value, self.method_result)
+        actual = self._expression_as(node.value, self.method_result)
+        if actual == "null" and self.method_result in _BOX_METHODS:
+            name = _TYPE_LABELS[self.method_result]
+            raise self.error(
+                node, f"the result type {name} has no None; write {name} | None"
+            )
         if actual != self.method_result and not self._compatible(
             actual, self.method_result
         ):
@@ -1592,7 +1635,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if isinstance(target, ast.Subscript):
             self._subscript_store(target, value)
             return
-        descriptor = self._assigned_value(target, value)
+        descriptor = self._assigned_value(target, value, self._held_number(target))
         self._record_promise_store(target, value, descriptor, None)
         self._record_async_store(target, value, descriptor, None)
         self._store(target, descriptor)
@@ -1607,8 +1650,13 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if len(target.elts) != len(value.elts):
             raise self.error(target, "assignment unpack length does not match")
         temps: list[tuple[str, str]] = []
-        for element in value.elts:
-            descriptor = self._expression(element)
+        for place, element in zip(target.elts, value.elts, strict=True):
+            wanted = self._held_number(place)
+            descriptor = (
+                self._expression(element)
+                if wanted is None
+                else self._expression_as(element, wanted)
+            )
             temps.append((self._hold_temp(descriptor), descriptor))
         for element, (name, descriptor) in zip(target.elts, temps, strict=True):
             self._load_local(name)
@@ -1621,9 +1669,23 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         try:
             if expected is None:
                 return self._expression(value)
-            return self._expression_expected(value, expected)
+            return self._expression_as(value, expected)
         finally:
             self.list_sink = None
+
+    def _held_number(self, target: ast.expr) -> str | None:
+        """Return the wide number type that ``target`` already has, if any."""
+        declared = None
+        if isinstance(target, ast.Name) and target.id in self.locals:
+            declared = self.locals[target.id][1]
+        elif (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+        ):
+            declared = self.fields.get(target.attr)
+        held = declared in {"J", "F", "D"} or declared in _UNBOXED
+        return declared if held else None
 
     def _store(self, target: ast.expr, descriptor: str) -> None:
         stored = _jvm_descriptor(descriptor)
@@ -1648,6 +1710,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(target, f"cannot reassign constant {target.id!r}")
         self._track_local_list(target, descriptor)
         local = self.locals.get(target.id)
+        if local is not None:
+            stored = self._widen(stored, local[1])
+            if stored == "null" and local[1].startswith(("L", "[")):
+                stored = local[1]
         if local is None:
             local = (self.next_local, stored)
             self.locals[target.id] = local
@@ -1680,6 +1746,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         field_type = self.fields.get(target.attr)
         if field_type is None:
             raise self.error(target, f"unknown field {target.attr!r}")
+        element = _list_element(descriptor)
+        if element is not None and field_type == _array_descriptor(element):
+            self._emit_to_array(element)
+            stored = field_type
         if stored != field_type and not self._compatible(descriptor, field_type):
             raise self.error(
                 target,
@@ -1769,7 +1839,27 @@ _EXECUTOR_HOLDER_JASMIN = """.source py2apk.py
 """
 
 
-def _async_interface_class(internal: str, method: str) -> str:
+# The next item of an iterator, or the second argument at the end.
+_NEXT_OR_JASMIN = """\
+.method public static next_or(Ljava/util/Iterator;Ljava/lang/Object;)Ljava/lang/Object;
+    .limit stack 2
+    .limit locals 2
+.catch java/util/NoSuchElementException from L_next to L_got using L_end
+L_next:
+    aload_0
+    invokeinterface java/util/Iterator/next()Ljava/lang/Object; 1
+L_got:
+    areturn
+L_end:
+    pop
+    aload_1
+    areturn
+.end method
+"""
+
+
+def _async_interface_class(
+internal: str, method: str) -> str:
     return (
         f".source py2apk.py\n"
         f".interface public abstract py2apk/{internal}\n"

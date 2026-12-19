@@ -20,7 +20,7 @@ from Py2APK.cli_compile import compile_project
 from Py2APK.cli_fetch_jars import fetch_jars
 from Py2APK.cli_fetch_platform import fetch_platform, min_sdk
 from Py2APK.cli_setup import KEY_ALIAS, asset_directories, ensure_keystore
-from Py2APK.jar_index import dex_jars, library_jars
+from Py2APK.jar_index import dex_jars, library_jars, missing_jar
 from Py2APK.r8_rules import write_r8_config
 
 _DEX_NAME_RE = re.compile(r"classes[0-9]*\.dex", re.ASCII)
@@ -136,15 +136,9 @@ def _run_command(
 
 
 def _needs_fetch(project_root: Path) -> bool:
-    """True when the project has no index, or a recorded jar is not a real file.
-
-    ``Path.is_file`` is false for a missing cache file and for a broken symlink.
-    """
+    """True when the project has no index, or a recorded jar is not a real file."""
     database = project_root / "jars.db"
-    if not database.is_file():
-        return True
-    recorded = [*library_jars(database), *dex_jars(database)]
-    return any(not jar.is_file() for jar in recorded)
+    return not database.is_file() or missing_jar(database) is not None
 
 
 def build_project(project_root: Path | None = None, debug: bool = False) -> int:

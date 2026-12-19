@@ -18,7 +18,7 @@ from Py2APK.compiler_j import (
     compile_py2j,
     index_project_types,
 )
-from Py2APK.jar_index import JarCatalog
+from Py2APK.jar_index import JarCatalog, missing_jar
 from Py2APK.module_resolve import resolve_module, stdlib_root
 from Py2APK.stdlib_cache import cached_jasmin, ensure_stdlib_jasmin
 
@@ -157,7 +157,13 @@ def compile_project(project_root: Path | None = None) -> int:
     if sources and not (root / "jars.db").is_file():
         print("error: jars.db is missing. run: py2apk fetch_jars", file=sys.stderr)
         return 1
-    catalog = JarCatalog(root / "jars.db") if (root / "jars.db").is_file() else None
+    absent = missing_jar(root / "jars.db")
+    if absent is not None:
+        print(f"error: {absent} is missing. run: py2apk fetch_jars", file=sys.stderr)
+        return 1
+    catalog = (
+        JarCatalog.of_project(root / "jars.db") if (root / "jars.db").is_file() else None
+    )
     extras = [source for source in sources if not _is_under(source, source_root)]
     project_types = index_project_types(source_root, extras) if sources else {}
     modified = _modified_sources(sources, root, jasmin_root)

@@ -14,7 +14,7 @@ def template_data_files() -> list[tuple[str, Sequence[str]]]:
     for source in sorted(TEMPLATES.rglob("*")):
         if (
             not source.is_file()
-            or source.name == ".gitignore"
+            or source == TEMPLATES / ".gitignore"
             or "__pycache__" in source.parts
             or source.suffix in {".pyc", ".pyo"}
         ):

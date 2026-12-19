@@ -321,4 +321,4 @@ class AliasLoweringTests(unittest.TestCase):
                     )
                 )
             )
-        self.assertIn("unsupported comparison In", str(raised.exception))
+        self.assertIn("in needs a str, a list", str(raised.exception))

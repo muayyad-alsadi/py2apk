@@ -11,7 +11,9 @@ from Py2APK.compiler_j.types import (
     _HASH_SET,
     _HASH_SET_OWNER,
     _STRING,
+    _UNBOXED,
     _WIDEN,
+    _converts_box,
     _equality_width,
     _internal_name,
     _jvm_descriptor,
@@ -19,6 +21,7 @@ from Py2APK.compiler_j.types import (
     _MethodSignature,
     _numeric,
     _reference,
+    _unboxed,
 )
 
 
@@ -81,7 +84,7 @@ class _CompareMixin(_CompilerBase):
         if isinstance(node, ast.BoolOp):
             return self._bool_type(node)
         preview = self._type_of(node)
-        if preview in {"I", "Z"} or self._supports_truth(preview):
+        if _unboxed(preview) in {"I", "Z"} or self._supports_truth(preview):
             return "Z"
         raise self.error(node, "if condition must be bool or int")
 
@@ -101,6 +104,7 @@ class _CompareMixin(_CompilerBase):
         self, node: ast.Compare, op: ast.cmpop, left: str, right: str
     ) -> None:
         if type(op) in self._ORDERED_FALSE:
+            left, right = _unboxed(left), _unboxed(right)
             if left not in {"I", "Z"} or right not in {"I", "Z"}:
                 raise self.error(
                     node, "only integer/boolean comparisons are supported"
@@ -114,6 +118,8 @@ class _CompareMixin(_CompilerBase):
             mixed = (_reference(left) and _numeric(right)) or (
                 _numeric(left) and _reference(right)
             )
+            if mixed and (left in _UNBOXED or right in _UNBOXED):
+                _ = self._boxed_side(node, left, right)
             if (left in {"I", "Z"} and right in {"I", "Z"}) or numeric or refs or mixed:
                 return
             raise self.error(node, "only integer/boolean comparisons are supported")
@@ -125,6 +131,9 @@ class _CompareMixin(_CompilerBase):
             if refs or mixed:
                 return
             raise self.error(node, "is compares references")
+        if isinstance(op, ast.In | ast.NotIn):
+            self._check_contains(node, left, right)
+            return
         raise self.error(node, f"unsupported comparison {type(op).__name__}")
 
     def _condition_jump_false(self, node: ast.expr, label: str) -> None:
@@ -137,6 +146,12 @@ class _CompareMixin(_CompilerBase):
                 return
             if len(node.ops) != 1 or len(node.comparators) != 1:
                 raise self.error(node, "only single comparisons are supported")
+            if isinstance(node.ops[0], ast.In | ast.NotIn):
+                _ = self._compare_type(node)
+                self._emit_contains(node, node.left, node.comparators[0])
+                absent = isinstance(node.ops[0], ast.NotIn)
+                self._instruction(f"{'ifne' if absent else 'ifeq'} {label}")
+                return
             left, right, swapped = self._comparison_operands(node)
             opcode = self._ORDERED_FALSE.get(type(node.ops[0]))
             if opcode is not None:
@@ -207,8 +222,17 @@ class _CompareMixin(_CompilerBase):
             return
         raise self.error(node, f"unsupported boolean operator {type(node.op).__name__}")
 
+    def _boxed_side(self, node: ast.AST, left: str, right: str) -> str:
+        """Return the type that ``number | None == number`` compares."""
+        boxed, number = (left, right) if left in _UNBOXED else (right, left)
+        if not _converts_box(number, boxed):
+            raise self.error(
+                node, f"cannot compare {_unboxed(boxed)} | None with {number}"
+            )
+        return boxed
+
     def _supports_truth(self, descriptor: str) -> bool:
-        return self._bool_method(descriptor) is not None or self._len_accepted(
+        return _unboxed(descriptor) in {"I", "Z"} or self._bool_method(descriptor) is not None or self._len_accepted(
             descriptor
         )
 
@@ -216,7 +240,7 @@ class _CompareMixin(_CompilerBase):
         """Jump to ``label`` when the value is false, or true when ``negated``."""
         descriptor = self._type_of(node)
         boolean = self._bool_method(descriptor)
-        if boolean is None and not self._len_accepted(descriptor):
+        if not self._supports_truth(descriptor):
             raise self.error(node, f"not does not accept {descriptor}")
         _ = self._expression(node)
         is_null = self._label("truthnull")
@@ -225,6 +249,8 @@ class _CompareMixin(_CompilerBase):
         self._instruction(f"ifnull {is_null}")
         if boolean is not None:
             self._invoke(boolean, "__bool__")
+        elif descriptor in _UNBOXED:
+            _ = self._unbox(descriptor)
         else:
             self._emit_len(node, descriptor)
         self._instruction(f"{'ifne' if negated else 'ifeq'} {label}")
@@ -291,10 +317,12 @@ class _CompareMixin(_CompilerBase):
     def _chained_compare_jump(self, node: ast.Compare, label: str) -> None:
         """Jump to ``label`` when a chain fails. Each comparator is emitted once."""
         left_node: ast.expr = node.left
-        left_desc = self._expression(left_node)
+        ordered = all(type(op) in self._ORDERED_FALSE for op in node.ops)
+        push = self._number if ordered else self._expression
+        left_desc = push(left_node)
         left_slot = self._park(left_desc)
         for op, right_node in zip(node.ops, node.comparators, strict=True):
-            right_desc = self._expression(right_node)
+            right_desc = push(right_node)
             right_slot = self._park(right_desc)
             self._compare_link_jump(
                 node,
@@ -380,9 +408,16 @@ class _CompareMixin(_CompilerBase):
         left operand is on top of the stack.
         """
         if isinstance(node.ops[0], ast.Lt | ast.LtE | ast.Gt | ast.GtE):
-            left = self._expression(node.left)
-            right = self._expression(node.comparators[0])
+            left = self._number(node.left)
+            right = self._number(node.comparators[0])
             return left, right, False
+        if isinstance(node.ops[0], ast.Eq | ast.NotEq):
+            types = [self._type_of(node.left), self._type_of(node.comparators[0])]
+            if any(map(_numeric, types)) and any(kind in _UNBOXED for kind in types):
+                boxed = self._boxed_side(node, types[0], types[1])
+                _ = self._expression_as(node.left, boxed)
+                _ = self._expression_as(node.comparators[0], boxed)
+                return boxed, boxed, False
         if isinstance(node.comparators[0], ast.Constant) and not isinstance(
             node.left, ast.Constant
         ):
@@ -524,7 +559,7 @@ class _CompareMixin(_CompilerBase):
         kind = "I" if source in {"I", "Z"} else source
         self._instruction(f"{self._load_opcode(source)} {slot}")
         opcode = _WIDEN.get((kind, target))
-        if opcode is not None:
+        if opcode:
             self._instruction(opcode)
 
     def _pop_value(self, descriptor: str) -> None:

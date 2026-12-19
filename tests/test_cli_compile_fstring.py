@@ -327,7 +327,7 @@ class AliasLoweringTests(unittest.TestCase):
             )
         )
         self.assertIn("widen(D)D", text)
-        self.assertIn("i2d", text)
+        self.assertIn("ldc2_w 1.0", text)
         module_level = _compiled_class(
             "\n".join(
                 (
@@ -341,7 +341,7 @@ class AliasLoweringTests(unittest.TestCase):
             )
         )
         self.assertIn("widen(D)D", module_level)
-        self.assertIn("i2d", module_level)
+        self.assertIn("ldc2_w 1.0", module_level)
 
     def test_conditional_expression_branches_on_the_truth_test(self) -> None:
         text = _compiled_class(

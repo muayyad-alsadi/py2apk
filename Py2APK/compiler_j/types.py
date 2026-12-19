@@ -204,7 +204,10 @@ def _parameter_default_map(
         descriptor = descriptors.get(argument.arg)
         if descriptor is None:
             continue
-        constant, reason = _default_literal(expr, descriptor)
+        if _is_none(expr) and _optional_member(argument.annotation) is not None:
+            defaults[argument.arg] = ast.copy_location(ast.Constant(None), expr)
+            continue
+        constant, reason = _default_literal(expr, _unboxed(descriptor))
         if constant is None:
             raise _DefaultValueError(
                 expr, f"default for parameter {argument.arg!r}: {reason}"
@@ -348,6 +351,25 @@ _UNBOX_METHODS = {
     "J": ("java/lang/Long", "longValue", "()J"),
 }
 
+_BOXED = {kind: f"L{owner};" for kind, (owner, _name) in _BOX_METHODS.items()}
+_UNBOXED = {boxed: kind for kind, boxed in _BOXED.items()}
+
+
+def _unboxed(descriptor: str) -> str:
+    """Return ``I`` for ``Integer``, and the same type for a type of no number."""
+    return _UNBOXED.get(descriptor, descriptor)
+
+
+def _converts_box(actual: str, wanted: str) -> bool:
+    """Return whether ``int`` to ``int | None``, or the reverse, joins the types."""
+    if (actual in _BOXED) == (wanted in _BOXED):
+        return False
+    source, target = _unboxed(actual), _unboxed(wanted)
+    if source not in _BOXED or target not in _BOXED:
+        return False
+    return source == target or (source, target) in _WIDEN
+
+
 _NUMERIC_CASTS = {
     ("I", "I"): "",
     ("Z", "I"): "",
@@ -424,13 +446,75 @@ def _immediate_return(descriptor: str) -> tuple[str, ...]:
     return ("    aconst_null", "    areturn")
 
 
+# The number conversions Java applies without a cast, and their opcodes.
+# byte, char, and short are already int on the JVM stack.
 _WIDEN = {
-    ("I", "J"): "i2l",
-    ("I", "F"): "i2f",
-    ("I", "D"): "i2d",
+    ("B", "S"): "",
+    **{
+        (source, target): opcode
+        for source in "BCSI"
+        for target, opcode in (("I", ""), ("J", "i2l"), ("F", "i2f"), ("D", "i2d"))
+        if source != target
+    },
+    ("J", "F"): "l2f",
     ("J", "D"): "l2d",
     ("F", "D"): "f2d",
 }
+
+_TYPE_LABELS = {
+    "B": "byte",
+    "C": "char",
+    "D": "double",
+    "F": "float",
+    "I": "int",
+    "J": "long",
+    "S": "short",
+    "Z": "bool",
+    "null": "None",
+    _STRING: "str",
+}
+
+
+def _wider_number(left: str, right: str) -> str | None:
+    """Return the type that holds both numbers, or ``None`` when there is none."""
+    if left == right or (right, left) in _WIDEN:
+        return left
+    return right if (left, right) in _WIDEN else None
+
+
+def _float_text(value: float) -> str:
+    """Return ``value`` as Jasmin reads it. Jasmin rejects ``1e-07``."""
+    text = repr(value)
+    return text if "." in text else text.replace("e", ".0e")
+
+
+def _wide_literal(node: ast.expr, wanted: str) -> str | None:
+    """Return the ``ldc2_w`` operand of a literal for a ``long`` or ``double`` place.
+
+    A literal that becomes ``float`` first loses digits that ``double`` can hold.
+    """
+    if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
+        return None
+    if wanted == "J" and isinstance(node.value, int):
+        return str(node.value)
+    if wanted == "D" and isinstance(node.value, int | float):
+        return _float_text(float(node.value))
+    return None
+
+
+def _type_label(descriptor: str) -> str:
+    """Return the name that a source file uses for ``descriptor``."""
+    element = _list_element(descriptor)
+    if element is not None or descriptor.startswith("["):
+        return f"{_type_label(element or descriptor[1:])}[]"
+    if descriptor.startswith("L"):
+        simple = descriptor[1:-1].rsplit("/", 1)[-1].replace("$", ".")
+        return _TYPE_LABELS.get(descriptor, simple)
+    return _TYPE_LABELS.get(descriptor, descriptor)
+
+
+def _parameters_label(parameters: tuple[str, ...]) -> str:
+    return f"({', '.join(_type_label(item) for item in parameters)})"
 
 
 def _numeric(descriptor: str) -> bool:
@@ -904,6 +988,50 @@ def _listed_element(node: ast.expr) -> ast.expr | None:
     ):
         return node.slice
     return None
+
+
+def _optional_member(node: ast.expr | None) -> ast.expr | None:
+    """Return ``T`` from ``T | None``. A Java reference can always be null."""
+    if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.BitOr):
+        return None
+    sides = [node.left, node.right]
+    members = [side for side in sides if not _is_none(side)]
+    return members[0] if len(members) == 1 else None
+
+
+def _optional_descriptor(descriptor: str) -> str:
+    """Return the type of ``T | None``. For ``int`` that is ``Integer``."""
+    if descriptor.startswith(("L", "[")):
+        return descriptor
+    boxed = _BOXED.get(descriptor)
+    if boxed is None:
+        raise JasminCompilerError("this type cannot be None")
+    return boxed
+
+
+class _Number(ast.expr):
+    """The number in ``value``, also when its type is ``int | None``."""
+
+    _fields = ("value",)
+
+    def __init__(self, value: ast.expr) -> None:
+        super().__init__()
+        self.value = value
+        ast.copy_location(self, value)
+
+
+def _is_none(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _yielded_type(node: ast.Subscript) -> ast.expr | None:
+    """Return ``T`` from ``Iterator[T]`` or ``Generator[T, None, None]``."""
+    if not isinstance(node.slice, ast.Tuple):
+        return node.slice
+    items = node.slice.elts
+    if len(items) != 3 or not all(_is_none(item) for item in items[1:]):
+        return None
+    return items[0]
 
 
 def _static_matches(signature: _MethodSignature, static: bool) -> bool:

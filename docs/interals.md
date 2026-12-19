@@ -22,16 +22,25 @@ shows each current source through a `tqdm` progress description and calls
 `compiler_j.compile_py2j(source, output)`. The backend uses Python's built-in
 `ast` module and assumes fully typed input. It implements the language subset
 used by the bundled templates. Android and library signatures come from
-`jars.db`, not from tables in the compiler.
+the jars, not from tables in the compiler.
+
+`index_jar` writes the classes of one jar to `<jar>.sqlite` beside the jar in
+`~/.cache/py2apk/`, one time for all projects. `jars.db` in a project only
+lists the jars, in class path order. `JarCatalog.of_project` opens the index of each
+listed jar and asks them in that order. It does not use SQLite `ATTACH`,
+because that stops at 10 databases. `INDEX_VERSION` is in `PRAGMA
+user_version`: increase it when the schema or the content changes, and each
+index is written again at its next use. A `jars.db` from an older version
+has a copy of all classes. The compiler still reads it, and the next
+`py2apk fetch_jars` makes it small.
 
 API levels live in `android.api.sqlite` beside the cached `android.jar`,
 built by `fetch_platform` from `data/api-versions.xml` in the platform zip.
 Class introduction levels use the reserved member key `API_CLASS_MEMBER`
 (`<class>`), and `write_api_table` stamps SQLite `PRAGMA user_version` with
 `API_TABLE_VERSION` so `fetch_platform` rebuilds stale cached API tables
-from the cached platform zip without network access. `write_project_database`
-merges that table into `jars.db` as `api_levels` for platform rows only
-(older project `jars.db` files gain class rows after `py2apk fetch_jars`).
+from the cached platform zip without network access. `JarCatalog.of_project`
+opens that file for a platform jar only.
 `compile_project` reads `minSdkVersion` once from `apktool.yml` and passes
 it to `compile_py2j`, where `_find_method`, `_attribute`, `_type_of_attribute`,
 and `_resolve_type_name` reject catalog invokes, static field reads, and
@@ -133,7 +142,7 @@ It does not write or read `r8.pro`, ignores `proguard-rules.pro`, and writes
 no mapping file. So a broken keep rule cannot stop a debug build.
 Debug keeps all library code, also code that names a class that is not in the
 project. `--map-diagnostics:MissingDefinitionsDiagnostic error warning` makes
-that a warning. Without it, the `weather` template does not build in debug.
+that a warning. Without it, the `weather_okhttp_gson` template does not build in debug.
 
 In release, a missing class that the app can reach is an error. R8 9.4.24 reads
 `META-INF/proguard/*.pro` from each dependency jar, also with
@@ -143,26 +152,63 @@ rules in `proguard-rules.pro`.
 ## Typecheck stubs
 
 `py2apk check` calls `cli_stubs.write_stubs`, then `ty check` when `ty`
-is on `PATH`. The writer reads `JarCatalog` and emits one
-`typings/<package>.pyi` per Java package named by an import under
-`src/`. A relative import is skipped. A name that is not a package
-prefix in `classes.internal` is skipped. Inner classes (`$`) and
-classes in a nested package are left out of that file. The rest of
-`android.jar` is not written.
+is on `PATH`. The writer emits one `<package>/__init__.pyi` per Java
+package. A folder and not a
+`<package>.pyi` file, because `android.content` has classes and also the
+package `android.content.pm`. A nested class such as `AlertDialog.Builder`
+is inside its outer class.
 
-A stub is replaced when it is missing or older than `jars.db`. A newer
-file is left alone. A missing index exits with a `fetch_jars` hint.
+Projects share the stubs. `jar_stubs` writes the stubs of one jar in
+`<jar>.stubs-<version>/` beside the real jar in `~/.cache/py2apk/`, one
+time. It writes a temporary folder and renames it, so two processes cannot
+see half of it. `_link_stubs` puts a link for each package in `typings/`.
+When two jars have the same package, it makes a real folder with the two
+stubs joined. `typings/.py2apk` lists the stub folders that the links use. The
+links change when that list changes. The writer deletes only links and
+the files that start with its own mark, so a stub that a person adds
+stays. Increase `STUBS_VERSION` in `cli_stubs.py` when the text of the stubs
+changes. A missing index exits with a `fetch_jars` hint.
+
+A shared stub knows its own jar only. It cannot see if a class of another
+jar is an interface. So the stub of each class `Name` has a second name
+`_Name`, which is what a parameter of that type accepts: the class and, for
+an interface, a matching function. A folder with no class of its own gets no
+`__init__.pyi`, because `com` is also in `src`.
+
 `ty` is not a project dependency. `shutil.which` finds the binary.
 Without it, `check` still writes the stubs, then prints
 `python3 -m pip install ty`.
 
-Descriptors in the stub: `java.lang.String` is `str`,
-`java.lang.Object` is `object`, `Z` is `bool`, `B`/`S`/`I`/`J` are
-`int`, `F`/`D` are `float`, `C` is `str`, arrays are `list[...]`. A
-referenced class that this run did not generate becomes `object`, so
-the stub stays valid. `<init>` is `__init__`. Overloads are separate
-`def` lines marked `@overload`. The superclass is named when that class
-is in the same generated set. Otherwise the base is `object`.
+Descriptors in the stub: `java.lang.String` is `str`, `Z` is `bool`,
+`B`/`S`/`I`/`J` are `int`, `F`/`D` are `float`, `C` is `str`, `byte[]` is
+`bytes`, other arrays are `list[...]`. `<init>` is `__init__`. Overloads
+are separate `def` lines with `@overload`. `Throwable` is also a Python
+`Exception`, so `raise` and `except` accept it. The stubs follow what the
+compiler accepts:
+
+| Java | Stub |
+| --- | --- |
+| A parameter of a class type | Accepts `None` too, but not with `@NonNull` |
+| A `@Nullable` result | `T \| None` |
+| `Integer`, `Long`, `Float`, `Double`, `Boolean` | `int \| None` and so on |
+| A parameter of an interface type | Accepts a matching `lambda` too |
+| A `CharSequence` parameter | Accepts `str` too |
+| A `List` or `Map` parameter | Accepts a `list` or `dict` too |
+| An `Object` parameter | `object`, so any value fits |
+| An `Object` result, `findViewById` | `Any`, so a typed name can hold it |
+
+`classfile.py` reads the null annotations by their last name, so
+`android.annotation`, `androidx`, JetBrains, and JSpecify all work. The index
+of a jar keeps one mark for each parameter and one for the result:
+`!` is not null, `?` can be null, `.` is unknown. `@NullMarked` on a
+class, an outer class, or `package-info` changes each `.` to `!`.
+
+An app overrides a callback with its own parameter names. So the
+parameters of an interface method, and of a method whose name starts with
+`on`, `do`, `handle`, `dispatch`, or `should`, have no names in the stub.
+Java overrides one overload, but Python asks for all of them. So a callback
+with overloads, such as `onCreate`, accepts any override, and ty does not
+check its parameters.
 
 mypy was not picked. A plugin cannot create `android.widget` before a
 file is found. A launcher can patch `FindModuleCache` and

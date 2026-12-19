@@ -41,8 +41,11 @@ from Py2APK.compiler_j.types import (
     _listed_element,
     _MethodSignature,
     _module_constant_literal,
+    _optional_descriptor,
+    _optional_member,
     _package_for,
     _parameter_default_map,
+    _yielded_type,
 )
 
 
@@ -89,7 +92,7 @@ def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
 def _index_source(source: Path, found: dict[str, LocalType]) -> None:
     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     package = _package_for(source, source)
-    imports = _collect_imports(tree, package)
+    imports = _collect_imports(tree, package, source)
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
     functions = [
         node
@@ -579,17 +582,38 @@ def _index_class_field(
         dc_names.append(item.target.id)
 
 
+def _relative_holder(source: Path, package: str, module: str) -> str:
+    """Return the internal name that holds the classes of a sibling module.
+
+    A file that has functions or constants is a class of its own, and its
+    classes are below that name. The classes of any other file are directly
+    in the package.
+    """
+    *folders, stem = module.split(".")
+    holder = "/".join(filter(None, (package, *folders)))
+    sibling = source.parent.joinpath(*folders, f"{stem}.py")
+    if not sibling.is_file():
+        return holder
+    tree = ast.parse(sibling.read_text(encoding="utf-8"), filename=str(sibling))
+    has_function = any(
+        isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) for node in tree.body
+    )
+    if has_function or _index_module_constants(tree, sibling):
+        return "/".join(filter(None, (holder, stem)))
+    return holder
+
+
 def _collect_from_import(
-    statement: ast.ImportFrom, package: str, imports: dict[str, str]
+    statement: ast.ImportFrom, package: str, imports: dict[str, str], source: Path
 ) -> None:
     if statement.level:
         if statement.level != 1 or not statement.module:
             return
+        holder = _relative_holder(source, package, statement.module)
         for alias in statement.names:
-            if alias.name == statement.module:
-                imports[alias.asname or alias.name] = "/".join(
-                    filter(None, (package, alias.name))
-                )
+            imports[alias.asname or alias.name] = "/".join(
+                filter(None, (holder, alias.name))
+            )
         return
     if statement.module is None:
         return
@@ -607,7 +631,7 @@ def _collect_from_import(
             imports[alias.asname or alias.name] = f"{module}/{alias.name}"
 
 
-def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
+def _collect_imports(tree: ast.Module, package: str, source: Path) -> dict[str, str]:
     imports: dict[str, str] = {}
     statements = list(tree.body)
     for statement in tree.body:
@@ -619,7 +643,7 @@ def _collect_imports(tree: ast.Module, package: str) -> dict[str, str]:
             statements.extend(statement.body)
     for statement in statements:
         if isinstance(statement, ast.ImportFrom):
-            _collect_from_import(statement, package, imports)
+            _collect_from_import(statement, package, imports, source)
         elif isinstance(statement, ast.Import):
             _collect_import(statement, imports)
     return imports
@@ -641,6 +665,13 @@ def _collect_import(statement: ast.Import, imports: dict[str, str]) -> None:
             imports[f"__mod__:{alias.name}"] = internal
 
 
+def _parsed_annotation(text: str) -> ast.expr:
+    try:
+        return ast.parse(text, mode="eval").body
+    except SyntaxError as exc:
+        raise JasminCompilerError(f"invalid string annotation {text!r}") from exc
+
+
 def _type_from_expr(
     node: ast.expr | None,
     imports: dict[str, str],
@@ -652,14 +683,7 @@ def _type_from_expr(
     if isinstance(node, ast.Constant) and node.value is None:
         return "V"
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            parsed = ast.parse(node.value, mode="eval").body
-        except SyntaxError as exc:
-            raise JasminCompilerError(
-                f"invalid string annotation {node.value!r}"
-            ) from exc
-        if not isinstance(parsed, ast.expr):
-            raise JasminCompilerError(f"invalid string annotation {node.value!r}")
+        parsed = _parsed_annotation(node.value)
         return _type_from_expr(parsed, imports, class_internal, class_name)
     if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
         return _BUILTIN_TYPES[node.id]
@@ -669,6 +693,11 @@ def _type_from_expr(
     }:
         raise JasminCompilerError(
             "AsyncIterator and AsyncIterable require a type argument"
+        )
+    optional = _optional_member(node)
+    if optional is not None:
+        return _optional_descriptor(
+            _type_from_expr(optional, imports, class_internal, class_name)
         )
     listed = _listed_element(node) if node is not None else None
     if listed is not None:
@@ -711,7 +740,7 @@ def _collect_type_alias(statement: ast.ImportFrom, imports: dict[str, str]) -> N
 
 
 def _type_alias_target(module: str | None, name: str) -> str | None:
-    if module == "collections.abc" and name == "Iterator":
+    if module == "collections.abc" and name in {"Iterator", "Generator"}:
         return _JAVA_ITERATOR
     if module == "collections.abc" and name == "AsyncIterator":
         return _PY2APK_ASYNC_ITERATOR
@@ -745,9 +774,8 @@ def _named_subscript_type(
         return _descriptor(interface)
     if not isinstance(node.value, ast.Name):
         return None
-    if imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
-        node.slice, ast.Tuple
-    ):
+    iterator = imports.get(node.value.id) == _JAVA_ITERATOR
+    if iterator and _yielded_type(node) is not None:
         return _descriptor(_JAVA_ITERATOR)
     return _callable_type_from_expr(node, imports, class_internal, class_name)
 

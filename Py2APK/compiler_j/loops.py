@@ -6,6 +6,7 @@ import ast
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.comprehensions import _Emit, _InnerFor, enumerate_call
 from Py2APK.compiler_j.types import (
     _ARRAY_LOAD,
     _array_descriptor,
@@ -19,6 +20,7 @@ class _LoopsMixin(_CompilerBase):
         ast.If: "_if_statement",
         ast.While: "_while_statement",
         ast.For: "_for_statement",
+        _InnerFor: "_for_statement",
         ast.Pass: "_pass_statement",
         ast.Break: "_break_statement",
         ast.Continue: "_continue_statement",
@@ -166,7 +168,60 @@ class _LoopsMixin(_CompilerBase):
             self._instruction(load)
             self._store(name, slot)
 
+    def _enumerate_targets(
+        self, target: ast.expr, call: ast.Call
+    ) -> tuple[ast.Name, ast.expr]:
+        """Return the index name and the item target of ``enumerate``."""
+        named = [keyword.arg for keyword in call.keywords]
+        if not call.args or len(call.args) + len(named) > 2 or named not in ([], ["start"]):
+            raise self.error(call, "enumerate() accepts one sequence and a start")
+        if not isinstance(target, ast.Tuple) or len(target.elts) != 2:
+            raise self.error(target, "enumerate() needs two names: the index and the item")
+        index, item = target.elts
+        if not isinstance(index, ast.Name):
+            raise self.error(target, "the index of enumerate() must be a name")
+        return index, item
+
+    def _for_enumerate(self, node: ast.For, call: ast.Call) -> None:
+        """Loop over the sequence, and count the items in a local."""
+        index, item = self._enumerate_targets(node.target, call)
+        starts = [*call.args[1:], *(keyword.value for keyword in call.keywords)]
+        counter = self._cursor_name("count")
+        if starts:
+            self._emit_int_expr(starts[0])
+        else:
+            self._emit_int(0)
+        self._emit_int(1)
+        self._instruction("isub")
+        self._keep(counter, "I", node)
+
+        def count_item() -> None:
+            self._load_local(counter)
+            self._emit_int(1)
+            self._instruction("iadd")
+            self._keep(counter, "I", node)
+            self._load_local(counter)
+            self._store_for_target(node, index, "I")
+
+        loop = type(node)(item, call.args[0], [_Emit(count_item, node), *node.body], node.orelse)
+        self._for_statement(ast.copy_location(loop, node))
+
+    def _store_for_target(self, node: ast.AST, target: ast.expr, element: str) -> None:
+        """Store one item of the loop ``node``."""
+        if isinstance(node, _InnerFor):
+            for name in self._for_target_names(target):
+                self.locals.pop(name.id, None)
+                self.list_elements.pop(name.id, None)
+        if isinstance(target, ast.Name):
+            self._store(target, element)
+            return
+        self._store_for_unpack(self._for_target_names(target), element, node)
+
     def _for_statement(self, node: ast.For) -> None:
+        counted = enumerate_call(node.iter)
+        if counted is not None:
+            self._for_enumerate(node, counted)
+            return
         _ = self._for_target_names(node.target)
         iterable = node.iter
         bounds = iterable.slice if isinstance(iterable, ast.Subscript) else None
@@ -197,6 +252,9 @@ class _LoopsMixin(_CompilerBase):
         element = self.generator_elements[owner]
         iterator = self._cursor_name("it")
         self._keep(iterator, descriptor, node)
+        if isinstance(node, _InnerFor):
+            self._for_inner_generator(node, element, iterator)
+            return
         self._emit_for_caught(
             node,
             names,
@@ -205,6 +263,32 @@ class _LoopsMixin(_CompilerBase):
             (f"invokevirtual {owner}/next()Ljava/lang/Object;",),
             "java/util/NoSuchElementException",
         )
+
+    def _for_inner_generator(
+        self, node: _InnerFor, element: str, iterator: str
+    ) -> None:
+        """Loop with no handler. ``next_or`` returns the iterator at the end."""
+        test_label = self._label("for")
+        item_label = self._label("foritem")
+        end_label = self._label("endfor")
+        self._instruction(f"{test_label}:", indented=False)
+        self._load_local(iterator)
+        self._load_local(iterator)
+        self._instruction(
+            "invokestatic py2apk/next_or"
+            "(Ljava/util/Iterator;Ljava/lang/Object;)Ljava/lang/Object;"
+        )
+        self._instruction("dup")
+        self._load_local(iterator)
+        self._instruction(f"if_acmpne {item_label}")
+        self._instruction("pop")
+        self._instruction(f"goto {end_label}")
+        self._instruction(f"{item_label}:", indented=False)
+        self._store_for_target(node, node.target, self._restore_yield_type(element))
+        for statement in node.body:
+            self._statement(statement)
+        self._instruction(f"goto {test_label}")
+        self._instruction(f"{end_label}:", indented=False)
 
     def _emit_for_caught(
         self,
@@ -253,7 +337,6 @@ class _LoopsMixin(_CompilerBase):
         element: str,
         bounds: ast.Slice | None,
     ) -> None:
-        names = self._for_target_names(node.target)
         sequence = self._cursor_name("seq")
         length = self._cursor_name("len")
         step = self._cursor_name("step")
@@ -301,10 +384,7 @@ class _LoopsMixin(_CompilerBase):
         self._instruction(f"if_icmple {end_label}")
         self._instruction(f"{body_label}:", indented=False)
         self._emit_element(sequence, descriptor, index, element)
-        if isinstance(node.target, ast.Name):
-            self._store(node.target, element)
-        if isinstance(node.target, ast.Tuple):
-            self._store_for_unpack(names, element, node)
+        self._store_for_target(node, node.target, element)
         self.loops.append((continue_label, break_label))
         for statement in node.body:
             self._statement(statement)
