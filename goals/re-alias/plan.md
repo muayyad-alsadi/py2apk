@@ -42,7 +42,7 @@ compiler pattern parser. Where the result departs from a task below, see
       `Throwable.getMessage()String`, and needed `CharSequence`/`String`
       compatibility rows. Add `ty-stubs/java/util/regex.pyi` with matching
       overloads/fields and `CharSequence`, `StringBuffer`, and
-      `Throwable.getMessage` in `ty-stubs/java/lang.pyi` for type checking.
+      `Throwable.getMessage` in `ty-stubs/java/lang/__init__.pyi` for type checking.
 - [x] Add `Py2APK/stdlib/re.py` with flag constants (and single-letter
       aliases `I`/`L`/`M`/`S`/`U`/`X`/`A`), `error` (subclass of Java
       `Exception`), `Pattern`, and `Match` wrappers annotated with

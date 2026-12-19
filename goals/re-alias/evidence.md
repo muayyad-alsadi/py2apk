@@ -8,7 +8,7 @@ Verdict: PASS
   time. It has `compile`, `match`, `search`, `fullmatch`, `sub`, `split`,
   `findall`, `finditer`, `escape`, `Pattern`, `Match`, `error`, and the flags.
 - `Py2APK/stdlib_cache.py`, `ty-stubs/java/util/regex.pyi`, and
-  `ty-stubs/java/lang.pyi` have the Java members that it uses.
+  `ty-stubs/java/lang/__init__.pyi` have the Java members that it uses.
 - `Py2APK/compiler_j` compiles `dict[K, V]` annotations, `|`, `&`, and `^` on
   `int`, `append(None)`, and `append` on a field that is not a list.
 - `Py2APK/cli_compile.py` writes `re$Match.j`, so a project `Match.py` keeps
