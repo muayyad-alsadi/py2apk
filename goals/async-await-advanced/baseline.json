@@ -1,8 +1,0 @@
-{
-  "goal_slug": "async-await-advanced",
-  "patch_id": "5668457a17e36bcc7c15a9a0e8c32c4ef8619d42",
-  "base_ref": "main",
-  "merge_base": "b5b358c837400b7ffadd5e3fe3cd867b1bf363cf",
-  "recorded_at": "2026-12-17T13:25:15.446600177Z",
-  "certified_by": "gate-clean"
-}

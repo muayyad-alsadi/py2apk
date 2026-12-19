@@ -1,8 +1,0 @@
-{
-  "goal_slug": "r8-jar",
-  "patch_id": "923af397981a1ceb45fef680e042da6807e12288",
-  "base_ref": "main",
-  "merge_base": "cc8576a0bc6592cdafa01c45cbb69ea2237be736",
-  "recorded_at": "2026-12-19T10:23:46.915947063Z",
-  "certified_by": "gate-clean"
-}
