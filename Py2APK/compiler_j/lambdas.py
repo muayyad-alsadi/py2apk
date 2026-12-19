@@ -312,7 +312,7 @@ class _LambdasMixin(_CompilerBase):
         }
         try:
             self._load_captures(internal, captures, body_locals)
-            produced = self._expression(node.body)
+            produced = self._expression_as(node.body, result)
             self._finish_lambda_result(node, produced, result, mismatch)
             body = list(self.instructions)
             limit = self.next_local

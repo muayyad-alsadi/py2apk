@@ -100,7 +100,8 @@ https://docs.astral.sh/ruff/editors/setup/.
 
 Hover and errors for `setText` come from `ty`. A Java `String` is
 `str`, and a Java `String[]` parameter is `list[str]`. `float` and
-`double` are both `float`.
+`double` are both `float`, so `ty` does not report a `double` that you
+pass to a `float` parameter. `py2apk compile` does.
 
 `py2apk compile` is what decides whether the app builds. `ty` does not
 know a few things the compiler does: an expression lambda, `append` on

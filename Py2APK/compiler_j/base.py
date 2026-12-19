@@ -16,11 +16,13 @@ from Py2APK.compiler_j.types import (
     _JAVA_ITERATOR,
     _STRING,
     _STRING_BUILDER,
+    _WIDEN,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
     _callable_parts,
     _descriptor,
+    _float_text,
     _function_type,
     _internal_name,
     _is_function_type,
@@ -29,6 +31,7 @@ from Py2APK.compiler_j.types import (
     _literal_int,
     _MethodSignature,
     _package_for,
+    _wide_literal,
 )
 from Py2APK.jar_index import API_CLASS_MEMBER, JarCatalog
 
@@ -334,7 +337,7 @@ class _CompilerCore:
     ) -> _MethodSignature:
         signature = self._find_method(owner, name, arguments, static=static)
         if signature is None:
-            message = f"unknown method signature {owner}.{name}"
+            message = self._unknown_method(owner, name, arguments, static=static)
             if node is None:
                 raise JasminCompilerError(message)
             raise self.error(node, message)
@@ -359,7 +362,7 @@ class _CompilerCore:
             self._emit_int(value)
             return "I"
         if isinstance(value, float):
-            self._instruction(f"ldc {value!r}")
+            self._instruction(f"ldc {_float_text(value)}")
             return "F"
         if isinstance(value, str):
             self._instruction(f"ldc {json.dumps(value)}")
@@ -414,11 +417,35 @@ class _CompilerCore:
         return self._related(_internal_name(actual), _internal_name(wanted), set())
 
     def _argument_compatible(self, actual: str, wanted: str) -> bool:
-        if self._compatible(actual, wanted):
-            return True
-        if actual == "I" and wanted == "J":
+        if self._compatible(actual, wanted) or (actual, wanted) in _WIDEN:
             return True
         return wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
+
+    def _widen(self, actual: str, wanted: str) -> str:
+        """Widen the number on the stack to ``wanted``. Return the new type.
+
+        A value that Java does not widen stays as it is.
+        """
+        opcode = _WIDEN.get((actual, wanted))
+        if opcode is None:
+            return actual
+        if opcode:
+            self._instruction(opcode)
+        return wanted
+
+    def _expression_as(self, node: ast.expr, wanted: str) -> str:
+        """Emit ``node`` for a place of type ``wanted``. Return the stack type.
+
+        This is the one place that widens a number for its destination. The
+        caller still checks the result, because other types do not change.
+        """
+        if isinstance(node, ast.IfExp) and wanted in {"J", "F", "D"}:
+            return self._conditional(node, wanted)
+        literal = _wide_literal(node, wanted)
+        if literal is not None:
+            self._instruction(f"ldc2_w {literal}")
+            return wanted
+        return self._widen(self._expression_expected(node, wanted), wanted)
 
     def _expression_expected(self, node: ast.expr, wanted: str) -> str:
         _ = wanted
@@ -858,6 +885,14 @@ class _CompilerCore:
         arguments: tuple[str, ...],
         static: bool,
     ) -> _MethodSignature | None:
+        raise NotImplementedError((owner, name, arguments, static))
+
+    def _conditional(self, node: ast.IfExp, wanted: str | None = None) -> str:
+        raise NotImplementedError((node, wanted))
+
+    def _unknown_method(
+        self, owner: str, name: str, arguments: tuple[str, ...], *, static: bool
+    ) -> str:
         raise NotImplementedError((owner, name, arguments, static))
 
     def _hold_temp(self, descriptor: str) -> str:

@@ -1576,7 +1576,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             _ = self._emit_function_lambda(node.value, self.method_result)
             self._instruction("areturn")
             return
-        actual = self._expression_expected(node.value, self.method_result)
+        actual = self._expression_as(node.value, self.method_result)
         if actual != self.method_result and not self._compatible(
             actual, self.method_result
         ):
@@ -1592,7 +1592,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if isinstance(target, ast.Subscript):
             self._subscript_store(target, value)
             return
-        descriptor = self._assigned_value(target, value)
+        descriptor = self._assigned_value(target, value, self._held_number(target))
         self._record_promise_store(target, value, descriptor, None)
         self._record_async_store(target, value, descriptor, None)
         self._store(target, descriptor)
@@ -1607,8 +1607,13 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if len(target.elts) != len(value.elts):
             raise self.error(target, "assignment unpack length does not match")
         temps: list[tuple[str, str]] = []
-        for element in value.elts:
-            descriptor = self._expression(element)
+        for place, element in zip(target.elts, value.elts, strict=True):
+            wanted = self._held_number(place)
+            descriptor = (
+                self._expression(element)
+                if wanted is None
+                else self._expression_as(element, wanted)
+            )
             temps.append((self._hold_temp(descriptor), descriptor))
         for element, (name, descriptor) in zip(target.elts, temps, strict=True):
             self._load_local(name)
@@ -1621,9 +1626,22 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         try:
             if expected is None:
                 return self._expression(value)
-            return self._expression_expected(value, expected)
+            return self._expression_as(value, expected)
         finally:
             self.list_sink = None
+
+    def _held_number(self, target: ast.expr) -> str | None:
+        """Return the wide number type that ``target`` already has, if any."""
+        declared = None
+        if isinstance(target, ast.Name) and target.id in self.locals:
+            declared = self.locals[target.id][1]
+        elif (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+        ):
+            declared = self.fields.get(target.attr)
+        return declared if declared in {"J", "F", "D"} else None
 
     def _store(self, target: ast.expr, descriptor: str) -> None:
         stored = _jvm_descriptor(descriptor)
@@ -1648,6 +1666,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(target, f"cannot reassign constant {target.id!r}")
         self._track_local_list(target, descriptor)
         local = self.locals.get(target.id)
+        if local is not None:
+            stored = self._widen(stored, local[1])
         if local is None:
             local = (self.next_local, stored)
             self.locals[target.id] = local

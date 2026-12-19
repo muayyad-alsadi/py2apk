@@ -546,7 +546,8 @@ message = f"Hello, {name}" if name else "Hello, world"
 ```
 
 A conditional expression leaves one value. Both arms must be
-compatible. `if name` is the same truth test as `if not name`.
+compatible. Two numbers widen to the wider type. `if name` is the same
+truth test as `if not name`.
 
 ```python
 service = self.getSystemService(Context.LOCATION_SERVICE)
@@ -554,6 +555,38 @@ manager: LocationManager = service
 ```
 
 The annotation inserts a `checkcast` when both sides are objects.
+
+### Number conversions
+
+```python
+paint.setStrokeWidth(2)
+location.setLatitude(24.7136)
+ratio: float = 1
+started: long = 0
+```
+
+A number widens without a cast when Java allows it: `int` to `long`,
+`float`, or `double`; `long` to `float` or `double`; and `float` to
+`double`. A Java `byte`, `short`, or `char` widens the same way. This
+works for an argument, an annotated local, a later assignment, a field
+of `self`, `return`, `yield`, a list item, `append`, a lambda result,
+and the two arms of a conditional expression. `min` and `max` of two
+different number types return the wider one.
+
+The other direction loses data, so it needs a cast. A `double` argument
+does not fit a `float` parameter. Write `float(x)` there, not
+`double(x)`. `ty` cannot find this mistake, because it sees both types
+as `float`. `py2apk compile` finds it, and the error lists the argument
+types and the parameter lists that the Java class accepts.
+
+A literal in a `double` or `long` place is stored with full precision.
+A `float` variable keeps about 7 digits, also after it widens. Like
+Java, `long` to `float` can lose digits.
+
+When more than one overload fits, the compiler chooses like Java. It
+looks at the class and all its bases. A match without boxing wins, and
+then the most specific one: an `int` goes to `set(long)`, not to
+`set(float)` or `set(Object)`.
 
 ## Strings
 

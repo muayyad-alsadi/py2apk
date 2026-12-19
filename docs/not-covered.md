@@ -78,7 +78,8 @@ store `0` or `1`, and so do `==`, `!=`, and `not`. An ordered compare
 still accepts only `int` and `bool`. `in` is rejected. A
 list or a
 dict needs one element type. `[1, "a"]` and `{"a": 1, "b": "c"}` are
-rejected. After erasure an `ArrayList`, a `LinkedHashMap`, or a
+rejected. `[1, 2.5]` is rejected too: the numbers in a literal do not
+widen, so write `[1.0, 2.5]`. After erasure an `ArrayList`, a `LinkedHashMap`, or a
 `HashSet` has one element type, and this compiler does not invent a
 common superclass
 such as `Object` for the mix, nor a Java 17 `sealed interface` /

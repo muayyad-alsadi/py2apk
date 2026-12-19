@@ -19,6 +19,7 @@ from Py2APK.compiler_j.types import (
     _parse_format_spec,
     _parse_percent_template,
     _plan_format_spec,
+    _wider_number,
 )
 
 _OBJECT_ARRAY = "[Ljava/lang/Object;"
@@ -308,21 +309,25 @@ class _ExprMixin(_CompilerBase):
             return left
         if self._compatible(left, right):
             return right
-        raise self.error(node, f"conditional arms have types {left} and {right}")
+        wider = _wider_number(left, right)
+        if wider is None:
+            raise self.error(node, f"conditional arms have types {left} and {right}")
+        return wider
 
-    def _conditional(self, node: ast.IfExp) -> str:
-        result = self._conditional_type(node)
+    def _conditional(self, node: ast.IfExp, wanted: str | None = None) -> str:
+        result = wanted or self._conditional_type(node)
         else_label = self._label("else")
         end_label = self._label("endif")
         self._condition_jump_false(node.test, else_label)
-        self._fit_conditional(node.body, self._expression(node.body), result)
+        self._fit_conditional(node.body, result)
         self._instruction(f"goto {end_label}")
         self._instruction(f"{else_label}:", indented=False)
-        self._fit_conditional(node.orelse, self._expression(node.orelse), result)
+        self._fit_conditional(node.orelse, result)
         self._instruction(f"{end_label}:", indented=False)
         return result
 
-    def _fit_conditional(self, node: ast.AST, produced: str, result: str) -> None:
+    def _fit_conditional(self, node: ast.expr, result: str) -> None:
+        produced = self._expression_as(node, result)
         if produced == result or produced == "null":
             return
         if not self._compatible(produced, result):

@@ -411,7 +411,7 @@ class _AsyncIteratorMixin(_CompilerBase):
             if actual in _BOX_METHODS:
                 self._box(actual)
             return
-        actual = self._expression_expected(node, element)
+        actual = self._expression_as(node, element)
         if element == _OBJECT_DESCRIPTOR:
             if actual in _BOX_METHODS:
                 self._box(actual)

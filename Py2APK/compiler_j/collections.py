@@ -96,7 +96,7 @@ class _CollectionsMixin(_CompilerBase):
         element = self._sequence_element(sequence)
         if element is None:
             raise self.error(target, "subscript assignment needs an array or a list")
-        produced = self._expression(value)
+        produced = self._expression_as(value, element)
         if produced != element and not self._compatible(produced, element):
             raise self.error(value, f"element type {produced} does not match {element}")
         held = self._hold_temp(produced)
@@ -655,7 +655,7 @@ class _CollectionsMixin(_CompilerBase):
         if element is None:
             raise self.error(node, "this list is an array and cannot be changed")
         self._instruction(f"aload {local[0]}")
-        produced = self._expression(node.args[0])
+        produced = self._expression_as(node.args[0], element)
         if produced != element:
             raise self.error(
                 node.args[0], f"append has type {produced}, expected {element}"

@@ -8,8 +8,6 @@ from com.github.mikephil.charting.charts import LineChart
 from com.github.mikephil.charting.data import Entry, LineData, LineDataSet
 from java.util import ArrayList
 
-double = float
-
 
 class MainActivity(Activity):
     def onCreate(self, state: Bundle) -> None:
@@ -19,7 +17,7 @@ class MainActivity(Activity):
         heights = [12.0, 18.0, 15.0, 22.0]
         entries = ArrayList()
         for index in range(len(heights)):
-            entries.add(Entry(double(index), heights[index]))
+            entries.add(Entry(index, heights[index]))
         series = LineDataSet(entries, "Sample")
         sets = ArrayList()
         sets.add(series)

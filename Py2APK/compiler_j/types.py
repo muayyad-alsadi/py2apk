@@ -424,13 +424,75 @@ def _immediate_return(descriptor: str) -> tuple[str, ...]:
     return ("    aconst_null", "    areturn")
 
 
+# The number conversions Java applies without a cast, and their opcodes.
+# byte, char, and short are already int on the JVM stack.
 _WIDEN = {
-    ("I", "J"): "i2l",
-    ("I", "F"): "i2f",
-    ("I", "D"): "i2d",
+    ("B", "S"): "",
+    **{
+        (source, target): opcode
+        for source in "BCSI"
+        for target, opcode in (("I", ""), ("J", "i2l"), ("F", "i2f"), ("D", "i2d"))
+        if source != target
+    },
+    ("J", "F"): "l2f",
     ("J", "D"): "l2d",
     ("F", "D"): "f2d",
 }
+
+_TYPE_LABELS = {
+    "B": "byte",
+    "C": "char",
+    "D": "double",
+    "F": "float",
+    "I": "int",
+    "J": "long",
+    "S": "short",
+    "Z": "bool",
+    "null": "None",
+    _STRING: "str",
+}
+
+
+def _wider_number(left: str, right: str) -> str | None:
+    """Return the type that holds both numbers, or ``None`` when there is none."""
+    if left == right or (right, left) in _WIDEN:
+        return left
+    return right if (left, right) in _WIDEN else None
+
+
+def _float_text(value: float) -> str:
+    """Return ``value`` as Jasmin reads it. Jasmin rejects ``1e-07``."""
+    text = repr(value)
+    return text if "." in text else text.replace("e", ".0e")
+
+
+def _wide_literal(node: ast.expr, wanted: str) -> str | None:
+    """Return the ``ldc2_w`` operand of a literal for a ``long`` or ``double`` place.
+
+    A literal that becomes ``float`` first loses digits that ``double`` can hold.
+    """
+    if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
+        return None
+    if wanted == "J" and isinstance(node.value, int):
+        return str(node.value)
+    if wanted == "D" and isinstance(node.value, int | float):
+        return _float_text(float(node.value))
+    return None
+
+
+def _type_label(descriptor: str) -> str:
+    """Return the name that a source file uses for ``descriptor``."""
+    element = _list_element(descriptor)
+    if element is not None or descriptor.startswith("["):
+        return f"{_type_label(element or descriptor[1:])}[]"
+    if descriptor.startswith("L"):
+        simple = descriptor[1:-1].rsplit("/", 1)[-1].replace("$", ".")
+        return _TYPE_LABELS.get(descriptor, simple)
+    return _TYPE_LABELS.get(descriptor, descriptor)
+
+
+def _parameters_label(parameters: tuple[str, ...]) -> str:
+    return f"({', '.join(_type_label(item) for item in parameters)})"
 
 
 def _numeric(descriptor: str) -> bool:

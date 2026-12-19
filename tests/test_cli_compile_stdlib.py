@@ -194,7 +194,9 @@ class AliasLoweringTests(unittest.TestCase):
 
     def test_lowers_math_sqrt_of_float(self) -> None:
         jasmin = _compiled_class(
-            _class_source("x: double = math.sqrt(4.0)", "import math")
+            _class_source(
+                "x: double = math.sqrt(size)", "import math", "size: float"
+            )
         )
         self.assertIn("f2d", jasmin)
         self.assertIn("invokestatic java/lang/Math/sqrt(D)D", jasmin)
@@ -227,7 +229,9 @@ class AliasLoweringTests(unittest.TestCase):
 
     def test_lowers_math_fabs_to_double_abs(self) -> None:
         jasmin = _compiled_class(
-            _class_source("x: double = fabs(4)", "from math import fabs")
+            _class_source(
+                "x: double = fabs(count)", "from math import fabs", "count: int"
+            )
         )
         self.assertIn("i2d", jasmin)
         self.assertIn("invokestatic java/lang/Math/abs(D)D", jasmin)

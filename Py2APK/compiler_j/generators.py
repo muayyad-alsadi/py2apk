@@ -633,7 +633,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self._instruction("iconst_0")
                 self._instruction("ireturn")
             else:
-                actual = self._expression(yielded)
+                actual = self._expression_as(yielded, result)
                 if actual != result and not self._compatible(actual, result):
                     raise self.error(
                         yielded, f"yield has type {actual}, expected {result}"
@@ -908,7 +908,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         ):
             raise self.error(node, "yield is only supported in a generator method")
         element = self.generator_element
-        actual = self._expression_expected(node.value, element)
+        actual = self._expression_as(node.value, element)
         if actual != element:
             if (
                 actual.startswith(("L", "["))

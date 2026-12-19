@@ -524,7 +524,7 @@ class _CompareMixin(_CompilerBase):
         kind = "I" if source in {"I", "Z"} else source
         self._instruction(f"{self._load_opcode(source)} {slot}")
         opcode = _WIDEN.get((kind, target))
-        if opcode is not None:
+        if opcode:
             self._instruction(opcode)
 
     def _pop_value(self, descriptor: str) -> None:
