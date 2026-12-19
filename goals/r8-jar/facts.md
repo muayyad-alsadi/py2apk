@@ -147,3 +147,18 @@ which is already shipped.
   mapping upload or retrace CLI, env overrides for R8 flags, deleting the
   `link_jar_dex`/`ensure_jar_dex` helpers and their direct tests, and
   changing the APK signing flow.
+
+## Corrections found during the work
+
+These replace the statements above.
+
+- R8 CLI 9.4.24 does read `META-INF/proguard/*.pro` from dependency JARs, also
+  with `--no-data-resources`. `--pg-conf-output` lists `gson.pro` and
+  `okhttp3.pro` for the `weather` template.
+- Debug also passes `--map-diagnostics:MissingDefinitionsDiagnostic error
+  warning`. Without tree shaking, R8 reports each missing compile-only class as
+  an error. Debug reads no `-dontwarn` rule, so the `weather` template could not
+  build in debug.
+
+## Git Pin Points
+- goal claimed: `cc8576a`

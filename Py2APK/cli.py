@@ -57,7 +57,7 @@ def _check(args: argparse.Namespace) -> int:
 
 
 def _build(args: argparse.Namespace) -> int:
-    return build_project(Path(args.directory).expanduser())
+    return build_project(Path(args.directory).expanduser(), debug=args.debug)
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -132,6 +132,11 @@ def create_parser() -> argparse.ArgumentParser:
     build_parser = subparsers.add_parser(
         "build",
         help="build a project into an APK",
+    )
+    build_parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="do not shrink or rename classes, and ignore the R8 keep rules",
     )
     build_parser.add_argument(
         "directory",

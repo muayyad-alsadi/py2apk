@@ -48,8 +48,6 @@ def fetch_jars(
         artifacts = resolve_artifacts(coordinates, lambda relative: _fetch(repos, relative, store)) if coordinates else []
         jars = _link_maven_jars(root, store, repos, artifacts)
         _remove_platform_symlink(root)
-        if jars:
-            _dex_linked_jars(root, [link for link, _kind, _coordinate in jars], platform)
         jars.append((platform, "platform", f"platform:android:{_api_label(platform)}"))
         write_project_database(root / "jars.db", jars)
     except (OSError, MavenError, DownloadError, RuntimeError, LookupError) as error:

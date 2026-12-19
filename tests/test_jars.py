@@ -25,6 +25,7 @@ from Py2APK.cli_compile import compile_project
 from Py2APK.cli_fetch_jars import (
     _extract_classes_jar,
     describe_repositories,
+    fetch_jars,
     link_jar_dex,
 )
 from Py2APK.cli_fetch_platform import (
@@ -1023,6 +1024,35 @@ class SymlinkIndexTests(unittest.TestCase):
             self.assertTrue((root / "cache" / "demo.sqlite").is_file())
             self.assertFalse((project / "jars" / "demo.sqlite").exists())
             self.assertEqual(dex_jars(project / "jars.db"), [link])
+
+
+class FetchWithoutDexTests(unittest.TestCase):
+    def test_fetch_jars_does_not_dex_dependencies(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            jars = root / "jars"
+            jars.mkdir()
+            link = jars / "demo.jar"
+            platform = root / "platforms" / "34" / "android.jar"
+            platform.parent.mkdir(parents=True)
+            for jar in (link, platform):
+                with zipfile.ZipFile(jar, "w"):
+                    pass
+            with (
+                mock.patch("Py2APK.cli_fetch_jars.fetch_platform", return_value=platform),
+                mock.patch(
+                    "Py2APK.cli_fetch_jars._link_maven_jars",
+                    return_value=[(link, "direct", "g:demo:1")],
+                ),
+                mock.patch("Py2APK.cli_fetch_jars._dex_linked_jars") as dex_linked,
+                mock.patch("Py2APK.cli_fetch_jars.subprocess.run") as run,
+            ):
+                self.assertEqual(fetch_jars(root, cache=root / "cache"), 0)
+
+            dex_linked.assert_not_called()
+            run.assert_not_called()
+            self.assertEqual(list(jars.glob("*.dex")), [])
+            self.assertEqual(dex_jars(root / "jars.db"), [link])
 
 
 class DependencyDexTests(unittest.TestCase):

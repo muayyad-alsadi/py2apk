@@ -1,7 +1,7 @@
 # ROADMAP.md
 
 The build pipeline is Python AST to Jasmin (`.j`), then `jasmin.jar`,
-`.class`, `d8.jar`, `.dex`, apktool, and uber-apk-signer. A later backend
+`.class`, R8, `.dex`, apktool, and uber-apk-signer. A later backend
 may emit Smali and hand that straight to apktool. Facebook ReDex is a
 possible optimizer for that Smali, not part of the current pipeline.
 
@@ -17,8 +17,11 @@ possible optimizer for that Smali, not part of the current pipeline.
   repository. Google Maven and Maven Central are always searched after
   that. An `.aar` contributes its `classes.jar`.
 * `fetch_platform` downloads the SDK stub for `targetSdkVersion` into
-  `~/.cache/py2apk/platforms/<api>/`. That jar is a D8 `--lib` input. It
-  is not dexed. Direct and transitive dependency jars are dexed.
+  `~/.cache/py2apk/platforms/<api>/`. That jar is an R8 `--lib` input. It
+  is not dexed. Direct and transitive dependency jars are R8 program inputs.
+* `build` shrinks the app and its dependencies with R8 in release mode. It
+  keeps manifest classes, custom views, and what `proguard-rules.pro` names.
+  `build --debug` does not shrink or rename.
 * Member indexes are SQLite files beside the cached jars. The project
   `jars/` directory holds dependency symlinks only.
 * The shared `Promise` runtime (`complete`, `fail`, `get`, `is_done`),
@@ -42,6 +45,7 @@ possible optimizer for that Smali, not part of the current pipeline.
 ## Not done
 
 * A Smali backend, and any ReDex pass over that Smali.
+* Resource shrinking. R8 removes code only.
 * Python `async with`, `asynccontextmanager`, `aclosing`, and `asyncio`
   are not implemented yet. There is no event loop or coroutine scheduler.
   The runtime Promise, executor, and async iterator interfaces are

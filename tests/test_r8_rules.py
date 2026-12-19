@@ -308,7 +308,11 @@ _DEMO_MANIFEST = f"""<manifest {ANDROID_XMLNS} package="com.demo">
     </application>
 </manifest>
 """
-_DEMO_RULES = b"-keep class com.demo.MainActivity { *; }\n"
+_VIEW_RULE = (
+    b"-keepclasseswithmembers class * extends android.view.View "
+    b"{ <init>(android.content.Context, android.util.AttributeSet); }\n"
+)
+_DEMO_RULES = b"-keep class com.demo.MainActivity { *; }\n" + _VIEW_RULE
 
 
 class TestInputGuards(unittest.TestCase):
@@ -370,7 +374,7 @@ class TestWriteR8Config(unittest.TestCase):
         self.assertEqual(
             out_path.read_bytes(),
             b"-keep class com.demo.App { *; }\n"
-            b"-keep class com.demo.MainActivity { *; }\n",
+            b"-keep class com.demo.MainActivity { *; }\n" + _VIEW_RULE,
         )
 
     def test_appends_override_bytes_verbatim(self) -> None:
@@ -378,10 +382,13 @@ class TestWriteR8Config(unittest.TestCase):
         root = self._project(_DEMO_MANIFEST, override)
         self.assertEqual(write_r8_config(root).read_bytes(), _DEMO_RULES + override)
 
-    def test_empty_generated_rules_with_override_equals_override(self) -> None:
-        override = b"# only user rules\r\n-keep class Custom"
-        root = self._project("<manifest package='new' />", override)
-        self.assertEqual(write_r8_config(root).read_bytes(), override)
+    def test_manifest_without_components_keeps_view_rule(self) -> None:
+        for override in (None, b"# only user rules\r\n-keep class Custom"):
+            with self.subTest(override=override):
+                root = self._project("<manifest package='new' />", override)
+                self.assertEqual(
+                    write_r8_config(root).read_bytes(), _VIEW_RULE + (override or b"")
+                )
 
     def test_non_file_override_raises_value_error(self) -> None:
         root = self._project("<manifest package='new' />")

@@ -51,21 +51,23 @@ direct Smali backend would be `compiler_smali.py`.
 `jars.db` is missing, and also when a recorded platform jar or dependency
 symlink is missing or broken. `fetch_jars` fetches the platform stub first,
 and skips that download when `android.jar` is already cached. `build` calls
-`fetch_platform` again before D8 if that file is still absent. It then
+`fetch_platform` again before R8 if that file is still absent. It then
 invokes `compile_project()` before running external tools, and performs
 these stages in order:
 
 1. Jasmin assembles all `.py2apk/j/**/*.j` files into
    `.py2apk/classes/**/*.class`.
-2. D8 merges those classes with `jars/*.dex` into `.py2apk/dex/classes.dex`.
-   `fetch_jars` already dexed each direct and transitive jar once, as
-   `{stem}.min<api>.dex` beside the cached jar, using `--intermediate`,
-   `--min-api` from `minSdkVersion`, and the platform jar as `--lib`. The
-   project symlink is `jars/<stem>.dex`. Build passes those dex files and the
-   app classes, with the same `--min-api`. It does not pass the dependency
-   jars. Platform rows in `jars.db` stay `--lib` inputs. A missing dependency
-   dex stops the build and tells you to run `py2apk fetch_jars`.
-3. The DEX file is copied to `classes.dex`, where apktool expects it.
+2. R8 shrinks those classes and the direct and transitive dependency jars into
+   `.py2apk/dex/classes.dex`. A large app also gets `classes2.dex` and so on.
+   R8 reads the jars, not dex files, and `fetch_jars` does not dex them.
+   `--min-api` is `minSdkVersion`. A missing or invalid value stops the build.
+   Platform rows in `jars.db` are `--lib` inputs. A missing dependency jar
+   stops the build and tells you to run `py2apk fetch_jars`.
+   `--no-data-resources` keeps the output to dex files only.
+3. The build removes the old `classes.dex` and `classesN.dex` files from the
+   project root, then copies all new ones there, where apktool expects them.
+   A root `classes*.dex` that is a symlink or a directory stops the build
+   before it removes a file.
 4. Apktool builds the project directory and writes the unsigned APK named
    by `apktool.yml`'s `apkFileName` under `dist/`.
 5. uber-apk-signer signs that APK with `~/.local/share/py2apk/default.keystore`
@@ -115,7 +117,28 @@ The manifest and `proguard-rules.pro` must be regular files, not symlinks,
 of at most `MAX_INPUT_BYTES` (1 MiB). `.py2apk` and `.py2apk/r8.pro` must not
 be symlinks. An unsupported XML encoding is a `ValueError`. An existing `r8.pro`
 that differs, even a larger one, is replaced.
-`py2apk build` does not call `write_r8_config` yet.
+
+After the manifest rules comes one default rule, also when the manifest has no
+component. It keeps each `android.view.View` subclass that has the
+`(Context, AttributeSet)` constructor, because R8 does not read layout files.
+
+`py2apk build` calls `write_r8_config` before R8 and passes `.py2apk/r8.pro`
+with `--pg-conf`. A bad manifest or override stops the build before R8. R8
+writes `.py2apk/r8-mapping.txt`. The build removes the old mapping file first,
+and removes a partial one when R8 fails. That path must not be a symlink or a
+directory.
+
+`py2apk build --debug` passes `--debug --no-tree-shaking --no-minification`.
+It does not write or read `r8.pro`, ignores `proguard-rules.pro`, and writes
+no mapping file. So a broken keep rule cannot stop a debug build.
+Debug keeps all library code, also code that names a class that is not in the
+project. `--map-diagnostics:MissingDefinitionsDiagnostic error warning` makes
+that a warning. Without it, the `weather` template does not build in debug.
+
+In release, a missing class that the app can reach is an error. R8 9.4.24 reads
+`META-INF/proguard/*.pro` from each dependency jar, also with
+`--no-data-resources`. A library that ships no such rules can need `-dontwarn`
+rules in `proguard-rules.pro`.
 
 ## Typecheck stubs
 

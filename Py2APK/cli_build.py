@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,10 +17,23 @@ from typing import cast
 import yaml
 
 from Py2APK.cli_compile import compile_project
-from Py2APK.cli_fetch_jars import fetch_jars, jar_needs_dex, project_dex_files
+from Py2APK.cli_fetch_jars import fetch_jars
 from Py2APK.cli_fetch_platform import fetch_platform, min_sdk
 from Py2APK.cli_setup import KEY_ALIAS, asset_directories, ensure_keystore
 from Py2APK.jar_index import dex_jars, library_jars
+from Py2APK.r8_rules import write_r8_config
+
+_DEX_NAME_RE = re.compile(r"classes[0-9]*\.dex", re.ASCII)
+# Debug keeps all library code, also code that names a class that is not in the
+# project. No keep rule can hide that, so a missing class is only a warning.
+_R8_DEBUG_MODE = (
+    "--debug",
+    "--no-tree-shaking",
+    "--no-minification",
+    "--map-diagnostics:MissingDefinitionsDiagnostic",
+    "error",
+    "warning",
+)
 
 
 @dataclass(frozen=True)
@@ -28,6 +42,14 @@ class _Toolchain:
     jasmin: Path
     r8: Path
     signer: Path
+
+
+@dataclass(frozen=True)
+class _R8Inputs:
+    min_api: int
+    libraries: list[Path]
+    class_files: list[Path]
+    dependencies: list[Path]
 
 
 def _jar_directories(project_root: Path) -> list[Path]:
@@ -121,12 +143,11 @@ def _needs_fetch(project_root: Path) -> bool:
     database = project_root / "jars.db"
     if not database.is_file():
         return True
-    if any(not library.is_file() for library in library_jars(database)):
-        return True
-    return any(jar_needs_dex(jar) for jar in dex_jars(database))
+    recorded = [*library_jars(database), *dex_jars(database)]
+    return any(not jar.is_file() for jar in recorded)
 
 
-def build_project(project_root: Path | None = None) -> int:
+def build_project(project_root: Path | None = None, debug: bool = False) -> int:
     root = (Path.cwd() if project_root is None else project_root).resolve()
 
     if _needs_fetch(root) and fetch_jars(root) != 0:
@@ -138,7 +159,7 @@ def build_project(project_root: Path | None = None) -> int:
     work = root / ".py2apk"
     try:
         apk = _apk_output(root)
-    except ValueError as error:
+    except (TypeError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
@@ -175,67 +196,137 @@ def build_project(project_root: Path | None = None) -> int:
     if not class_files:
         print("error: Jasmin produced no class files", file=sys.stderr)
         return 1
-    return _package_apk(root, toolchain, apk, dex_root, class_files)
+    return _package_apk(root, toolchain, apk, class_files, debug)
+
+
+def _platform_libraries(root: Path) -> list[Path] | None:
+    """Return the platform jars, fetched again when one is absent."""
+    libraries = library_jars(root / "jars.db")
+    if all(library.is_file() for library in libraries):
+        return libraries
+    try:
+        _ = fetch_platform(root)
+    except (OSError, RuntimeError, LookupError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return None
+    libraries = library_jars(root / "jars.db")
+    missing = [library for library in libraries if not library.is_file()]
+    if missing:
+        print(f"error: platform jar is missing: {missing[0]}", file=sys.stderr)
+        print("run: py2apk fetch_platform", file=sys.stderr)
+        return None
+    return libraries
+
+
+def _r8_inputs(root: Path, class_files: list[Path]) -> _R8Inputs | None:
+    """Collect the checked R8 inputs, or print the error and return None."""
+    dependencies = dex_jars(root / "jars.db")
+    missing = [jar for jar in dependencies if not jar.is_file()]
+    if missing:
+        print(f"error: dependency jar is missing: {missing[0]}", file=sys.stderr)
+        print("run: py2apk fetch_jars", file=sys.stderr)
+        return None
+    libraries = _platform_libraries(root)
+    if libraries is None:
+        return None
+    try:
+        min_api = min_sdk(root)
+    except (RuntimeError, TypeError, ValueError) as error:
+        print(f"error: invalid minSdkVersion: {error}", file=sys.stderr)
+        return None
+    return _R8Inputs(min_api, libraries, class_files, dependencies)
+
+
+def _r8_command(r8: Path, work: Path, inputs: _R8Inputs, debug: bool) -> list[str]:
+    """Return the R8 argv. Debug does not shrink, rename, or read keep rules."""
+    command = ["java", "-cp", str(r8), "com.android.tools.r8.R8"]
+    command.extend(_R8_DEBUG_MODE if debug else ("--release",))
+    command.extend(("--dex", "--output", str(work / "dex")))
+    for library in inputs.libraries:
+        command.extend(("--lib", str(library)))
+    command.extend(("--min-api", str(inputs.min_api)))
+    if not debug:
+        command.extend(("--pg-conf", str(work / "r8.pro")))
+        command.extend(("--pg-map-output", str(work / "r8-mapping.txt")))
+    command.append("--no-data-resources")
+    command.extend(str(path) for path in inputs.class_files)
+    command.extend(str(path) for path in inputs.dependencies)
+    return command
+
+
+def _is_regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
+
+
+def _prepare_mapping_path(work: Path) -> Path:
+    """Remove a stale R8 mapping file and return its path."""
+    if work.is_symlink():
+        raise ValueError(f"{work}: .py2apk must not be a symlink")
+    mapping = work / "r8-mapping.txt"
+    if not mapping.exists() and not mapping.is_symlink():
+        return mapping
+    if not _is_regular(mapping):
+        raise ValueError(f"{mapping}: r8-mapping.txt must be a regular file")
+    mapping.unlink()
+    return mapping
+
+
+def _run_r8(root: Path, r8: Path, inputs: _R8Inputs, debug: bool) -> int:
+    work = root / ".py2apk"
+    try:
+        mapping = _prepare_mapping_path(work)
+        if not debug:
+            _ = write_r8_config(root)
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    if _run_command(_r8_command(r8, work, inputs, debug), root) == 0:
+        return 0
+    try:
+        mapping.unlink(missing_ok=True)
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+    return 1
+
+
+def _copy_dex_outputs(dex_root: Path, root: Path) -> int:
+    """Replace the root ``classes*.dex`` files with the files R8 wrote."""
+    produced = sorted(dex_root.glob("classes*.dex"))
+    existing = sorted(root.glob("classes*.dex"))
+    irregular = [path for path in [*produced, *existing] if not _is_regular(path)]
+    if irregular:
+        print(f"error: dex path is not a regular file: {irregular[0]}", file=sys.stderr)
+        return 1
+    if dex_root / "classes.dex" not in produced:
+        print("error: R8 produced no classes.dex", file=sys.stderr)
+        return 1
+    try:
+        for path in existing:
+            if _DEX_NAME_RE.fullmatch(path.name):
+                path.unlink()
+        for path in produced:
+            if _DEX_NAME_RE.fullmatch(path.name):
+                _ = shutil.copy2(path, root / path.name)
+    except OSError as error:
+        print(f"error: could not copy dex files: {error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _package_apk(
     root: Path,
     toolchain: _Toolchain,
     apk: Path,
-    dex_root: Path,
     class_files: list[Path],
+    debug: bool,
 ) -> int:
-    try:
-        dependency_dex = [
-            dex
-            for jar in dex_jars(root / "jars.db")
-            for dex in project_dex_files(jar)
-        ]
-    except FileNotFoundError as error:
-        print(f"error: dependency dex is missing: {error}", file=sys.stderr)
-        print("run: py2apk fetch_jars", file=sys.stderr)
+    inputs = _r8_inputs(root, class_files)
+    if inputs is None:
         return 1
-
-    libraries = library_jars(root / "jars.db")
-    if any(not library.is_file() for library in libraries):
-        try:
-            _ = fetch_platform(root)
-        except (OSError, RuntimeError, LookupError) as error:
-            print(f"error: {error}", file=sys.stderr)
-            return 1
-        libraries = library_jars(root / "jars.db")
-        missing = [library for library in libraries if not library.is_file()]
-        if missing:
-            print(f"error: platform jar is missing: {missing[0]}", file=sys.stderr)
-            print("run: py2apk fetch_platform", file=sys.stderr)
-            return 1
-
-    d8_command = [
-        "java",
-        "-cp",
-        str(toolchain.r8),
-        "com.android.tools.r8.D8",
-        "--output",
-        str(dex_root),
-    ]
-    for library in libraries:
-        d8_command.extend(("--lib", str(library)))
-    if dependency_dex:
-        try:
-            d8_command.extend(("--min-api", str(min_sdk(root))))
-        except RuntimeError as error:
-            print(f"error: {error}", file=sys.stderr)
-            return 1
-    d8_command.extend(str(path) for path in class_files)
-    d8_command.extend(str(path) for path in dependency_dex)
-    if _run_command(d8_command, root) != 0:
+    if _run_r8(root, toolchain.r8, inputs, debug) != 0:
         return 1
-
-    dex_file = dex_root / "classes.dex"
-    if not dex_file.is_file():
-        print("error: D8 produced no classes.dex", file=sys.stderr)
+    if _copy_dex_outputs(root / ".py2apk" / "dex", root) != 0:
         return 1
-    _ = shutil.copy2(dex_file, root / "classes.dex")
 
     apktool_command = [
         "java",
