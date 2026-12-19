@@ -7,12 +7,12 @@
   "spec_hash": "ad2354ef1869a3b4b60ba490389b68d06485ce66a5529f37737449c0f2c02b08",
   "subject": {
     "algorithm": "sha256",
-    "hash": "6032ffd117c049dbc261eca517b6171898c70bc3379d0f704ac8a0afa9998652",
+    "hash": "e52701cf203a1ea3f879e1ce388738e14b389ac180d3d48dd2795f86fdca168d",
     "paths": [
       {
         "path": "Py2APK/compiler_j/base.py",
         "kind": "file",
-        "hash": "456571b08a7a4474858ae39efe0759d3354c120c42154ed4a4701e9eb633850c"
+        "hash": "0f41452fbe8ea92c14ecef7067f63113a472ae711b055ee48be3b426cf2a6194"
       },
       {
         "path": "Py2APK/compiler_j/indexer.py",
@@ -22,7 +22,7 @@
       {
         "path": "Py2APK/compiler_j/module.py",
         "kind": "file",
-        "hash": "fac7783da9e666b974585500c082d513201e9238cde94f8609bd91731de66d64"
+        "hash": "4be5fb21ed22b9f59591ea3153079a72d240c37cfab10fe4fe95cb09e3028ffd"
       },
       {
         "path": "Py2APK/stdlib/re.py",
@@ -42,7 +42,7 @@
       {
         "path": "docs/covered.md",
         "kind": "file",
-        "hash": "cae2a6348bb727f860d1318a0a653ad720ed159a4bc1b3ee00e29570559efb4d"
+        "hash": "20711562272ba66a12a027db4f11fe4da2b826cb63c51ebc369c64cdf78a51bc"
       },
       {
         "path": "docs/not-covered.md",
@@ -93,6 +93,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "bddf284a69b3411e2a1fd9e7f5cfcbb43018e82f0f4208dfb49fa41ed5c50007",
-  "verified_at": "2026-12-19T18:30:35Z"
+  "previous": "629130f8bf0c4f46d563b55b821ad7182bc407ae8f4c2f8851fdb86b574c67e7",
+  "verified_at": "2026-12-19T19:54:32Z"
 }

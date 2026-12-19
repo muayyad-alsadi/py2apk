@@ -1,6 +1,6 @@
 {
   "goal_slug": "re-alias",
-  "certified_at": "2026-12-19T18:30:35.801054755Z",
+  "certified_at": "2026-12-19T19:54:32.031699689Z",
   "certified_by": "agent",
   "evidence_file": "goals/re-alias/evidence.md",
   "note": "certified from review document: evidence.md",
@@ -8,7 +8,7 @@
   "facts_passed": 1,
   "facts_total": 1,
   "evidence_kind": "review_document",
-  "commit_sha": "8b167b729f62d8127cf284930fda06e3689d64da",
+  "commit_sha": "72bb13391349cfa1e08f94fc5a3e061fca1b0177",
   "memory_required": true,
   "memory_verified": true,
   "memory": {
