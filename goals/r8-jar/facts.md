@@ -50,14 +50,32 @@ which is already shipped.
   suppressed in `proguard-rules.pro` (for example with `-dontwarn`).
 - `docs/interals.md` still describes the D8 stage. `README.md` and
   `ROADMAP.md` still describe the pre-R8 build.
+- Templates ship `minSdkVersion: 21`. R8 keep rules currently cover only
+  manifest classes; a custom `android.view.View` subclass inflated from a
+  layout is invisible to R8 and can be removed or renamed in release.
+- `fetch_jars` calls `_dex_linked_jars` to run D8 once per dependency and
+  creates `jars/<stem>.dex` sidecars. After the R8 build change no caller
+  uses those sidecars during build, so the D8 pass is redundant.
+- `min_sdk` can raise `RuntimeError` for missing keys or `TypeError` /
+  `ValueError` for malformed `apktool.yml` values.
 
 ## Design constraints and invariants
 
 - Default `py2apk build` runs R8 in release mode. Add an optional
   `--debug` flag (`py2apk build --debug [directory]`, `build_project(...,
   debug: bool = False)`) that passes `--debug --no-tree-shaking
-  --no-minification` instead of `--release` and `--pg-map-output`, giving
-  a fast diagnostic escape hatch without a separate D8 code path.
+  --no-minification` instead of `--release`, `--pg-conf`, and
+  `--pg-map-output`, giving a fast diagnostic escape hatch without a
+  separate D8 code path. Debug still passes `--min-api`, `--lib`,
+  `--no-data-resources`, app classes, and dependency JARs. Debug ignores
+  both generated keep rules and root `proguard-rules.pro`; document this.
+- Extend `Py2APK/r8_rules.py` so `write_r8_config(root)` writes the sorted
+  unique manifest component `-keep class <name> { *; }` rules, one default
+  `-keepclasseswithmembers class * extends android.view.View {
+  <init>(android.content.Context, android.util.AttributeSet); }` rule,
+  and then the optional root `proguard-rules.pro` override verbatim. The
+  default rule is present even when the manifest has no components. Keep
+  the existing symlink, size, encoding, and path safety checks.
 - In release mode, build calls `write_r8_config(root)` once after compile
   and before R8. Catch `ValueError` and `OSError`. Print `error: ...` to
   stderr and return 1 before R8 or apktool runs. The generated
@@ -81,23 +99,30 @@ which is already shipped.
   with `is_file()` before R8. If any is missing, print
   `error: dependency jar is missing: <path>` and `run: py2apk fetch_jars`,
   and return 1 before R8 runs.
-- Call `min_sdk(root)` for every build. Always pass `--min-api`. Report a
-  missing or invalid `minSdkVersion` as a clear build error.
+- Call `min_sdk(root)` for every build, including `--debug`. Always pass
+  `--min-api`. Catch `RuntimeError`, `TypeError`, and `ValueError` and
+  report a missing or invalid `minSdkVersion` as a clear build error
+  before R8 runs.
 - Guard `.py2apk/r8-mapping.txt` with the same symlink safety as
-  `.py2apk/r8.pro`: reject a symlinked or directory mapping path (print
-  `error: ...` and return 1 before R8). Unlink any stale regular mapping
-  file before R8, and unlink any partial mapping file if R8 returns
-  non-zero. Keep the mapping file on release success for diagnosis and
-  retrace.
-- Require `.py2apk/dex/classes.dex` after R8. Before copying outputs,
-  remove any stale regular `classes.dex` or `classes[0-9]+.dex` files at
-  the project root. Copy all emitted `classes.dex` and `classes[0-9]+.dex`
-  files from `.py2apk/dex` to the project root in sorted order before
-  apktool and signing. Reject symlinked root `classes*.dex` paths.
+  `.py2apk/r8.pro`: reject a symlinked `.py2apk`, and a symlinked or
+  directory mapping path (print `error: ...` and return 1 before R8).
+  Unlink any stale regular mapping file before R8 in both modes, and
+  unlink any partial mapping file if R8 returns non-zero. Keep the mapping
+  file on release success for diagnosis and retrace. In `--debug` mode,
+  unlink a stale mapping file but do not pass `--pg-map-output`.
+- Require `.py2apk/dex/classes.dex` after R8 and require every copied
+  `classes.dex`/`classes[0-9]+.dex` output to be a regular file. Before
+  copying outputs, check every existing root `classes*.dex` path; reject
+  symlinked, directory, or other non-regular paths with `error: ...` and
+  return 1. Remove stale regular `classes.dex` or `classes[0-9]+.dex`
+  files, then copy all emitted `classes.dex` and `classes[0-9]+.dex` files
+  from `.py2apk/dex` to the project root in sorted order before apktool
+  and signing. Catch `OSError` from removal or copying and report it.
 - Update `_needs_fetch` to check that recorded dependency JAR symlinks and
   platform JARs are real files. Do not require dependency `.dex` sidecars
-  for build. Keep `fetch_jars` dex-sidecar creation unchanged in this
-  goal; removing it is a separate cleanup.
+  for build. Stop calling `_dex_linked_jars` from `fetch_jars` so
+  `fetch_jars` no longer runs D8 or creates unused `jars/*.dex` sidecars.
+  Keep the existing helper functions and their direct tests for now.
 - Keep platform JAR recovery, broken dependency JAR recovery, missing
   toolchain recovery, compile failure, Jasmin failure, output discovery,
   and signing behavior.
@@ -105,16 +130,20 @@ which is already shipped.
   command construction, R8 input/config preparation, and dex output copy
   into small early-return helpers used by build and tests.
 - Tests must inspect the exact R8 argv (release and `--debug`), generated
-  rules, mapping path and symlink/failure cleanup, missing dependency JAR
-  error, multidex copy and stale dex cleanup, failure paths, and optional
-  real R8 smoke behavior (verifying kept and stripped class descriptors
-  directly in `classes.dex` bytes as well as mapping output). Do not
-  require network.
+  rules including the default custom-view rule and no-component manifests,
+  mapping path and symlink/failure cleanup, root dex symlink/directory
+  rejection, missing dependency JAR error, fetch without sidecar creation,
+  multidex copy and stale dex cleanup, minSdk errors, failure paths, and
+  optional real R8 smoke behavior (verifying kept and stripped class
+  descriptors directly in `classes.dex` bytes as well as mapping output).
+  The real smoke test skips unless Java, Jasmin, R8, and a cached platform
+  `android.jar` are present, and it must not require network or setup.
 - Document in `README.md` and `docs/interals.md` that third-party JARs
   with optional compile-only references may need `-dontwarn` rules in
   `proguard-rules.pro` because R8 CLI does not auto-load
   `META-INF/proguard/*.pro`.
 - Out of scope: auto-ingesting `META-INF/proguard/*.pro` from JARs,
   resource shrinking, custom obfuscation dictionaries, baseline profiles,
-  mapping upload or retrace CLI, env overrides for R8 flags, deleting
-  `fetch_jars` dex sidecars, and changing the APK signing flow.
+  mapping upload or retrace CLI, env overrides for R8 flags, deleting the
+  `link_jar_dex`/`ensure_jar_dex` helpers and their direct tests, and
+  changing the APK signing flow.
