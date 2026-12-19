@@ -1602,6 +1602,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.async_elements = {}
         self.loops = []
         self.handlers = []
+        self.regions = []
         if static:
             self.locals = {}
             self.next_local = 0
@@ -1666,17 +1667,19 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(node, "a generator return cannot carry a value")
         if self.generator_exhausted is None:
             raise self.error(node, "yield is only supported in a generator method")
-        self._instruction(f"goto {self.generator_exhausted}")
+        with self._leaving(0):
+            self._instruction(f"goto {self.generator_exhausted}")
 
     def _emit_plain_return(self, node: ast.Return) -> None:
         if node.value is None and self.method_result != "V":
             raise self.error(node, "this return needs a value")
         if node.value is None or (self.method_result == "V" and _is_none(node.value)):
-            self._instruction("return")
+            with self._leaving(0):
+                self._instruction("return")
             return
         if isinstance(node.value, ast.Lambda) and _is_function_type(self.method_result):
             _ = self._emit_function_lambda(node.value, self.method_result)
-            self._instruction("areturn")
+            self._return_value()
             return
         actual = self._expression_as(node.value, self.method_result)
         if actual == "null" and self.method_result in _BOX_METHODS:
@@ -1690,7 +1693,18 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(
                 node, f"return type {actual} does not match {self.method_result}"
             )
-        self._instruction(_return_opcode(self.method_result))
+        self._return_value()
+
+    def _return_value(self) -> None:
+        """Return the value on the stack. The cleanup code runs after it."""
+        opcode = _return_opcode(self.method_result)
+        if all(region.cleanup is None for region in self.regions):
+            self._instruction(opcode)
+            return
+        held = self._hold_temp(self.method_result)
+        with self._leaving(0):
+            self._load_local(held)
+            self._instruction(opcode)
 
     def _assign(self, target: ast.expr, value: ast.expr) -> None:
         if isinstance(target, ast.Tuple):

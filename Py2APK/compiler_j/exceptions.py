@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from typing import Any, ClassVar
 
-from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.base import _CompilerBase, _Region
 from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
@@ -24,54 +26,110 @@ class _ExceptionsMixin(_CompilerBase):
         ast.With: "_with_statement",
     }
 
-    def _try_statement(self, node: ast.Try) -> None:
-        start = self._label("try")
+    def _open_region(self, label: str, cleanup: Callable[[], None] | None) -> _Region:
+        """Start a range of code that ``.catch`` protects."""
+        region = _Region(
+            cleanup, len(self.loops), len(self.handlers), self._label(label)
+        )
+        self.regions.append(region)
+        self._instruction(f"{region.start}:", indented=False)
+        return region
+
+    def _end_span(self, region: _Region) -> None:
+        """End the open range. Java rejects a range that has no instruction."""
+        for line in reversed(self.instructions):
+            if line == f"{region.start}:":
+                return
+            if line.startswith(" "):
+                break
         end = self._label("tryend")
+        self._instruction(f"{end}:", indented=False)
+        region.spans.append((region.start, end))
+
+    def _close_region(self, catches: list[tuple[str, str]]) -> None:
+        """End the innermost region, and write its ``.catch`` lines.
+
+        Java takes the first line that matches. An inner region closes first,
+        so its lines come before the lines of the outer region.
+        """
+        region = self.regions.pop()
+        self._end_span(region)
+        for catch_type, handler in catches:
+            for start, end in region.spans:
+                self._instruction(
+                    f".catch {catch_type} from {start} to {end} using {handler}",
+                    indented=False,
+                )
+
+    @contextmanager
+    def _leaving(self, depth: int) -> Generator[None, None, None]:
+        """Emit a jump out of the regions from ``depth``. Run their cleanup first.
+
+        The cleanup and the jump are outside the protected ranges. An error in
+        a ``finally`` must not run the same ``finally`` again.
+        """
+        saved = (self.regions, self.loops, self.handlers)
+        left = self.regions[depth:]
+        for index in range(len(saved[0]) - 1, depth - 1, -1):
+            region = saved[0][index]
+            self._end_span(region)
+            self.regions = saved[0][:index]
+            self.loops = saved[1][: region.loops]
+            self.handlers = saved[2][: region.handlers]
+            if region.cleanup is not None:
+                region.cleanup()
+        self.regions, self.loops, self.handlers = saved
+        yield
+        for region in left:
+            region.start = self._label("try")
+            self._instruction(f"{region.start}:", indented=False)
+
+    def _run_body(self, body: Callable[[], None]) -> None:
+        defined = set(self.locals)
+        mark = len(self.instructions)
+        body()
+        self._define_born(mark, defined)
+
+    def _statements(self, statements: list[ast.stmt]) -> None:
+        for statement in statements:
+            self._statement(statement)
+
+    def _try_statement(self, node: ast.Try) -> None:
+        if not node.finalbody:
+            self._try_except(node)
+            return
+        final_label = self._label("finally")
+        catchall = self._label("catchall")
+        _ = self._open_region("try", lambda: self._statements(node.finalbody))
+        self._run_body(lambda: self._try_except(node))
+        self._close_region([("java/lang/Throwable", catchall)])
+        self._instruction(f"goto {final_label}")
+        self._emit_rethrow(catchall, node.finalbody)
+        self._instruction(f"{final_label}:", indented=False)
+        self._statements(node.finalbody)
+
+    def _try_except(self, node: ast.Try) -> None:
+        """Emit the body, the handlers, and ``else``, without ``finally``."""
+        if not node.handlers:
+            self._statements(node.body)
+            return
         after = self._label("aftertry")
-        else_label = self._label("tryelse") if node.orelse else None
-        final_label = self._label("finally") if node.finalbody else None
+        else_label = self._label("tryelse") if node.orelse else after
         bound = [
             (handler, self._label("catch"), self._except_types(handler))
             for handler in node.handlers
         ]
-        catchall = None
-        if node.finalbody and not any(
-            handler.type is None for handler in node.handlers
-        ):
-            catchall = self._label("catchall")
-        for _handler, label, types in bound:
-            for catch_type in types:
-                self._instruction(
-                    f".catch {catch_type} from {start} to {end} using {label}",
-                    indented=False,
-                )
-        if catchall is not None:
-            self._instruction(
-                f".catch java/lang/Throwable from {start} to {end} using {catchall}",
-                indented=False,
-            )
-        body_resume = else_label or final_label or after
-        handler_resume = final_label or after
-        self._instruction(f"{start}:", indented=False)
-        defined = set(self.locals)
-        mark = len(self.instructions)
-        for statement in node.body:
-            self._statement(statement)
-        self._define_born(mark, defined)
-        self._instruction(f"{end}:", indented=False)
-        self._instruction(f"goto {body_resume}")
+        _ = self._open_region("try", None)
+        self._run_body(lambda: self._statements(node.body))
+        self._close_region(
+            [(kind, label) for _handler, label, types in bound for kind in types]
+        )
+        self._instruction(f"goto {else_label}")
         for handler, label, types in bound:
-            self._emit_handler(handler, label, handler_resume, types)
-        if catchall is not None:
-            self._emit_rethrow(catchall, node.finalbody)
-        if else_label is not None:
+            self._emit_handler(handler, label, after, types)
+        if node.orelse:
             self._instruction(f"{else_label}:", indented=False)
-            for statement in node.orelse:
-                self._statement(statement)
-        if final_label is not None:
-            self._instruction(f"{final_label}:", indented=False)
-            for statement in node.finalbody:
-                self._statement(statement)
+            self._statements(node.orelse)
         self._instruction(f"{after}:", indented=False)
 
     def _except_types(self, handler: ast.ExceptHandler) -> list[str]:
@@ -201,24 +259,11 @@ class _ExceptionsMixin(_CompilerBase):
         else:
             raise self.error(item.optional_vars, "with target must be a name")
         leave = self._protocol(owner, "__exit__", item.context_expr)
-        start = self._label("with")
-        end = self._label("withend")
         handler = self._label("withexc")
         after = self._label("withafter")
-        self._instruction(
-            f".catch java/lang/Throwable from {start} to {end} using {handler}",
-            indented=False,
-        )
-        self._instruction(f"{start}:", indented=False)
-        defined = set(self.locals)
-        mark = len(self.instructions)
-        if len(items) > 1:
-            self._with_items(items[1:], body)
-        else:
-            for statement in body:
-                self._statement(statement)
-        self._define_born(mark, defined)
-        self._instruction(f"{end}:", indented=False)
+        _ = self._open_region("with", lambda: self._emit_exit(manager, leave, None))
+        self._run_body(lambda: self._with_body(items, body))
+        self._close_region([("java/lang/Throwable", handler)])
         self._emit_exit(manager, leave, None)
         self._instruction(f"goto {after}")
         self._instruction(f"{handler}:", indented=False)
@@ -228,6 +273,12 @@ class _ExceptionsMixin(_CompilerBase):
         self._emit_exit(manager, leave, caught)
         self.handlers.pop()
         self._instruction(f"{after}:", indented=False)
+
+    def _with_body(self, items: list[ast.withitem], body: list[ast.stmt]) -> None:
+        if len(items) > 1:
+            self._with_items(items[1:], body)
+            return
+        self._statements(body)
 
     def _suppress_catches(self, node: ast.expr) -> list[str] | None:
         if not isinstance(node, ast.Call) or not self._names_imported(
@@ -246,25 +297,11 @@ class _ExceptionsMixin(_CompilerBase):
     def _with_suppress(
         self, catches: list[str], items: list[ast.withitem], body: list[ast.stmt]
     ) -> None:
-        start = self._label("suppress")
-        end = self._label("suppressend")
         handler = self._label("suppressed")
         after = self._label("suppressafter")
-        for catch_type in catches:
-            self._instruction(
-                f".catch {catch_type} from {start} to {end} using {handler}",
-                indented=False,
-            )
-        self._instruction(f"{start}:", indented=False)
-        defined = set(self.locals)
-        mark = len(self.instructions)
-        if len(items) > 1:
-            self._with_items(items[1:], body)
-        else:
-            for statement in body:
-                self._statement(statement)
-        self._define_born(mark, defined)
-        self._instruction(f"{end}:", indented=False)
+        _ = self._open_region("suppress", None)
+        self._run_body(lambda: self._with_body(items, body))
+        self._close_region([(catch_type, handler) for catch_type in catches])
         self._instruction(f"goto {after}")
         if catches:
             self._instruction(f"{handler}:", indented=False)

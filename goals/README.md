@@ -48,5 +48,5 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`format-specs`](format-specs/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c5421f2` |
 | [`async-await-trivial`](async-await-trivial/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `4b1d03f` |
 | [`r8-jar`](r8-jar/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `5bc7637` |
-| [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `8b167b7` |
+| [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | verified 📜 | Git Commit | `72bb133` |
 | [`async-await-advanced`](async-await-advanced/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `9e3166c` |

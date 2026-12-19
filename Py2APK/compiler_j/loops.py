@@ -59,7 +59,9 @@ class _LoopsMixin(_CompilerBase):
             name = "break" if breaking else "continue"
             raise self.error(node, f"{name} outside a loop")
         continue_label, break_label = self.loops[-1]
-        self._instruction(f"goto {break_label if breaking else continue_label}")
+        outside = sum(region.loops < len(self.loops) for region in self.regions)
+        with self._leaving(outside):
+            self._instruction(f"goto {break_label if breaking else continue_label}")
 
     def _if_statement(self, node: ast.If) -> None:
         else_label = self._label("else")
