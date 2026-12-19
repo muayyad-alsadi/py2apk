@@ -660,8 +660,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self._instruction(
                     f"{self._store_opcode(descriptor)} {self.locals[name][0]}"
                 )
-            for statement in statements:
-                self._statement(statement)
+            self._statements(statements)
             if yielded is None:
                 self._instruction("iconst_0")
                 self._instruction("ireturn")
@@ -824,8 +823,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self._instruction(f"{start_label}:", indented=False)
             self._reload_generator_fields()
             self._classify_lists(node.body)
-            for statement in node.body:
-                self._statement(statement)
+            self._statements(node.body)
             # A yield saves every local. Some paths to it skip an assignment.
             self._define_born(0, {name for name, _descriptor in captures})
             self._instruction(f"goto {self.generator_exhausted}")

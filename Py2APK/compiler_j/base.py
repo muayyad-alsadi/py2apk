@@ -10,6 +10,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    _conflict,
+    _container_type,
+    _items_of,
+    _tuple_items,
+    _Typed,
+)
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
@@ -17,25 +25,24 @@ from Py2APK.compiler_j.types import (
     _BOX_METHODS,
     _BUILTIN_TYPES,
     _JAVA_ITERATOR,
-    _LINKED_HASH_MAP,
     _STRING,
     _STRING_BUILDER,
     _UNBOX_METHODS,
     _UNBOXED,
     _WIDEN,
+    BUILTIN_CLASSES,
     JasminCompilerError,
     LocalType,
     _array_descriptor,
     _callable_parts,
     _converts_box,
     _descriptor,
-    _dict_parts,
+    _fits_int,
     _float_text,
     _function_type,
     _internal_name,
     _is_function_type,
     _list_element,
-    _listed_element,
     _literal_int,
     _MethodSignature,
     _optional_descriptor,
@@ -220,6 +227,8 @@ class _CompilerCore:
         self.non_final_locals: set[str] = set()
         self.list_sink: str | None = None
         self.mutable_lists: set[str] = set()
+        self.local_hints: dict[str, str] = {}
+        self.wanted_items: dict[int, tuple[str, ...]] = {}
         self.field_list_ids: set[int] = set()
         self.list_elements: dict[str, str] = {}
         self.preview_locals: dict[str, str] = {}
@@ -314,9 +323,12 @@ class _CompilerCore:
         listed = _list_element(descriptor)
         if listed is not None:
             return listed
-        if descriptor.startswith("["):
-            return descriptor[1:]
-        return None
+        if not descriptor.startswith("["):
+            return None
+        if _tuple_items(descriptor) is not None:
+            return _OBJECT
+        items = _items_of(descriptor)
+        return items[0] if items else descriptor[1:]
 
     def _box(self, descriptor: str) -> None:
         if descriptor == "null" or descriptor.startswith(("L", "[")):
@@ -344,6 +356,8 @@ class _CompilerCore:
         )
         if self._compatible(actual, expected):
             return expected
+        if actual == _OBJECT:
+            return self._from_object(expected) if emit else expected
         if not self._is_downcast(actual, expected):
             raise self.error(node.args[1], f"cast expects {expected}, got {actual}")
         if emit:
@@ -397,6 +411,9 @@ class _CompilerCore:
             self._instruction("iconst_1" if value else "iconst_0")
             return "Z"
         if isinstance(value, int):
+            if not _fits_int(value):
+                self._instruction(f"ldc2_w {value}")
+                return "J"
             self._emit_int(value)
             return "I"
         if isinstance(value, float):
@@ -439,10 +456,16 @@ class _CompilerCore:
     def _compatible(self, actual: str, wanted: str) -> bool:
         if actual == "lambda":
             return self._lambda_target(wanted)
+        if _conflict(actual, wanted):
+            return False
         element = _list_element(actual)
         if element is not None:
-            if wanted == _array_descriptor(element):
-                return True
+            array = _array_descriptor(element)
+            if wanted == array:
+                return not _conflict(array, wanted)
+            held = _list_element(wanted)
+            if held is not None:
+                return held in {element, _OBJECT}
             actual = _ARRAY_LIST
         if actual == "null":
             return wanted not in _NUMBERS
@@ -474,6 +497,11 @@ class _CompilerCore:
     def _name_none(self, actual: str) -> None:
         """Change a null ``int | None`` on the stack to the text ``None``."""
         if actual in _UNBOXED:
+            self._replace_null('ldc "None"')
+
+    def _none_text(self, node: ast.expr, kind: str) -> None:
+        """Put the text ``None`` in place of a null ``node`` on the stack."""
+        if kind.startswith("L") and not isinstance(node, ast.Constant | ast.JoinedStr):
             self._replace_null('ldc "None"')
 
     def _replace_null(self, push: str) -> None:
@@ -516,16 +544,38 @@ class _CompilerCore:
         This is the one place that widens a number for its destination. The
         caller still checks the result, because other types do not change.
         """
-        if isinstance(node, ast.IfExp) and (wanted in {"J", "F", "D"} or wanted in _UNBOXED):
+        if isinstance(node, ast.IfExp) and (
+            wanted in {"J", "F", "D", _OBJECT}
+            or wanted in _UNBOXED
+            or _items_of(wanted)
+        ):
             return self._conditional(node, wanted)
+        placed = self._literal_for(node, wanted)
+        if placed is not None:
+            return placed
+        if isinstance(node, ast.BoolOp) and wanted == "Z":
+            return self._condition_as_bool(node)
         literal = _wide_literal(node, wanted)
         if literal is not None:
             self._instruction(f"ldc2_w {literal}")
             return wanted
         actual = self._widen(self._expression_expected(node, wanted), wanted)
+        if wanted == _OBJECT and actual in _BOX_METHODS:
+            self._box(actual)
+            return wanted
+        if actual == _OBJECT and wanted not in {_OBJECT, "V"}:
+            return self._from_object(wanted)
+        return self._fit_list(node, actual, wanted)
+
+    def _fit_list(self, node: ast.AST, actual: str, wanted: str) -> str:
+        """Change the list on the stack between ``ArrayList`` and an array."""
         element = _list_element(actual)
         if element is not None and wanted == _array_descriptor(element):
             self._emit_to_array(element)
+            return wanted
+        grown = _list_element(wanted)
+        if grown is not None and actual == _array_descriptor(grown):
+            self._emit_grown(grown, node)
             return wanted
         return actual
 
@@ -620,14 +670,7 @@ class _CompilerCore:
         if isinstance(node, ast.Constant) and node.value is None:
             return "V"
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            try:
-                parsed = ast.parse(node.value, mode="eval").body
-            except SyntaxError as exc:
-                raise self.error(
-                    node, f"invalid string annotation {node.value!r}"
-                ) from exc
-            _copy_node_location(parsed, node)
-            return self._annotation(parsed)
+            return self._text_annotation(node, node.value)
         if self._raw_async_annotation(node):
             raise self.error(
                 node, "AsyncIterator and AsyncIterable require a type argument"
@@ -640,17 +683,22 @@ class _CompilerCore:
                 return _optional_descriptor(self._annotation(optional))
             except JasminCompilerError as exc:
                 raise self.error(node, str(exc)) from exc
-        listed = _listed_element(node)
-        if listed is not None:
-            return _array_descriptor(self._annotation(listed))
-        pair = _dict_parts(node)
-        if pair is not None:
-            _ = [self._annotation(part) for part in pair]
-            return _LINKED_HASH_MAP
+        imported = isinstance(node, ast.Name) and node.id in self.imports
+        container = None if imported else _container_type(node, self._annotation)
+        if container is not None:
+            return container
         named = self._named_subscript_annotation(node)
         if named is not None:
             return named
         return _descriptor(self._resolve_type_name(node))
+
+    def _text_annotation(self, node: ast.expr, text: str) -> str:
+        try:
+            parsed = ast.parse(text, mode="eval").body
+        except SyntaxError as exc:
+            raise self.error(node, f"invalid string annotation {text!r}") from exc
+        _copy_node_location(parsed, node)
+        return self._annotation(parsed)
 
     def _named_subscript_annotation(self, node: ast.expr) -> str | None:
         if not isinstance(node, ast.Subscript):
@@ -661,8 +709,9 @@ class _CompilerCore:
         if not isinstance(node.value, ast.Name):
             return None
         iterator = self.imports.get(node.value.id) == _JAVA_ITERATOR
-        if iterator and _yielded_type(node) is not None:
-            return _descriptor(_JAVA_ITERATOR)
+        yielded = _yielded_type(node) if iterator else None
+        if yielded is not None:
+            return _Typed(_descriptor(_JAVA_ITERATOR), (self._annotation(yielded),))
         return self._callable_annotation(node)
 
     def _callable_annotation(self, node: ast.expr) -> str | None:
@@ -692,8 +741,9 @@ class _CompilerCore:
             if node.id == self.class_name:
                 return self.class_internal
             imported = self.imports.get(node.id)
-            if imported is not None:
-                return imported
+            found = imported or BUILTIN_CLASSES.get(node.id)
+            if found is not None:
+                return found
             raise self.error(node, f"unknown type {node.id!r}")
         if isinstance(node, ast.Attribute):
             module = self.dotted_modules.get(ast.unparse(node))
@@ -821,6 +871,9 @@ class _CompilerCore:
 
     def _emit_sequence_length(self, sequence: str, descriptor: str) -> None:
         self._load_local(sequence)
+        if descriptor == _STRING:
+            self._instruction("invokevirtual java/lang/String/length()I")
+            return
         if descriptor.startswith("["):
             self._instruction("arraylength")
             return
@@ -831,6 +884,14 @@ class _CompilerCore:
     ) -> None:
         self._load_local(sequence)
         self._load_local(index)
+        if descriptor == _STRING:
+            self._emit_character()
+            return
+        if descriptor == "[B" and element == "I":
+            self._instruction("baload")
+            self._emit_int(255)  # A Python byte is 0 to 255.
+            self._instruction("iand")
+            return
         if descriptor.startswith("["):
             self._instruction(_ARRAY_LOAD.get(element, "aaload"))
             return
@@ -846,6 +907,11 @@ class _CompilerCore:
             self._instruction(f"checkcast {boxed}")
         _ = self._restore_yield_type(element)
 
+    def _emit_character(self) -> None:
+        """Replace a str and an index with the ``str`` of one character."""
+        self._instruction("invokevirtual java/lang/String/charAt(I)C")
+        self._instruction(f"invokestatic java/lang/String/valueOf(C){_STRING}")
+
     def _bind_slice_locals(
         self, origin: ast.AST, descriptor: str, bounds: ast.Slice
     ) -> tuple[str, str, str, str, str]:
@@ -856,14 +922,7 @@ class _CompilerCore:
         start = self._cursor_name("start")
         stop = self._cursor_name("stop")
         self._keep(sequence, descriptor, origin)
-        if descriptor == _STRING:
-            self._load_local(sequence)
-            signature = self._require_method(
-                "java/lang/String", "length", (), static=False, node=origin
-            )
-            self._invoke(signature, "length")
-        else:
-            self._emit_sequence_length(sequence, descriptor)
+        self._emit_sequence_length(sequence, descriptor)
         self._keep(length, "I", origin)
         self._emit_slice_step(bounds, origin)
         self._keep(step, "I", origin)
@@ -966,9 +1025,6 @@ class _CompilerCore:
     def _emit_default(self, descriptor: str) -> None:
         raise NotImplementedError(descriptor)
 
-    def _element_type(self, node: ast.List | ast.Tuple | ast.Set) -> str:
-        raise NotImplementedError(node)
-
     def _argument_types(self, node: ast.Call) -> tuple[str, ...]:
         raise NotImplementedError(node)
 
@@ -1030,10 +1086,194 @@ class _CompilerCore:
         self._instruction(f"goto {test}")
         self._instruction(f"{end}:", indented=False)
 
+    def _literal_for(self, node: ast.expr, wanted: str) -> str | None:
+        raise NotImplementedError((node, wanted))
+
+    def _from_object(self, wanted: str) -> str:
+        raise NotImplementedError(wanted)
+
+    def _emit_grown(self, element: str, node: ast.AST) -> None:
+        raise NotImplementedError((element, node))
+
+    def _emit_as(self, node: ast.expr, wanted: str) -> None:
+        raise NotImplementedError((node, wanted))
+
+    def _emit_tuple(self, node: ast.Tuple, items: tuple[str, ...]) -> str:
+        raise NotImplementedError((node, items))
+
+    def _restore(self, descriptor: str) -> None:
+        raise NotImplementedError(descriptor)
+
+    def _item_of(self, receiver: str) -> str:
+        raise NotImplementedError(receiver)
+
+    def _special_item(self, node: ast.Subscript) -> str | None:
+        raise NotImplementedError(node)
+
+    def _special_item_type(self, node: ast.Subscript) -> str | None:
+        raise NotImplementedError(node)
+
+    def _dict_store(self, target: ast.Subscript, value: ast.expr) -> bool:
+        raise NotImplementedError((target, value))
+
+    def _typed_call(self, node: ast.Call) -> ast.Call:
+        raise NotImplementedError(node)
+
+    def _container_call(self, node: ast.Call, *, emit: bool) -> str | None:
+        raise NotImplementedError((node, emit))
+
+    def _container_binop(
+        self, node: ast.BinOp, left: str, right: str, *, emit: bool
+    ) -> str | None:
+        raise NotImplementedError((node, left, right, emit))
+
+    def _note_iterator(self, descriptor: str) -> None:
+        raise NotImplementedError(descriptor)
+
+    def _comprehension_type(
+        self, kind: type[ast.expr], items: tuple[str, ...]
+    ) -> str:
+        raise NotImplementedError((kind, items))
+
+    def _iterable_item(self, descriptor: str) -> str | None:
+        raise NotImplementedError(descriptor)
+
+    def _for_iterable(self, node: ast.For, descriptor: str, element: str) -> None:
+        raise NotImplementedError((node, descriptor, element))
+
+    def _emit_tuple_item(self, descriptor: str, position: int) -> str:
+        raise NotImplementedError((descriptor, position))
+
+    def _store_for_target(
+        self, node: ast.AST, target: ast.expr, element: str
+    ) -> None:
+        raise NotImplementedError((node, target, element))
+
+    def _python_builtin(self, node: ast.Call, *, emit: bool) -> str | None:
+        raise NotImplementedError((node, emit))
+
+    def _needs_text(self, descriptor: str) -> bool:
+        raise NotImplementedError(descriptor)
+
+    def _narrowed(
+        self, test: ast.expr, users: list[ast.AST], *, emit: bool
+    ) -> AbstractContextManager[None]:
+        raise NotImplementedError((test, users, emit))
+
+    def _hint_locals(self, statements: list[ast.stmt]) -> None:
+        raise NotImplementedError(statements)
+
+    def _inner_scope(self) -> AbstractContextManager[None]:
+        raise NotImplementedError
+
+    def _declare(self, name: ast.Name, descriptor: str) -> None:
+        raise NotImplementedError((name, descriptor))
+
+    def _iterated_type(self, node: ast.expr) -> str:
+        raise NotImplementedError(node)
+
+    def _preview_target(self, target: ast.expr, iterable: ast.expr) -> None:
+        raise NotImplementedError((target, iterable))
+
+    def _condition_type(self, node: ast.expr) -> str:
+        raise NotImplementedError(node)
+
+    def _literal_str(self, node: ast.expr) -> str | None:
+        raise NotImplementedError(node)
+
+    def _is_super_call(self, node: ast.expr) -> bool:
+        raise NotImplementedError(node)
+
     def _hold_temp(self, descriptor: str) -> str:
         raise NotImplementedError(descriptor)
 
     def _hold_value(self, node: ast.expr) -> ast.Name:
+        raise NotImplementedError(node)
+
+    def _named_temp(self, descriptor: str, node: ast.AST) -> ast.Name:
+        raise NotImplementedError((descriptor, node))
+
+    def _instance_field(
+        self, owner: str, name: str, node: ast.AST | None = None
+    ) -> str | None:
+        raise NotImplementedError((owner, name, node))
+
+    def _class_constant(self, owner: str, name: str) -> tuple[str, str] | None:
+        raise NotImplementedError((owner, name))
+
+    def _value_field(self, node: ast.Attribute) -> tuple[str, str] | None:
+        raise NotImplementedError(node)
+
+    def _field_place(self, target: ast.Attribute) -> tuple[str, str]:
+        raise NotImplementedError(target)
+
+    def _store_attribute(self, target: ast.Attribute, descriptor: str) -> None:
+        raise NotImplementedError((target, descriptor))
+
+    def _load_self(self) -> None:
+        raise NotImplementedError
+
+    def _owner_of(self, descriptor: str) -> str:
+        raise NotImplementedError(descriptor)
+
+    def _wrap_index(self, index: ast.expr, sequence: str) -> None:
+        raise NotImplementedError((index, sequence))
+
+    def _unpack_sequence(
+        self, targets: list[ast.expr], value: ast.expr, node: ast.AST
+    ) -> None:
+        raise NotImplementedError((targets, value, node))
+
+    def _unpack_item(self, target: ast.expr, item: ast.expr) -> None:
+        raise NotImplementedError((target, item))
+
+    def _unpack_assign(self, target: ast.Tuple | ast.List, value: ast.expr) -> None:
+        raise NotImplementedError((target, value))
+
+    def _dunder_call(
+        self, value: ast.expr, name: str, arguments: list[ast.expr]
+    ) -> ast.Call | None:
+        raise NotImplementedError((value, name, arguments))
+
+    def _spread(self, node: ast.Call, *, emit: bool) -> ast.Call:
+        raise NotImplementedError((node, emit))
+
+    def _statements(self, statements: list[ast.stmt]) -> None:
+        raise NotImplementedError(statements)
+
+    def _assign(self, target: ast.expr, value: ast.expr) -> None:
+        raise NotImplementedError((target, value))
+
+    def _held_number(self, target: ast.expr) -> str | None:
+        raise NotImplementedError(target)
+
+    def _emit_blank_array(self, element: str) -> None:
+        raise NotImplementedError(element)
+
+    def _each_value(
+        self, node: ast.AST, source: ast.expr, body: Callable[[ast.expr], list[ast.stmt]]
+    ) -> None:
+        raise NotImplementedError((node, source, body))
+
+    def _is_map(self, descriptor: str) -> bool:
+        raise NotImplementedError(descriptor)
+
+    def _iterated_call(self, value: ast.expr) -> ast.expr:
+        raise NotImplementedError(value)
+
+    def _iterated_arguments(self, node: ast.Call) -> ast.Call:
+        raise NotImplementedError(node)
+
+    def _chained_assign(self, targets: list[ast.expr], value: ast.expr) -> None:
+        raise NotImplementedError((targets, value))
+
+    def _common_type(self, node: ast.AST, left: str, right: str) -> str:
+        raise NotImplementedError((node, left, right))
+
+    def _fit_conditional(self, node: ast.expr, result: str) -> None:
+        raise NotImplementedError((node, result))
+
+    def _condition_as_bool(self, node: ast.expr) -> str:
         raise NotImplementedError(node)
 
     def _check_contains(self, node: ast.AST, left: str, right: str) -> None:
@@ -1061,9 +1301,6 @@ class _CompilerCore:
 
     def _len_accepted(self, descriptor: str) -> bool:
         raise NotImplementedError(descriptor)
-
-    def _list_append(self, node: ast.Call) -> str:
-        raise NotImplementedError(node)
 
     def _preview_type(self, node: ast.expr) -> str | None:
         raise NotImplementedError(node)

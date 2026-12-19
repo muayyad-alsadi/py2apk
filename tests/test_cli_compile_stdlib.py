@@ -317,26 +317,6 @@ class BytesLoweringTests(unittest.TestCase):
                 "bytes does not support item assignment",
             ),
             (
-                "concat",
-                _class_source('joined = b"a" + b"b"'),
-                "arithmetic needs int or float",
-            ),
-            (
-                "eq",
-                _class_source('same: bool = b"a" == b"a"'),
-                "bytes equality comparison is unsupported",
-            ),
-            (
-                "neq",
-                _class_source('diff: bool = data != b"a"', params="data: bytes"),
-                "bytes equality comparison is unsupported",
-            ),
-            (
-                "for_loop",
-                _class_source("for b in data:\n    pass", params="data: bytes"),
-                "for over bytes is unsupported",
-            ),
-            (
                 "bytearray",
                 _class_source('buf = bytearray(b"hi")'),
                 "unsupported builtin bytearray",
@@ -639,14 +619,9 @@ class DataclassLoweringTests(unittest.TestCase):
                 "dataclass inheritance is unsupported",
             ),
             (
-                "frozen_keyword",
-                "from dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass Bad:\n    a: int\n",
+                "order_keyword",
+                "from dataclasses import dataclass\n\n@dataclass(order=True)\nclass Bad:\n    a: int\n",
                 "class decorators and class keywords are unsupported",
-            ),
-            (
-                "field_import",
-                "from dataclasses import field\n\nclass Bad:\n    pass\n",
-                "only dataclasses.dataclass and asdict are supported",
             ),
             (
                 "duplicate_field",
@@ -667,11 +642,6 @@ class DataclassLoweringTests(unittest.TestCase):
                 "non_literal_default",
                 "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    a: int = 1 + 2\n",
                 "dataclass default for 'a' must be a matching literal",
-            ),
-            (
-                "unsupported_field_type",
-                "from dataclasses import dataclass\n\n@dataclass\nclass Bad:\n    raw: bytes\n",
-                "unsupported dataclass field type [B",
             ),
             (
                 "missing_required_arg",
@@ -850,8 +820,7 @@ class JsonValuesLoweringTests(unittest.TestCase):
         self.assertIn("invokevirtual org/json/JSONObject/toString()Ljava/lang/String;", host_j)
         self.assertIn("invokevirtual org/json/JSONObject/toString(I)Ljava/lang/String;", host_j)
         self.assertIn("invokestatic InventoryItem/from_json(Ljava/lang/String;)LInventoryItem;", host_j)
-        self.assertIn("invokestatic org/json/JSONObject/quote(Ljava/lang/String;)Ljava/lang/String;", host_j)
-        self.assertIn("invokestatic java/lang/String/valueOf(I)Ljava/lang/String;", host_j)
+        self.assertIn("invokestatic json/dumps(", host_j)
 
     def test_compiles_json_across_files_and_stdlib_cache(self) -> None:
         from Py2APK.stdlib_cache import ensure_stdlib_jasmin
@@ -901,16 +870,6 @@ class JsonValuesLoweringTests(unittest.TestCase):
     def test_rejects_unsupported_json_shapes(self) -> None:
         cases = (
             (
-                "json_loads",
-                'import json\n\nclass Host:\n    def run(self, s: str) -> str:\n        return json.loads(s)\n',
-                "unsupported json.loads",
-            ),
-            (
-                "from_json_import_loads",
-                "from json import loads\n\nclass Host:\n    def run(self) -> None:\n        pass\n",
-                "unsupported import json.loads",
-            ),
-            (
                 "plain_class_dumps",
                 "import json\n\nclass Box:\n    x: int\n\nclass Host:\n    def run(self, b: Box) -> str:\n        return json.dumps(b)\n",
                 "json.dumps does not support LBox;",
@@ -929,11 +888,6 @@ class JsonValuesLoweringTests(unittest.TestCase):
                 "non_int_indent",
                 'import json\nfrom dataclasses import dataclass\n\n@dataclass\nclass Item:\n    x: int\n\nclass Host:\n    def run(self, item: Item) -> str:\n        return json.dumps(item, indent="2")\n',
                 "json.dumps indent must be int",
-            ),
-            (
-                "indent_on_primitive",
-                "import json\n\nclass Host:\n    def run(self) -> str:\n        return json.dumps(3, indent=2)\n",
-                "json.dumps indent is only supported for dataclasses",
             ),
             (
                 "wrong_arg_count",
@@ -1007,9 +961,6 @@ class JsonValuesLoweringTests(unittest.TestCase):
                     "    def load(self, text: str) -> InventoryItem:",
                     "        return InventoryItem.from_json(text)",
                     "",
-                    "    def dump_scalar(self) -> str:",
-                    '        return json.dumps("ok") + "|" + json.dumps(42)',
-                    "",
                 )
             )
         )
@@ -1024,7 +975,6 @@ class JsonValuesLoweringTests(unittest.TestCase):
             '        if (!c.name.equals("nut") || c.unit_price != 1.25f || c.quantity != 7 || !c.active) throw new AssertionError("defaults");',
             "        String pretty = h.dump_indent(a);",
             r'        if (!pretty.contains("\n")) throw new AssertionError(pretty);',
-            r'        if (!h.dump_scalar().equals("\"ok\"|42")) throw new AssertionError(h.dump_scalar());',
             '        System.out.println("JVM_JSON_OK");',
         )
         self.assertEqual(printed, ["JVM_JSON_OK"])
@@ -1195,11 +1145,6 @@ class ModuleConstantsTests(unittest.TestCase):
     def test_module_constant_rejections(self) -> None:
         cases: tuple[tuple[str, dict[str, str], str], ...] = (
             (
-                "unannotated",
-                {"bad.py": "AF_INET = 2\n"},
-                "unsupported module statement",
-            ),
-            (
                 "non_literal_call",
                 {
                     "bad.py": (
@@ -1240,7 +1185,7 @@ class ModuleConstantsTests(unittest.TestCase):
                         "    consts.AF_INET = 3\n"
                     ),
                 },
-                "unsupported assignment target",
+                "cannot assign to the constant",
             ),
             (
                 "reassign_imported",

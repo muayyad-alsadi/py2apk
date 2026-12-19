@@ -885,11 +885,11 @@ class HigherOrderBuiltinTests(unittest.TestCase):
                 "\n".join(
                     (
                         "def use(xs: list[int]) -> int:",
-                        "    return len(map(str, xs))",
+                        "    return len(map(range, xs))",
                         "",
                     )
                 ),
-                "builtin str",
+                "builtin range",
             ),
             (
                 "\n".join(

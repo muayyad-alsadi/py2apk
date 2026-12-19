@@ -14,39 +14,39 @@ from Py2APK.compiler_j.generators import (
     _is_contextmanager_def,
     _iterator_slice,
 )
+from Py2APK.compiler_j.generic import _container_type, _Typed
+from Py2APK.compiler_j.infer import InferredField, infer_types, method_kind
 from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
+    _DATACLASS_FIELD_TYPES,
     _JAVA_ITERATOR,
-    _LINKED_HASH_MAP,
-    _MODULE_CONSTANT_TYPES,
     _PY2APK_ASYNC_ITERABLE,
     _PY2APK_ASYNC_ITERATOR,
     _PY2APK_CALLABLE,
-    _PY2APK_PROMISE,
     _STRING,
+    BUILTIN_CLASSES,
     JasminCompilerError,
     LocalType,
-    _array_descriptor,
     _async_interface_ref,
     _callable_parts,
     _constant_annotation_descriptor,
     _dataclass_default_message,
     _DefaultValueError,
     _descriptor,
-    _dict_parts,
     _field_default,
     _function_type,
     _internal_name,
     _is_dataclass_def,
     _is_promise_ref,
-    _listed_element,
     _MethodSignature,
     _module_constant_literal,
     _optional_descriptor,
     _optional_member,
     _package_for,
     _parameter_default_map,
+    _promise_type,
+    _unboxed,
     _yielded_type,
 )
 
@@ -60,7 +60,25 @@ def index_project_types(
     sources = sorted(source_root.rglob("*.py")) if source_root.is_dir() else []
     for source in list(extra_sources or []) + sources:
         _index_located_source(source, found)
+    for local in found.values():
+        for name in local.inferred & set(local.fields):
+            if _base_has_field(local, name, found):
+                del local.fields[name]
     return found
+
+
+def _base_has_field(
+    local: LocalType, name: str, found: dict[str, LocalType]
+) -> bool:
+    """Return whether a project base of ``local`` owns the field ``name``."""
+    seen: set[str] = set()
+    base = local.base
+    while base and base in found and base not in seen:
+        seen.add(base)
+        if name in found[base].fields:
+            return True
+        base = found[base].base
+    return False
 
 
 def _index_located_source(source: Path, found: dict[str, LocalType]) -> None:
@@ -79,7 +97,7 @@ def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
         if not isinstance(statement.target, ast.Name):
             continue
         descriptor = _constant_annotation_descriptor(statement.annotation)
-        if descriptor is None or descriptor not in _MODULE_CONSTANT_TYPES:
+        if descriptor is None:
             continue
         if _module_constant_literal(statement.value, descriptor) is None:
             continue
@@ -91,8 +109,13 @@ def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
     return constants
 
 
+def _read_tree(source: Path) -> ast.Module:
+    text = source.read_text(encoding="utf-8")
+    return infer_types(ast.parse(text, filename=str(source)))
+
+
 def _index_source(source: Path, found: dict[str, LocalType]) -> None:
-    tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+    tree = _read_tree(source)
     package = _package_for(source, source)
     imports = _collect_imports(tree, package, source)
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
@@ -281,6 +304,9 @@ class _ClassIndex:
     is_dataclass: bool
     found: dict[str, LocalType]
     fields: dict[str, str] = field(default_factory=dict)
+    static_fields: dict[str, str] = field(default_factory=dict)
+    properties: set[str] = field(default_factory=set)
+    inferred: set[str] = field(default_factory=set)
     methods: dict[str, _MethodSignature] = field(default_factory=dict)
     generators: dict[str, str] = field(default_factory=dict)
     promises: dict[str, str] = field(default_factory=dict)
@@ -319,7 +345,10 @@ def _index_class(
     if state.is_dataclass and not state.constructor:
         state.constructor = tuple(state.dc_params)
         state.constructor_names = tuple(state.dc_names)
-    if state.is_dataclass and "from_json" not in state.methods:
+    text_fields = all(
+        _unboxed(kind) in _DATACLASS_FIELD_TYPES for kind in state.fields.values()
+    )
+    if state.is_dataclass and text_fields and "from_json" not in state.methods:
         state.methods["from_json"] = _MethodSignature(
             (_STRING,),
             f"L{internal};",
@@ -334,68 +363,105 @@ def _index_class(
         state.methods,
         state.generators,
         state.fields,
+        state.static_fields,
         constructor_names=state.constructor_names,
         constructor_defaults=state.constructor_defaults,
         is_dataclass=state.is_dataclass,
         promises=state.promises,
         async_generators=state.async_generators,
         async_iter_returns=state.async_iter_returns,
+        properties=state.properties,
+        inferred=state.inferred,
+    )
+
+
+def _index_class_value(state: _ClassIndex, item: ast.AnnAssign) -> None:
+    """Record a field, or a constant of the class."""
+    name = item.target.id if isinstance(item.target, ast.Name) else ""
+    if item.value is not None and not state.is_dataclass:
+        state.static_fields[name] = _type_from_expr(
+            item.annotation, state.imports, state.internal, state.class_name
+        )
+        return
+    if isinstance(item, InferredField):
+        state.inferred.add(name)
+    _index_class_field(
+        item,
+        state.imports,
+        state.internal,
+        state.class_name,
+        state.is_dataclass,
+        state.fields,
+        state.dc_params,
+        state.dc_names,
+        state.constructor_defaults,
     )
 
 
 def _index_class_member(state: _ClassIndex, item: ast.AST) -> None:
     if isinstance(item, ast.AnnAssign):
-        _index_class_field(
-            item,
-            state.imports,
-            state.internal,
-            state.class_name,
-            state.is_dataclass,
-            state.fields,
-            state.dc_params,
-            state.dc_names,
-            state.constructor_defaults,
-        )
+        _index_class_value(state, item)
         return
     if not isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
         return
+    static = method_kind(item) == "staticmethod"
+    if method_kind(item) == "property":
+        state.properties.add(item.name)
     parameters, parameter_names = _annotated_parameters(
-        item.args.args[1:], state.imports, state.internal, state.class_name
+        item.args.args[0 if static else 1 :],
+        state.imports,
+        state.internal,
+        state.class_name,
     )
     parameter_defaults = _parameter_default_map(
-        item, dict(zip(parameter_names, parameters, strict=True)), has_self=True
+        item,
+        dict(zip(parameter_names, parameters, strict=True)),
+        has_self=not static,
     )
     if isinstance(item, ast.AsyncFunctionDef):
-        if item.name != "__init__":
-            if _has_yield(item):
-                signature, state.async_serial = _indexed_async_generator(
-                    item,
-                    parameters,
-                    parameter_names,
-                    state.imports,
-                    state.internal,
-                    state.class_name,
-                    state.async_generators,
-                    state.async_serial,
-                    parameter_defaults=parameter_defaults,
-                )
-                state.methods[item.name] = signature
-            else:
-                signature, element = _async_member_signature(
-                    item,
-                    parameters,
-                    parameter_names,
-                    state.imports,
-                    state.internal,
-                    state.class_name,
-                    parameter_defaults=parameter_defaults,
-                )
-                state.methods[item.name] = signature
-                state.promises[item.name] = element
+        _index_class_async(
+            state, item, parameters, parameter_names, parameter_defaults
+        )
         return
     _index_class_function(
         state, item, parameters, parameter_names, parameter_defaults
     )
+
+
+def _index_class_async(
+    state: _ClassIndex,
+    item: ast.AsyncFunctionDef,
+    parameters: tuple[str, ...],
+    parameter_names: tuple[str, ...],
+    parameter_defaults: dict[str, ast.Constant],
+) -> None:
+    if item.name == "__init__":
+        return
+    if _has_yield(item):
+        signature, state.async_serial = _indexed_async_generator(
+            item,
+            parameters,
+            parameter_names,
+            state.imports,
+            state.internal,
+            state.class_name,
+            state.async_generators,
+            state.async_serial,
+            parameter_defaults=parameter_defaults,
+        )
+        state.methods[item.name] = signature
+        return
+    signature, element = _async_member_signature(
+        item,
+        parameters,
+        parameter_names,
+        state.imports,
+        state.internal,
+        state.class_name,
+        parameter_defaults=parameter_defaults,
+    )
+    state.methods[item.name] = signature
+    state.promises[item.name] = element
 
 
 def _index_class_function(
@@ -431,9 +497,11 @@ def _index_class_function(
     result, state.serial = _indexed_generator(
         item, result, state.generators, state.internal, state.serial
     )
+    static = method_kind(item) == "staticmethod"
     state.methods[item.name] = _MethodSignature(
         parameters,
         result,
+        "invokestatic" if static else "invokevirtual",
         owner=state.internal,
         parameter_names=parameter_names,
         parameter_defaults=dict(parameter_defaults),
@@ -473,7 +541,7 @@ def _async_member_signature(
     element = _callable_result(item, imports, internal, class_name)
     signature = _indexed_signature(
         parameters,
-        _descriptor(_PY2APK_PROMISE),
+        _promise_type(element),
         internal,
         parameter_names,
         parameter_defaults,
@@ -596,7 +664,7 @@ def _relative_holder(source: Path, package: str, module: str) -> str:
     sibling = source.parent.joinpath(*folders, f"{stem}.py")
     if not sibling.is_file():
         return holder
-    tree = ast.parse(sibling.read_text(encoding="utf-8"), filename=str(sibling))
+    tree = _read_tree(sibling)
     has_function = any(
         isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) for node in tree.body
     )
@@ -701,23 +769,24 @@ def _type_from_expr(
         return _optional_descriptor(
             _type_from_expr(optional, imports, class_internal, class_name)
         )
-    listed = _listed_element(node) if node is not None else None
-    if listed is not None:
-        return _array_descriptor(
-            _type_from_expr(listed, imports, class_internal, class_name)
+    known = isinstance(node, ast.Name) and node.id in imports
+    container = (
+        None
+        if known
+        else _container_type(
+            node,
+            lambda part: _type_from_expr(part, imports, class_internal, class_name),
         )
-    pair = _dict_parts(node)
-    if pair is not None:
-        for part in pair:
-            _ = _type_from_expr(part, imports, class_internal, class_name)
-        return _LINKED_HASH_MAP
+    )
+    if container is not None:
+        return container
     named = _named_subscript_type(node, imports, class_internal, class_name)
     if named is not None:
         return named
     if isinstance(node, ast.Name):
         if node.id == class_name:
             return _descriptor(class_internal)
-        imported = imports.get(node.id)
+        imported = imports.get(node.id) or BUILTIN_CLASSES.get(node.id)
         if imported is None:
             raise JasminCompilerError(f"unknown type {node.id!r}")
         return _descriptor(imported)
@@ -769,8 +838,9 @@ def _named_subscript_type(
     if _is_promise_ref(node.value, imports):
         if isinstance(node.slice, ast.Tuple):
             raise JasminCompilerError("Promise accepts one type argument")
-        _ = _type_from_expr(node.slice, imports, class_internal, class_name)
-        return _descriptor(_PY2APK_PROMISE)
+        return _promise_type(
+            _type_from_expr(node.slice, imports, class_internal, class_name)
+        )
     interface = _async_interface_ref(node.value, imports)
     if interface is not None:
         if isinstance(node.slice, ast.Tuple):
@@ -782,8 +852,10 @@ def _named_subscript_type(
     if not isinstance(node.value, ast.Name):
         return None
     iterator = imports.get(node.value.id) == _JAVA_ITERATOR
-    if iterator and _yielded_type(node) is not None:
-        return _descriptor(_JAVA_ITERATOR)
+    yielded = _yielded_type(node) if iterator else None
+    if yielded is not None:
+        item = _type_from_expr(yielded, imports, class_internal, class_name)
+        return _Typed(_descriptor(_JAVA_ITERATOR), (item,))
     return _callable_type_from_expr(node, imports, class_internal, class_name)
 
 

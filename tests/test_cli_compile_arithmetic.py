@@ -149,8 +149,8 @@ class ArithmeticLoweringTests(unittest.TestCase):
                 "\n".join(
                     (
                         "class Host:",
-                        "    def scale(self, latitude: double) -> None:",
-                        "        half = latitude / 2",
+                        "    def scale(self, label: str) -> None:",
+                        "        half = label / 2",
                         "",
                     )
                 )

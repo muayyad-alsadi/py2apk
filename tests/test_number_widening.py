@@ -35,6 +35,7 @@ class Box:
 """
 
 # Each place gives a value of one type to a destination of another type.
+# A local with no annotation takes the widest type of its values.
 _PLACES = {
     "constructor": ("None", "box = Box(value)"),
     "method": ("None", "Box(held).put(value)"),
@@ -183,7 +184,8 @@ class WideningTests(unittest.TestCase):
         for place, actual, wanted in product(_PLACES, _RANK, _RANK):
             source = _place_source(place, actual, wanted)
             with self.subTest(place=place, actual=actual, wanted=wanted):
-                if _RANK.index(actual) <= _RANK.index(wanted):
+                grows = place in {"second assignment", "unpack"}
+                if grows or _RANK.index(actual) <= _RANK.index(wanted):
                     self.assertIn("Host.j", _compiled_place(source))
                     continue
                 with self.assertRaisesRegex(JasminCompilerError, _REJECTED):

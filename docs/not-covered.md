@@ -1,123 +1,100 @@
 # Python that does not compile
 
-The snippets below are rejected. The Java call, or the named class in
-[Python that compiles](covered.md), is what to write instead. Longer
-reasons for aliases and listeners are also in [ROADMAP.md](../ROADMAP.md).
+The compiler reads Python and finds the types. It stops with the file, the
+line, and the reason when a type is not clear, or when a form is not
+supported. [Python that compiles](covered.md) shows what works.
+
+## Results that differ from CPython
+
+These forms compile, but the result is not the same. Read this list first.
+
+- An `int` has 32 bits. `2 ** 40` wraps around, and gives no error.
+- A `float` is the Java `float`, with about 7 digits. Write `double` as the
+  type when you need more.
+- A name or a field keeps one number type. An `int` that goes to a `float`
+  field prints as `2.0`, and `[1, 2.5]` is `[1.0, 2.5]`.
+- A tuple prints with `[` and `]`.
+- `len` of a `str` counts UTF-16 units. An emoji can count as 2.
+- `json.dumps` of a dataclass uses the text form of `org.json`, with no space
+  after `:` and `,`.
+- A `dict` from a Java library can have no fixed order.
+
+## Functions
+
+```python
+def total(*numbers: int) -> int: ...
+def make(**options: str) -> None: ...
+def move(x: int, *, fast: bool = False) -> None: ...
+def show(value: int | str) -> None: ...
+def outer() -> None:
+    def inner() -> None: ...
+```
+
+- `*args`, `**kwargs`, keyword-only, and positional-only parameters.
+- A union of two types. `T | None` compiles. Use `object` and `isinstance`
+  for a value of any type.
+- A function in a function, `global`, and `nonlocal`.
+- A default value that is not a literal, such as `(1, 2)` or a call. Use
+  `None`, and test for it.
+- `f(*items)` when more than one number of arguments fits the function, and
+  `f(**options)`.
+- `print(1, *items)`. `print(*items)` compiles.
+
+A parameter that is a list is an array, so the function cannot change it:
+
+```python
+def add(items: list[int]) -> None:
+    items.append(1)
+```
+
+The error is `this list is an array and cannot be changed`. Return a new list,
+or keep the list in a field. A list in a dict, such as `groups["a"].append(1)`,
+has the same limit.
 
 ## Lambda
 
-A `lambda` passed to an interface still has to match one method by
-argument count. `enqueue` takes `Callback`. `onResponse` and
-`onFailure` both take two arguments, so this stays a named class:
-
-```python
-call.enqueue(lambda: self.showStatus("ok"))
-```
-
-An unannotated `lambda` with parameters has no types to store:
+A `lambda` with parameters needs a place that gives their types: a `Callable`
+annotation, a Java interface, or `key=`, `map`, and `filter`.
 
 ```python
 clicked = lambda view: self.requestLocation()
 ```
 
-`Callable[..., R]`, a keyword call of a function value, a general
-decorator, `*args`, and a capture of a local that is assigned again
-stay rejected. A zero-argument `lambda`, an annotated `Callable`, and
-a module function used as a value do compile. See
-[Python that compiles](covered.md).
-
-## Statements the subset rejects
-
-`try`, `raise`, and `with` compile, including an `except` tuple.
-`for` compiles for an array, an `ArrayList`, a slice of either, a
-generator, `range`, and `enumerate`. `break`, `continue`, and
-`for`/`else` compile.
-A tuple of names in `for` compiles on an array. Starred targets,
-nested tuples, `[a, b]`, and a scalar iterable stay rejected. `while`
-compiles, and so does `while else`, `+`, `-`, `*`, `/`, `//`, and `%`
-on `int` and `float`, a
-same-length unpack, an ordered comparison such as `<`, and a valued
-`return`. A starred target does not.
-
-`yield from`, a `yield` that receives a sent value, and `yield` inside
-a `lambda` are rejected. A `yield` whose value is not the method's
-element type is rejected.
-
-Module-level constant assignments accept only annotated `int`, `bool`,
-`float`, `str`, and `bytes` literals. Unannotated module assignments,
-non-literal initializers, duplicate constant names, constant
-reassignment, and cross-module constant re-exports stay rejected.
-
-Default parameter values on project functions, methods, and
-constructors accept only trailing `int`, `float`, `bool`, and `str`
-literals (including unary `-` on numbers). Non-literal defaults, names,
-calls, expressions, mutable or container defaults, `bytes`, `None`
-without `| None` in the type,
-`double`/`long`/class/array/generic defaults, defaults on `self`,
-keyword-only parameters, positional-only parameters, `*args`,
-`**kwargs`, and default filling on Java catalog methods or lambdas stay
-rejected.
-
-## Expressions the subset rejects
+A `lambda` for a Java interface must match one method by argument count.
+`enqueue` takes `Callback`. Its `onResponse` and `onFailure` both take two
+arguments, so this stays a named class:
 
 ```python
-def scale(latitude: double) -> None:
-    half = latitude / 2
-mixed = [1, "a"]
-pairs = {"a": 1, "b": "c"}
-flags = {True}
-point = (1, 2)
-buf = bytearray(b"hi")
+call.enqueue(lambda: self.showStatus("ok"))
 ```
 
-`+` concatenates `str`. `+`, `-`, `*`, `/`, `//`, and `%` work when
-both sides are `int` or `float`. `double`, `bool`, and unary minus on
-`float` do not, so `latitude / 2` is rejected when `latitude` is
-`double`. An index compiles, including `items[0]`. A slice expression
-copies. Slice assignment, `slice()`, and a comma slice stay rejected.
-`name := value` compiles, but a name that only a comprehension stores
-is not known after the comprehension. `item.text = value` is rejected:
-only a field of `self` takes a new value.
-`and` and `or`
-store `0` or `1`, and so do `==`, `!=`, and `not`. An ordered compare
-still accepts only `int` and `bool`. `in` inside a chained comparison is
-rejected. A generator expression compiles only in `join`, `sorted`, and
-`list`, and an `async` comprehension does not compile. A list or a
-dict needs one element type. `[1, "a"]` and `{"a": 1, "b": "c"}` are
-rejected. `[1, 2.5]` is rejected too: the numbers in a literal do not
-widen, so write `[1.0, 2.5]`. After erasure an `ArrayList`, a `LinkedHashMap`, or a
-`HashSet` has one element type, and this compiler does not invent a
-common superclass
-such as `Object` for the mix, nor a Java 17 `sealed interface` /
-`record` tagged union (like a recursive `JsonValue` ADT). Py2APK emits
-Jasmin bytecode without Java 16/17 `Record` or `PermittedSubclasses`
-attributes, `java.lang.Record` requires Android API 34+, and wrapping
-elements in union records would break direct Java collection interop.
-An empty `[]` or `{}` has no type to
-choose. A tuple value is rejected. `bytes` (`b"..."`) compiles to `byte[]` (`[B`) and supports `.decode("utf-8")` with `errors="strict"` or `errors="replace"`, but other encodings, other `errors` modes, other `bytes` methods, item assignment (`b[0] = 1`), `for` iteration, `==`/`!=`, `+`, and `bytearray` stay rejected. A set literal
-compiles to `HashSet`. Still rejected: `for x in s`, `add`,
-`remove`, `set()`, `frozenset`, an empty set, and `set[T]`. A set
-does not promise iteration order, and a non-hashable element is not
-diagnosed. `a, b = b, a`
-is an assignment, not a tuple value.
+A `lambda` cannot capture a local that gets a value again. `Callable[..., R]`
+and a keyword call of a function value do not compile.
+
+## Expressions and statements
+
+- A generator expression as a value, `g = (x for x in items)`. It compiles in
+  a call that reads all of it, such as `sum`, `any`, `join`, and `sorted`.
+- `items[0:2] = [9]`, `slice()`, and `a[1, 2]`.
+- `1 < x in items`. Write two tests with `and`.
+- `a & b`, `a | b`, and `a - b` on sets, `frozenset`, and `bytearray`.
+- A `yield` that receives a sent value, `yield` in a `lambda`, and
+  `yield from` in an `async def`, which CPython also rejects.
+- Two starred targets. CPython also rejects them.
+
+## Text formats
 
 ```python
 text = f"{count:n}"
-text = f"{rate:z.2f}"
-text = f"{rate!r}"
 text = "{0:04d}".format(count)
 text = "%(name)s" % mapping
 text = "%*d" % (4, count)
 text = tmpl % count
 ```
 
-`str.format`, the `format()` builtin, `z` and `n` format options, nested
-fields outside width and precision, `%(name)s` mapping formatting, `*` width
-or precision, dynamic `%` templates, `%b`, formatting `bytes`, and `!r`/`!a`
-(or `%r`/`%a`) for floats, bytes, objects, arrays, or tuples are rejected.
-No-spec `float`/`double` text keeps Java `StringBuilder.append` output, and
-`!s` and `%s` on `float`/`double` keep Java `String.valueOf` text (`1.0E7`,
-not `10000000.0`).
+`str.format`, the `format()` builtin, the `z` and `n` options, `%(name)s`,
+a `*` width, a `%` template that is not a literal, `%b`, and a format with
+`bytes` do not compile. Write an f-string.
 
 A literal width or precision above 1000000 is rejected at compile time. A
 nested width or precision above 1000000 raises `IllegalArgumentException` at
@@ -141,61 +118,31 @@ prints the digits of the `double` `0.1`, not of the 32-bit value.
 point that one Unicode version assigns and the other does not, the escape
 can differ from CPython.
 
-## Calls and types that are not aliases
+## Builtins and modules
 
-```python
-print(message, sep=" ")
-rest = map(str, items)
-paired = map(square, items, other)
-total = sum(items)
-handle = open("notes.txt")
-name = json.loads(text)
-```
+- `open`, `pow`, `frozenset`, `bytearray`, `memoryview`, `format`, `input`,
+  `getattr`, `setattr`, `type`, and `super` other than `super().name(...)`.
+- `enumerate` as a value. It compiles in a `for` and in a comprehension with
+  two names.
+- `map` with two lists, and `filter(None, items)`. Use a comprehension.
+- `math.inf`, `math.nan`, and `from math import pi`. `math.pi` compiles.
+- `enum`, `datetime`, `random`, `os`, `pathlib`, `hashlib`, `threading`,
+  `sqlite3`, `subprocess`, `pickle`, `copy`, `heapq`, and `collections`
+  (`Counter`, `deque`, `defaultdict`). Use the Java or Android class.
 
-These names are not rewritten. A Python object protocol would be
-required, and the Java method does not have the same shape. Keyword
-arguments work when the callee has parameter names. `**kwargs` is
-rejected. So is a repeated keyword, a keyword that overlaps a
-positional argument, a keyword that names no parameter, and a keyword
-call whose overload has no names. `append` and `suppress` still take
-positional arguments only.
+A module that is not in the package comes from the host CPython. It often uses
+forms that do not compile, so the error can name a file that is not yours.
 
-* `repr`, `reversed`, `zip`
-* `any`, `all`, `sum`, `open`, `round`
-* `dict`, `set`, `tuple`, and `list` without one argument
-* `json.loads` outside `Cls(**json.loads(text))`, `pickle`, `pathlib`, `os`, `hashlib`
-* `threading`, `asyncio`, `sqlite3`, `subprocess`
-* `copy`, `enum`, `dataclasses`, `random`, `heapq`, `collections.deque`
+`asyncio` is a small part of the CPython module. See [asyncio](#asyncio).
+`ssl` has `create_default_context()` only, for a client, and it needs
+Android 7.0 (API 24).
 
-A literal `split` quotes a non-empty separator and calls `String.split`
-with limit `-1`. `join` calls `py2apk.str_join`. No-arg `split`,
-`split(None)`, an empty separator, `maxsplit`, keywords, a non-literal
-regex `split`, empty literals, and a non-`str` sequence stay out.
-`base64` is not lowered yet.
-
-`map`, `filter`, and `sorted` compile for one array or `ArrayList`.
-`map(fn, xs, ys)`, `map(str, xs)`, `filter(None, xs)`, and `sorted` of
-`bool` or an object without `key` stay rejected. `key` runs on every
-comparison, so a sort calls it `O(n log n)` times rather than once per
-element. `Float.compare` and `Double.compare` use Java's total order:
-`NaN` is greater than every number, and `-0.0` is less than `0.0`.
-
-`socket` and `urllib` are not copied from CPython. Their target is
-`java.net` (`java.net.URL`, `java.net.HttpURLConnection`, `java.net.Socket`,
-and `java.net.InetAddress`). `socket` ships `AF_INET`, `AF_INET6`,
-`SOCK_STREAM`, `SOCK_DGRAM`, `inet_aton`, `inet_ntoa`, `gaierror`, and
-TCP client `socket` (`with`, `connect`, `send`, `recv(size)`, `close`,
-`settimeout(seconds: int)`). `recv` flags, `settimeout` `float`/`None`/
-non-blocking `0`, `bind`, `listen`, `accept`, UDP, `makefile`, and
-`ssl` stay out of scope.
-`urllib.request.urlopen` is the shipped GET slice (with `timeout=` in
-milliseconds, `0` for no timeout); `Request`, POST (`data=`), auth,
-cookies, handlers, `URLError`, `HTTPError`, `read(n)`, two-argument
-`headers.get`, `http.client`, and `ssl` stay out of scope. OkHttp in
-the `weather_okhttp_gson` template is a dependency
-the project imported, not that lowering. kotlin-stdlib is only for an
-API `java.net` cannot express cleanly. `aiohttp` is the example, and
-it is not a builtin.
+`socket` has a TCP client: `with`, `connect`, `send`, `recv(size)`, `close`,
+and `settimeout(seconds: int)`. `bind`, `listen`, `accept`, UDP, and
+`makefile` do not compile. `urllib.request.urlopen` sends a GET request, with
+`timeout=` in milliseconds. `Request`, POST, cookies, `URLError`, and
+`HTTPError` do not exist. `aiohttp` is not bundled. Use OkHttp, as in the
+`weather_okhttp_gson` template, or `asyncio`, as in `weather_builtin`.
 
 `re` compiles, and [Python that compiles](covered.md) lists what it has.
 These parts of `re` do not compile:
@@ -204,7 +151,7 @@ These parts of `re` do not compile:
   they need a tuple. `findall` raises `re.error`. Use `finditer`.
 - `lastindex` and `lastgroup`, because Java does not tell which group closed
   last. `template` and `purge`.
-- `group("name")`, `group(1, 2)`, and `found[1]`. Use `group_name("name")`.
+- `group(1, 2)`. Read one group in each call.
 - A function as the replacement, `bytes`, and a compiled `Pattern` as the first
   argument of a module function. Call the method of the `Pattern`.
 
@@ -238,8 +185,7 @@ def __anext__`, or separate iterable and iterator classes work in
 the element type. `anext(it)` and `anext(it, default)` work in and
 outside async definitions; `anext` calls `__anext__` directly and does
 not call `__aiter__` on each step. `async with`, `asynccontextmanager`,
-and `aclosing` stay rejected. There is no event loop or `asyncio`
-scheduler. Awaiting a raw or unknown `Promise`, awaiting a plain
+and `aclosing` stay rejected. Awaiting a raw or unknown `Promise`, awaiting a plain
 `Callable` value, `async def __init__`, decorated async definitions,
 nested async definitions, `yield from` in an async generator, `-> None`
 with `yield`, and a return value from an async generator stay rejected.
@@ -257,35 +203,55 @@ pool with no configuration or cap; a very large fan-out of blocking
 async tasks can create many native threads. There is no timeout or
 cancellation argument on `await`.
 
-## Class shape
+### asyncio
+
+`asyncio` has `run`, `gather`, `create_task`, `sleep`, and
+`open_connection`. The streams have `read`, `readline`, `write`, `drain`,
+`close`, `is_closing`, and `wait_closed`. The rest does not exist.
+
+- Tasks run on threads. There is no event loop. A call to an `async def`
+  starts at once on a thread of the pool, and not at the `await`. Two tasks
+  can run at the same moment, so two tasks that change the same object can
+  lose a change. In CPython, only one task runs between two `await`s.
+- No cancellation. There is no `task.cancel()` and no `CancelledError`. A task
+  that started runs to its end, also after the screen closes.
+- No time limit. There is no `wait_for` and no `timeout`. If a server accepts
+  the connection and sends nothing, `read` waits with no end and keeps its
+  thread. When you need a limit, use `urllib.request.urlopen` with `timeout=`,
+  or OkHttp.
+- No `TaskGroup`, `Queue`, `Lock`, `Semaphore`, `Event`, `to_thread`,
+  `readexactly`, `readuntil`, or `start_server`.
+
+## Classes
 
 ```python
-class Outer:
-    class Inner:
-        pass
+class Both(First, Second): ...
 
-class ApiService:
-    @GET("users/{id}")
-    def getUser(self, userId: str) -> Call:
-        pass
+class Temperature:
+    @classmethod
+    def zero(cls) -> Temperature: ...
 
-@dataclasses.dataclass(frozen=True)
+    @property
+    def value(self) -> float: ...
+
+    @value.setter
+    def value(self, new: float) -> None: ...
+
+@dataclass(order=True)
 class User:
     name: str
 ```
 
-A decorator other than `@contextmanager` or basic `@dataclass` (no
-arguments, no `field()`, `frozen`, `order`, `__eq__`/`__repr__`
-synthesis, `__post_init__`, or inheritance), a nested class, and a
-second base are rejected. Several classes in one file compile.
-The compiler emits `.class` and `.implements` from class syntax, not
-`.interface`, except small runtime interfaces emitted by an intrinsic.
-It does not emit runtime-visible annotations or a generic `Signature`.
-Retrofit's `ApiService` needs those, so declaring it does not compile.
-Implementing `Callback` in a named class does.
-
-Fields outside `@dataclass` cannot be initialized where they are
-declared, and `private` and `final` are not emitted.
+- Two base classes, a nested class with members, and a decorator other than
+  `@property`, `@staticmethod`, `@contextmanager`, and `@dataclass`.
+- A property setter. Write a method.
+- `@dataclass` with `order`, `eq`, `init`, or `repr`, and a dataclass with a
+  base dataclass. `frozen` and `slots` compile, but only the type checker
+  stops a change of a frozen object.
+- Runtime annotations and a generic `Signature`. Retrofit needs them for
+  `ApiService`, so declaring it does not compile. Implementing `Callback` in a
+  named class does.
+- `private` and `final` members.
 
 ## API levels not checked
 
@@ -312,8 +278,9 @@ if two functions bind the same local alias to different targets, the
 later binding wins. A project file of the same
 name wins. The host `.py` is used only when neither of those exists.
 `*args` does not compile, so those modules are the subset that
-does. `json.dumps` and dataclass `from_json` are lowered via
-`org.json.JSONObject`, while lists and nested dataclasses stay rejected. `heapq`, `difflib`, `argparse`, and
+does. `json` reads and writes `dict`, `list`, text, numbers, `bool`, and
+`None`. A dataclass with a list field or with another dataclass does not go
+to JSON. `heapq`, `difflib`, `argparse`, and
 `pprint` are not bundled. `aiohttp` is not bundled.
 
 `contextlib` covers `@contextmanager`, `closing`, `nullcontext`, and

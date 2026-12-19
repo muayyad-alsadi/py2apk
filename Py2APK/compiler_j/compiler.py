@@ -7,16 +7,21 @@ from pathlib import Path
 
 from Py2APK.compiler_j.async_await import _AsyncMixin
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.builtins import _BuiltinsMixin
 from Py2APK.compiler_j.calls import _CallsMixin
 from Py2APK.compiler_j.collections import _CollectionsMixin, _HigherOrderMixin
 from Py2APK.compiler_j.compare import _CompareMixin
 from Py2APK.compiler_j.comprehensions import _ComprehensionsMixin, rewrite_calls
+from Py2APK.compiler_j.containers import _ContainersMixin
 from Py2APK.compiler_j.exceptions import _ExceptionsMixin
 from Py2APK.compiler_j.expr import _ExprMixin
 from Py2APK.compiler_j.generators import _GeneratorsMixin
+from Py2APK.compiler_j.hints import _HintsMixin
+from Py2APK.compiler_j.infer import infer_types
 from Py2APK.compiler_j.lambdas import _LambdasMixin
 from Py2APK.compiler_j.loops import _LoopsMixin
 from Py2APK.compiler_j.module import _ModuleMixin
+from Py2APK.compiler_j.places import _PlacesMixin
 from Py2APK.compiler_j.types import (
     JasminCompilerError,
     LocalType,
@@ -34,9 +39,14 @@ class _Compiler(
     _LoopsMixin,
     _ComprehensionsMixin,
     _CallsMixin,
-    _HigherOrderMixin, _CollectionsMixin,
+    _HigherOrderMixin,
+    _CollectionsMixin,
+    _ContainersMixin,
+    _BuiltinsMixin,
+    _HintsMixin,
     _CompareMixin,
     _ExprMixin,
+    _PlacesMixin,
     _ModuleMixin,
     _CompilerBase,
 ):
@@ -62,7 +72,8 @@ def compile_py2j(
         location = f"{source}:{exc.lineno or '?'}"
         raise JasminCompilerError(f"{location}: invalid syntax: {exc.msg}") from exc
 
-    compiler = _Compiler(source, output, rewrite_calls(tree), catalog, project, min_api)
+    tree = rewrite_calls(infer_types(tree))
+    compiler = _Compiler(source, output, tree, catalog, project, min_api)
     compiler.project_root = _project_root(source)
     try:
         jasmin = compiler.emit()

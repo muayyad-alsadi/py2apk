@@ -15,12 +15,15 @@ from Py2APK.compiler_j.generators import (
     _is_contextmanager_def,
     _iterator_slice,
 )
+from Py2APK.compiler_j.generic import _conflict, _grown_list, _items_of, _tuple_items
 from Py2APK.compiler_j.indexer import (
     _in_stdlib,
     _index_class,
     _indexed_module_name,
 )
+from Py2APK.compiler_j.infer import InferredField, method_kind
 from Py2APK.compiler_j.lambdas import _non_final_names
+from Py2APK.compiler_j.runtime import RUNTIME_METHODS
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERATOR_DESCRIPTOR,
     _BOX_METHODS,
@@ -32,7 +35,6 @@ from Py2APK.compiler_j.types import (
     _JSON_DUMPS,
     _JSON_MODULE,
     _JSON_OBJECT,
-    _MODULE_CONSTANT_TYPES,
     _PY2APK_ASYNC_ITERABLE,
     _PY2APK_ASYNC_ITERATOR,
     _PY2APK_CALLABLE,
@@ -40,10 +42,8 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _SUPER_INIT_PLACEMENT,
     _TYPE_LABELS,
-    _UNBOXED,
     JasminCompilerError,
     LocalType,
-    _array_descriptor,
     _constant_annotation_descriptor,
     _dataclass_default_message,
     _descriptor,
@@ -60,6 +60,7 @@ from Py2APK.compiler_j.types import (
     _optional_member,
     _parameter_default_map,
     _project_constructor,
+    _promise_type,
     _return_opcode,
     _super_receiver,
     _unboxed,
@@ -163,8 +164,18 @@ class _ModuleBaseMixin(_CompilerBase):
     def _method_signature(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> _MethodSignature:
-        if node.decorator_list and not _is_contextmanager_def(node, self.imports):
-            raise self.error(node, "method decorators are unsupported")
+        kind = method_kind(node)
+        if (
+            node.decorator_list
+            and not kind
+            and not _is_contextmanager_def(node, self.imports)
+        ):
+            raise self.error(
+                node, "the method decorators are @property, @staticmethod, and "
+                "@contextmanager"
+            )
+        if kind == "staticmethod":
+            return self._parameter_signature(node)
         if (
             node.args.posonlyargs
             or node.args.kwonlyargs
@@ -200,6 +211,12 @@ class _ModuleBaseMixin(_CompilerBase):
     ) -> _MethodSignature:
         if node.decorator_list and not _is_contextmanager_def(node, self.imports):
             raise self.error(node, "function decorators are unsupported")
+        return self._parameter_signature(node)
+
+    def _parameter_signature(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> _MethodSignature:
+        """Return the signature of a function that has no ``self``."""
         if (
             node.args.posonlyargs
             or node.args.kwonlyargs
@@ -327,7 +344,7 @@ class _ModuleBaseMixin(_CompilerBase):
         return (
             _rebind_signature_return(
                 base,
-                _descriptor(_PY2APK_PROMISE),
+                _promise_type(base.result),
                 owner=self.class_internal,
             ),
             base.result,
@@ -408,7 +425,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(node, "the value of := needs a value type")
         self._check_new_local(target)
         if grows and descriptor.startswith("["):
-            descriptor = f"arraylist:{descriptor[1:]}"
+            descriptor = _grown_list(self._sequence_element(descriptor) or "")
         self._track_local_list(target, descriptor)
         _ = self._new_local(target.id, _jvm_descriptor(descriptor))
         return descriptor
@@ -428,7 +445,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def _assign_statement(self, node: ast.Assign) -> None:
         if len(node.targets) != 1:
-            raise self.error(node, "chained assignments are unsupported")
+            self._chained_assign(node.targets, node.value)
+            return
         self._assign(node.targets[0], node.value)
 
     def _augmented_assign(self, node: ast.AugAssign) -> None:
@@ -439,12 +457,18 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         ):
             place = (self._hold_value(target.value), self._hold_value(target.slice))
             target = ast.copy_location(ast.Subscript(*place, ast.Store()), target)
+        if isinstance(target, ast.Attribute) and not isinstance(target.value, ast.Name):
+            receiver = self._hold_value(target.value)
+            target = ast.copy_location(
+                ast.Attribute(receiver, target.attr, ast.Store()), target
+            )
         value = ast.BinOp(target, node.op, node.value)
         self._assign(target, ast.copy_location(value, node))
 
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
-            raise self.error(node, "local annotated assignments require a value")
+            self._declared_local(node)
+            return
         descriptor = self._annotated_value(node.target, node.value, node)
         self._record_promise_store(
             node.target, node.value, descriptor, node.annotation
@@ -452,16 +476,31 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._record_async_store(node.target, node.value, descriptor, node.annotation)
         self._store(node.target, descriptor)
 
+    def _declared_local(self, node: ast.AnnAssign) -> None:
+        """Lower ``name: T``. The local has its type before its first value."""
+        declared = self._annotation(node.annotation)
+        if not isinstance(node.target, ast.Name) or declared == "V":
+            raise self.error(node, "an annotation with no value needs a name and a type")
+        if node.target.id in self.locals:
+            raise self.error(node, f"{node.target.id!r} already has a type")
+        self._emit_default(declared)
+        self._store(node.target, declared)
+
     def _annotated_value(
         self, target: ast.expr, value: ast.expr, node: ast.AnnAssign
     ) -> str:
         declared = self._annotation(node.annotation)
         if isinstance(value, ast.Lambda) and _is_function_type(declared):
             return self._emit_function_lambda(value, declared)
+        declared = self._declared_list(target, declared)
         descriptor = self._assigned_value(target, value, declared)
         jvm = _jvm_descriptor(descriptor)
-        if jvm == declared:
-            return descriptor
+        if jvm == _jvm_descriptor(declared):
+            if _conflict(jvm, _jvm_descriptor(declared)):
+                raise self.error(node, f"the items of {jvm} do not match the annotation")
+            return declared if _items_of(declared) else descriptor
+        if jvm == "null" and declared.startswith(("L", "[")):
+            return declared
         if jvm.startswith("L") and declared.startswith("L"):
             self._instruction(f"checkcast {_internal_name(declared)}")
             return declared
@@ -469,6 +508,15 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             node,
             f"assignment type {descriptor} does not match {declared}",
         )
+
+    def _declared_list(self, target: ast.expr, declared: str) -> str:
+        """Return the type of a list that the function changes."""
+        if not isinstance(target, ast.Name) or target.id not in self.mutable_lists:
+            return declared
+        element = self._sequence_element(declared)
+        if element is None or _tuple_items(declared) is not None:
+            return declared
+        return _grown_list(element)
 
     def _load_name(self, node: ast.Name) -> str:
         local = self.locals.get(node.id)
@@ -482,7 +530,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._instruction(f"{self._load_opcode(local[1])} {local[0]}")
         element = self.list_elements.get(node.id)
         if element is not None:
-            return f"arraylist:{element}"
+            return _grown_list(element)
         return local[1]
 
     def _type_of_name(self, node: ast.Name) -> str:
@@ -494,17 +542,17 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return _descriptor_of_function_ref(self, node)
         element = self.list_elements.get(node.id)
         if element is not None:
-            return f"arraylist:{element}"
+            return _grown_list(element)
         return local[1]
 
     @staticmethod
     def _module_constant(
         statement: ast.AnnAssign,
-    ) -> tuple[str, str, ast.Constant] | None:
+    ) -> tuple[str, str, ast.expr] | None:
         if statement.value is None or not isinstance(statement.target, ast.Name):
             return None
         descriptor = _constant_annotation_descriptor(statement.annotation)
-        if descriptor is None or descriptor not in _MODULE_CONSTANT_TYPES:
+        if descriptor is None:
             return None
         literal = _module_constant_literal(statement.value, descriptor)
         if literal is None:
@@ -515,6 +563,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _is_ignored_module_stmt(statement: ast.stmt) -> bool:
         if isinstance(statement, ast.Pass):
             return True
+        if isinstance(statement, ast.If):
+            # An app has no ``__main__`` module, so this block never runs.
+            return ast.unparse(statement.test) in {
+                "__name__ == '__main__'",
+                "'__main__' == __name__",
+            }
         if isinstance(statement, ast.Expr) and isinstance(
             statement.value, ast.Constant
         ):
@@ -566,11 +620,11 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     ) -> tuple[
         list[ast.ClassDef],
         list[ast.FunctionDef | ast.AsyncFunctionDef],
-        list[tuple[str, str, ast.Constant]],
+        list[tuple[str, str, ast.expr]],
     ]:
         classes: list[ast.ClassDef] = []
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        constants: list[tuple[str, str, ast.Constant]] = []
+        constants: list[tuple[str, str, ast.expr]] = []
         seen_constants: set[str] = set()
         for statement in self.tree.body:
             self._collect_module_statement(
@@ -583,7 +637,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         statement: ast.stmt,
         classes: list[ast.ClassDef],
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        constants: list[tuple[str, str, ast.Constant]],
+        constants: list[tuple[str, str, ast.expr]],
         seen_constants: set[str],
     ) -> None:
         if isinstance(statement, ast.Import | ast.ImportFrom):
@@ -613,7 +667,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _collect_module_constant(
         self,
         statement: ast.AnnAssign,
-        constants: list[tuple[str, str, ast.Constant]],
+        constants: list[tuple[str, str, ast.expr]],
         seen_constants: set[str],
     ) -> None:
         parsed = self._module_constant(statement)
@@ -657,7 +711,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _prepare_emitted_classes(
         self,
         classes: list[ast.ClassDef],
-        constants: list[tuple[str, str, ast.Constant]],
+        constants: list[tuple[str, str, ast.expr]],
         has_module: bool,
         saved_package: str,
     ) -> tuple[str, bool]:
@@ -690,7 +744,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _compile_module_text(
         self,
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        constants: list[tuple[str, str, ast.Constant]],
+        constants: list[tuple[str, str, ast.expr]],
         has_module: bool,
     ) -> str:
         if not has_module:
@@ -729,20 +783,31 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         return text
 
     def _emit_clinit(
-        self, constants: list[tuple[str, str, ast.Constant]]
+        self, constants: list[tuple[str, str, ast.expr]]
     ) -> None:
+        """Write the fields of the constants, and the code that sets them."""
+        if not constants:
+            return
         self.instructions = []
-        has_bytes = any(descriptor == "[B" for _, descriptor, _ in constants)
+        self.locals = {}
+        self.list_elements = {}
+        self.next_local = 0
         for name, descriptor, literal in constants:
-            _ = self._constant(literal)
+            self.lines.append(
+                f".field public static final {json.dumps(name)} {descriptor}"
+            )
+            self._emit_as(literal, descriptor)
             self._instruction(f"putstatic {self.class_internal}/{name} {descriptor}")
+        self.lines.append("")
         self._instruction("return")
-        stack_limit = 4 if has_bytes else 1
+        simple = all(isinstance(literal, ast.Constant) for *_, literal in constants)
+        has_bytes = any(descriptor == "[B" for _, descriptor, _ in constants)
+        stack_limit = (4 if has_bytes else 2) if simple else 32
         self.lines.extend(
             (
                 ".method static <clinit>()V",
                 f"    .limit stack {stack_limit}",
-                "    .limit locals 0",
+                f"    .limit locals {self.next_local}",
                 *self.instructions,
                 ".end method",
                 "",
@@ -752,7 +817,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _compile_module(
         self,
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        constants: list[tuple[str, str, ast.Constant]],
+        constants: list[tuple[str, str, ast.expr]],
     ) -> None:
         self._begin_type()
         self.class_name = (
@@ -788,13 +853,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             ),
         )
         self._emit_type_header()
-        for name, descriptor, _literal in constants:
-            self.lines.append(
-                f".field public static final {json.dumps(name)} {descriptor}"
-            )
-        if constants:
-            self.lines.append("")
-            self._emit_clinit(constants)
+        self._emit_clinit(constants)
         self._emit_default_constructor(self.tree)
         self._bind_generators(functions)
         self._bind_context_managers(functions)
@@ -870,19 +929,26 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def _record_dataclass_import(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
-            if alias.name == "asdict":
+            if alias.name in {"asdict", "field"}:
                 continue
             if alias.name != "dataclass":
                 raise self.error(
-                    node, "only dataclasses.dataclass and asdict are supported"
+                    node,
+                    "only dataclasses.dataclass, field, and asdict are supported",
                 )
             self.imports[alias.asname or alias.name] = _DATACLASS_DECORATOR
 
     def _record_json_import(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
-            if alias.name != "dumps":
+            name = alias.asname or alias.name
+            if alias.name == "dumps":
+                self.imports[name] = _JSON_DUMPS
+            elif alias.name == "loads":
+                self.imported_functions[name] = (_JSON_MODULE, alias.name)
+            elif alias.name == "JSONDecodeError":
+                self.imports[name] = f"{_JSON_MODULE}/{alias.name}"
+            else:
                 raise self.error(node, f"unsupported import json.{alias.name}")
-            self.imports[alias.asname or alias.name] = _JSON_DUMPS
 
     def _record_type_alias_import(self, node: ast.ImportFrom) -> None:
         if node.module == "typing":
@@ -891,12 +957,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._record_abc_import(node)
 
     def _record_typing_import(self, node: ast.ImportFrom) -> None:
-        allowed = {"TYPE_CHECKING", "cast", "Callable"}
+        allowed = {"TYPE_CHECKING", "cast", "Callable", "Any"}
         for alias in node.names:
             if alias.name not in allowed:
                 raise self.error(
                     node,
-                    "only typing.TYPE_CHECKING, typing.cast, and "
+                    "only typing.TYPE_CHECKING, typing.cast, typing.Any, and "
                     "typing.Callable are supported",
                 )
             if alias.name != "Callable":
@@ -1064,6 +1130,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 self.super_internal = base
 
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+        constants: list[tuple[str, str, ast.expr]] = []
         dc_defaults: dict[str, ast.Constant] = {}
         seen_default = False
         for item in node.body:
@@ -1072,12 +1139,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                     raise self.error(
                         item, "fields must be uninitialized annotated names"
                     )
+                if not is_dataclass and item.value is not None:
+                    kind = self._annotation(item.annotation)
+                    constants.append((item.target.id, kind, item.value))
+                    continue
                 if not is_dataclass:
-                    if item.value is not None:
-                        raise self.error(
-                            item, "fields must be uninitialized annotated names"
-                        )
-                    self.fields[item.target.id] = self._annotation(item.annotation)
+                    self._declare_field(item, item.target.id)
                     continue
                 seen_default = self._record_dataclass_field(
                     item, dc_defaults, seen_default
@@ -1107,6 +1174,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.lines.append(f".field public {json.dumps(name)} {descriptor}")
         if self.fields:
             self.lines.append("")
+        self._emit_clinit(constants)
 
         self._emit_class_constructors(node, functions, is_dataclass, dc_defaults)
         self._bind_generators(functions)
@@ -1116,6 +1184,60 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             if function.name != "__init__":
                 self._compile_method(function, constructor=False)
         self._emit_async_aiter_bridge()
+        self._emit_object_bridges()
+
+    def _declare_field(self, item: ast.AnnAssign, name: str) -> None:
+        """Add a field. A base class can own a field that the code only sets."""
+        if isinstance(item, InferredField):
+            inherited = self._instance_field(self.super_internal, name)
+            if inherited is not None:
+                local = self.project.get(self.class_internal)
+                if local is not None:
+                    _ = local.fields.pop(name, None)
+                return
+        self.fields[name] = self._annotation(item.annotation)
+
+    def _emit_object_bridges(self) -> None:
+        """Let Java call ``__str__``, ``__eq__``, and ``__hash__``."""
+        text = "__str__" if "__str__" in self.methods else "__repr__"
+        bridges = (
+            (text, "toString", "", _STRING, "areturn"),
+            ("__hash__", "hashCode", "", "I", "ireturn"),
+            ("__eq__", "equals", "Ljava/lang/Object;", "Z", "ireturn"),
+        )
+        for name, java_name, parameters, result, opcode in bridges:
+            method = self.methods.get(name)
+            if method is None or method.result != result or java_name in self.methods:
+                continue
+            if len(method.parameters) != len(parameters[:1]):
+                continue
+            self.lines.append(f".method public {java_name}({parameters}){result}")
+            self.lines.append("    .limit stack 2")
+            self.lines.append("    .limit locals 2")
+            if parameters and method.parameters != (parameters,):
+                wanted = _internal_name(method.parameters[0])
+                self.lines.extend(
+                    (
+                        "    aload_1",
+                        f"    instanceof {wanted}",
+                        "    ifne L_same",
+                        "    iconst_0",
+                        "    ireturn",
+                        "L_same:",
+                    )
+                )
+            self.lines.append("    aload_0")
+            if parameters:
+                self.lines.append("    aload_1")
+                self.lines.append(
+                    f"    checkcast {_internal_name(method.parameters[0])}"
+                )
+            self.lines.append(
+                f"    invokevirtual {self.class_internal}/{name}{method.descriptor}"
+            )
+            self.lines.append(f"    {opcode}")
+            self.lines.append(".end method")
+            self.lines.append("")
 
     def _implicit_async_interfaces(self) -> list[str]:
         interfaces: list[str] = []
@@ -1182,6 +1304,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         return _MethodSignature(
             signature.parameters,
             signature.result,
+            signature.opcode,
             owner=self.class_internal,
             parameter_names=signature.parameter_names,
             parameter_defaults=dict(signature.parameter_defaults),
@@ -1199,41 +1322,11 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             for function in functions
             if isinstance(function, ast.FunctionDef) and function.name == "__init__"
         ]
-        if is_dataclass and constructors:
-            raise self.error(constructors[0], "dataclass cannot define __init__")
         if is_dataclass:
-            for function in functions:
-                if function.name == "from_json":
-                    raise self.error(function, "dataclass cannot define from_json")
+            self._emit_dataclass(node, functions, dc_defaults)
+            return
         if len(constructors) > 1:
             raise self.error(node, "multiple constructors are unsupported")
-        if is_dataclass:
-            dc_fields = list(self.fields.items())
-            self._emit_dataclass_constructor(node, dc_fields)
-            self.methods["from_json"] = _MethodSignature(
-                (_STRING,),
-                f"L{self.class_internal};",
-                opcode="invokestatic",
-                owner=self.class_internal,
-                parameter_names=("text",),
-            )
-            self._emit_dataclass_from_json(
-                dc_fields, dc_defaults, _optional_fields(node)
-            )
-            self.project[self.class_internal] = LocalType(
-                self.class_internal,
-                None,
-                tuple(descriptor for _, descriptor in dc_fields),
-                dict(self.methods),
-                {},
-                dict(self.fields),
-                constructor_names=tuple(name for name, _ in dc_fields),
-                constructor_defaults=dc_defaults,
-                is_dataclass=True,
-                promises=dict(self.promises),
-                async_iter_returns=dict(self.async_iter_returns),
-            )
-            return
         if not constructors:
             self._emit_default_constructor(node)
             return
@@ -1257,10 +1350,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if name in self.fields:
             raise self.error(item, f"duplicate dataclass field {name!r}")
         descriptor = self._annotation(item.annotation)
-        if _unboxed(descriptor) not in _DATACLASS_FIELD_TYPES:
-            raise self.error(
-                item.annotation, f"unsupported dataclass field type {descriptor}"
-            )
+        if descriptor == "V":
+            raise self.error(item.annotation, "a dataclass field cannot be None")
         if item.value is None:
             if seen_default:
                 raise self.error(
@@ -1275,6 +1366,45 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         dc_defaults[name] = default
         return True
 
+    def _emit_dataclass(
+        self,
+        node: ast.ClassDef,
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
+        dc_defaults: dict[str, ast.Constant],
+    ) -> None:
+        """Write the constructor and ``from_json``, and record the class."""
+        for function in functions:
+            if function.name in {"__init__", "from_json"}:
+                raise self.error(function, f"dataclass cannot define {function.name}")
+        dc_fields = list(self.fields.items())
+        self._emit_dataclass_constructor(node, dc_fields)
+        if all(_unboxed(kind) in _DATACLASS_FIELD_TYPES for _, kind in dc_fields):
+            self.methods["from_json"] = _MethodSignature(
+                (_STRING,),
+                f"L{self.class_internal};",
+                opcode="invokestatic",
+                owner=self.class_internal,
+                parameter_names=("text",),
+            )
+            self._emit_dataclass_from_json(
+                dc_fields, dc_defaults, _optional_fields(node)
+            )
+        known = self.project.get(self.class_internal)
+        self.project[self.class_internal] = LocalType(
+            self.class_internal,
+            None,
+            tuple(descriptor for _, descriptor in dc_fields),
+            dict(self.methods),
+            {},
+            dict(self.fields),
+            constructor_names=tuple(name for name, _ in dc_fields),
+            constructor_defaults=dc_defaults,
+            is_dataclass=True,
+            promises=dict(self.promises),
+            async_iter_returns=dict(self.async_iter_returns),
+            properties=known.properties if known is not None else set(),
+        )
+
     def _emit_dataclass_constructor(
         self, node: ast.ClassDef, dc_fields: list[tuple[str, str]]
     ) -> None:
@@ -1282,13 +1412,23 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         base_call = self._implicit_super_init(node)
         self.lines.append(f".method public <init>({params})V")
         self.lines.append(f"    .limit stack {max(4, len(base_call) - 1)}")
-        self.lines.append(f"    .limit locals {1 + len(dc_fields)}")
+        wide = sum(descriptor in {"D", "J"} for _, descriptor in dc_fields)
+        self.lines.append(f"    .limit locals {1 + len(dc_fields) + wide}")
         self.lines.extend(base_call)
-        for slot, (name, descriptor) in enumerate(dc_fields, start=1):
+        slot = 1
+        for name, descriptor in dc_fields:
             self.lines.append("    aload_0")
             self.lines.append(f"    {self._load_opcode(descriptor)} {slot}")
             self.lines.append(
                 f"    putfield {self.class_internal}/{name} {descriptor}"
+            )
+            slot += 2 if descriptor in {"D", "J"} else 1
+        after = self.methods.get("__post_init__")
+        if after is not None:
+            self.lines.append("    aload_0")
+            self.lines.append(
+                f"    invokevirtual {self.class_internal}/__post_init__"
+                f"{after.descriptor}"
             )
         self.lines.append("    return")
         self.lines.append(".end method")
@@ -1458,8 +1598,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if node.name == "executor":
             self._compile_executor_intrinsic(node)
             return True
-        if node.name == "next_or":
-            self.lines.append(_NEXT_OR_JASMIN)
+        if node.name in RUNTIME_METHODS:
+            self.lines.append(RUNTIME_METHODS[node.name])
             return True
         return False
 
@@ -1486,20 +1626,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
         if constructor and super_init is None:
             self.instructions.extend(self._implicit_super_init(node))
-        for statement in node.body:
-            if (
-                super_init is not None
-                and isinstance(statement, ast.Expr)
-                and statement.value is super_init
-            ):
-                previous = self._pending_super_init
-                self._pending_super_init = super_init
-                try:
-                    self._statement(statement)
-                finally:
-                    self._pending_super_init = previous
-            else:
-                self._statement(statement)
+        previous = self._pending_super_init
+        self._pending_super_init = super_init
+        try:
+            self._statements(node.body)
+        finally:
+            self._pending_super_init = previous
         if signature.result == "V":
             self._instruction("return")
         else:
@@ -1707,7 +1839,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self._instruction(opcode)
 
     def _assign(self, target: ast.expr, value: ast.expr) -> None:
-        if isinstance(target, ast.Tuple):
+        if isinstance(target, ast.Tuple | ast.List):
             self._unpack_assign(target, value)
             return
         if isinstance(target, ast.Subscript):
@@ -1717,28 +1849,6 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._record_promise_store(target, value, descriptor, None)
         self._record_async_store(target, value, descriptor, None)
         self._store(target, descriptor)
-
-    def _unpack_assign(self, target: ast.Tuple, value: ast.expr) -> None:
-        if any(isinstance(element, ast.Starred) for element in target.elts):
-            raise self.error(target, "starred assignment targets are unsupported")
-        if not isinstance(value, ast.Tuple):
-            raise self.error(value, "unpacking requires a tuple of the same length")
-        if any(isinstance(element, ast.Starred) for element in value.elts):
-            raise self.error(value, "starred assignment values are unsupported")
-        if len(target.elts) != len(value.elts):
-            raise self.error(target, "assignment unpack length does not match")
-        temps: list[tuple[str, str]] = []
-        for place, element in zip(target.elts, value.elts, strict=True):
-            wanted = self._held_number(place)
-            descriptor = (
-                self._expression(element)
-                if wanted is None
-                else self._expression_as(element, wanted)
-            )
-            temps.append((self._hold_temp(descriptor), descriptor))
-        for element, (name, descriptor) in zip(target.elts, temps, strict=True):
-            self._load_local(name)
-            self._store(element, descriptor)
 
     def _assigned_value(
         self, target: ast.expr, value: ast.expr, expected: str | None = None
@@ -1752,32 +1862,28 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.list_sink = None
 
     def _held_number(self, target: ast.expr) -> str | None:
-        """Return the wide number type that ``target`` already has, if any."""
-        declared = None
-        if isinstance(target, ast.Name) and target.id in self.locals:
-            declared = self.locals[target.id][1]
-        elif (
-            isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == "self"
-        ):
-            declared = self.fields.get(target.attr)
-        held = declared in {"J", "F", "D"} or declared in _UNBOXED
-        return declared if held else None
+        """Return the type that ``target`` already has, if any."""
+        if isinstance(target, ast.Attribute):
+            return self._field_place(target)[1]
+        if not isinstance(target, ast.Name):
+            return None
+        if target.id in self.locals:
+            return self._type_of_name(target)
+        return self.local_hints.get(target.id)
 
     def _store(self, target: ast.expr, descriptor: str) -> None:
         stored = _jvm_descriptor(descriptor)
         if stored == "V":
-            raise self.error(target, "cannot store a void value")
+            raise self.error(
+                target,
+                "cannot store a void value; if the call has a result, write "
+                "the return type of the method",
+            )
         if isinstance(target, ast.Name):
             self._store_name(target, descriptor, stored)
             return
-        if (
-            isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == "self"
-        ):
-            self._store_field(target, descriptor, stored)
+        if isinstance(target, ast.Attribute):
+            self._store_attribute(target, descriptor)
             return
         raise self.error(
             target, f"unsupported assignment target {type(target).__name__}"
@@ -1785,15 +1891,17 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def _store_name(self, target: ast.Name, descriptor: str, stored: str) -> None:
         self._check_new_local(target)
-        self._track_local_list(target, descriptor)
         local = self.locals.get(target.id)
+        descriptor = self._local_value(target, descriptor)
+        stored = _jvm_descriptor(descriptor)
+        self._track_local_list(target, descriptor)
         if local is not None:
             stored = self._widen(stored, local[1])
             if stored == "null" and local[1].startswith(("L", "[")):
                 stored = local[1]
         if local is None:
             local = self._new_local(target.id, stored)
-        elif local[1] != stored:
+        elif local[1] != stored or _conflict(local[1], stored):
             raise self.error(
                 target,
                 f"cannot change local {target.id!r} from {local[1]} to {stored}",
@@ -1803,7 +1911,24 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.promise_elements.pop(target.id, None)
         self._instruction(f"{self._store_opcode(stored)} {local[0]}")
 
+    def _local_value(self, target: ast.Name, descriptor: str) -> str:
+        """Change the value on the stack to the list type that a local needs."""
+        if target.id in self.locals:
+            if descriptor == "null":
+                return descriptor
+            return self._fit_list(target, descriptor, self._type_of_name(target))
+        if descriptor == "null":
+            return self.local_hints.get(target.id, descriptor)
+        element = self._sequence_element(descriptor)
+        if target.id not in self.mutable_lists or element is None or (
+            descriptor == "[B" or _tuple_items(descriptor) is not None
+        ):
+            return descriptor
+        return self._fit_list(target, descriptor, _grown_list(element))
+
     def _track_local_list(self, target: ast.Name, descriptor: str) -> None:
+        if descriptor == "null":
+            return
         element = _list_element(descriptor)
         if element is None:
             self.list_elements.pop(target.id, None)
@@ -1814,41 +1939,6 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 target, f"cannot change the element type of {target.id!r}"
             )
         self.list_elements[target.id] = element
-
-    def _store_field(
-        self, target: ast.Attribute, descriptor: str, stored: str
-    ) -> None:
-        field_type = self.fields.get(target.attr)
-        if field_type is None:
-            raise self.error(target, f"unknown field {target.attr!r}")
-        element = _list_element(descriptor)
-        if element is not None and field_type == _array_descriptor(element):
-            self._emit_to_array(element)
-            stored = field_type
-        if stored != field_type and not self._compatible(descriptor, field_type):
-            raise self.error(
-                target,
-                f"field {target.attr!r} expects {field_type}, got {descriptor}",
-            )
-        # The value is already on the stack; putfield needs object, value.
-        if field_type in {"D", "J"}:
-            slot = self.next_local
-            self.next_local += 2
-            self._instruction(f"{self._store_opcode(field_type)} {slot}")
-            if self.lambda_body:
-                self._load_local("self")
-            else:
-                self._instruction("aload_0")
-            self._instruction(f"{self._load_opcode(field_type)} {slot}")
-        else:
-            if self.lambda_body:
-                self._load_local("self")
-            else:
-                self._instruction("aload_0")
-            self._instruction("swap")
-        self._instruction(
-            f"putfield {self.class_internal}/{target.attr} {field_type}"
-        )
 
     def _track_generator_local(self, target: ast.Name, stored: str) -> None:
         if self.generator_fields is None or target.id.startswith("$"):
@@ -1910,25 +2000,6 @@ _EXECUTOR_HOLDER_JASMIN = """.source py2apk.py
     invokestatic java/util/concurrent/Executors/newCachedThreadPool(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;
     putstatic py2apk$ExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
     return
-.end method
-"""
-
-
-# The next item of an iterator, or the second argument at the end.
-_NEXT_OR_JASMIN = """\
-.method public static next_or(Ljava/util/Iterator;Ljava/lang/Object;)Ljava/lang/Object;
-    .limit stack 2
-    .limit locals 2
-.catch java/util/NoSuchElementException from L_next to L_got using L_end
-L_next:
-    aload_0
-    invokeinterface java/util/Iterator/next()Ljava/lang/Object; 1
-L_got:
-    areturn
-L_end:
-    pop
-    aload_1
-    areturn
 .end method
 """
 

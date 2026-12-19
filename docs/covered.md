@@ -1,11 +1,63 @@
 # Python that compiles
 
-Each file holds one class. Parameters, fields, and method results are
-annotated. Names below are either that class language or a call whose
-descriptor is already in `jars.db`. `str(n)` and `String.valueOf(n)` emit
-the same Jasmin. An interface method can be a `lambda` or a method
-when the argument count matches one method. The other methods return
-immediately. A body with several statements is still a named class.
+Write normal Python. The compiler finds the type of each value, and it stops
+only when a type is not clear. Each program in `tests/idioms` runs on the JVM,
+and it must print what CPython prints.
+
+## Types that you do not write
+
+```python
+import asyncio
+
+CITIES = {"Amman": (31.95, 35.93), "Cairo": (30.04, 31.24)}
+
+
+class Page:
+    def __init__(self, title: str) -> None:
+        self.title = title
+        self.views = 0
+        self.tags = []
+
+    def add(self, tag: str):
+        self.tags.append(tag)
+        return self
+
+
+def main(args: list[str]) -> None:
+    page = Page("Home").add("news")
+    page.title = "Start"
+    page.views += 1
+    if page.tags:
+        print(page.tags[-1], page.title)
+    for city, (latitude, longitude) in CITIES.items():
+        print(city, latitude, longitude)
+```
+
+- A parameter needs its type. A field, a local, a module constant, and the
+  result of a function get theirs from the code. `[]`, `{}`, and `None` get
+  their type from a later use.
+- An annotation is necessary when the code gives no answer, as for a result
+  that calls itself, or a field that only another class sets.
+- `item.text = "x"` sets a field of any object, also through a call, an item,
+  or another field.
+- `if page:` works for each object. It uses `__bool__`, then `__len__`. An
+  object without them is true when it is not `None`.
+- `items[-1]` counts from the end, for a list, a tuple, a `str`, and `bytes`.
+- `==` compares lists, dicts, sets, tuples, and dataclasses by value.
+- A list, a dict, or a set can mix types. An item with a mixed type is an
+  `object`, as is a value from `json.loads`. Its methods, its operators, and
+  its items work at run time. `isinstance` gives it a type, and so does a
+  place with a type: `name: str = data["name"]`.
+- `first, *rest = items` unpacks any sequence, also in a `for`. `f(*pair)`
+  gives the items of a tuple to the parameters.
+- `@property`, `@staticmethod`, `__str__`, `__repr__`, `__eq__`, `__hash__`,
+  `__len__`, `__bool__`, `__getitem__`, `__setitem__`, `__contains__`, and
+  `__iter__` work as in Python.
+
+The names of Java methods stay available. An interface method can be a
+`lambda` or a method when the argument count matches one method. The other
+methods of the interface return immediately. A body with several statements is
+still a named class.
 
 ## Class, field, and method
 
@@ -63,8 +115,11 @@ constructor backed by `org.json.JSONObject` (omitted or `null` keys
 use the recorded default). For a field `T | None`, a `null` key gives
 `None`, as in Python, and an omitted key without a default is an error.
 `json.dumps` writes `None` as `null`. `json.dumps` (and `from json import dumps`)
-serializes a basic `@dataclass` via `org.json.JSONObject` (with
-optional `indent: int`) or a `str`/`int`/`float`/`bool` scalar.
+serializes a basic `@dataclass` via `org.json.JSONObject`, with
+optional `indent: int`. Each other value goes to the packaged `json` module.
+A field can also be a list, a dict, or another class, with
+`field(default_factory=list)`. Such a class has no `from_json`.
+`__post_init__` runs at the end of the constructor.
 
 The Python spelling of these calls compiles too, and a type checker knows
 it. `json.dumps(asdict(letter))` is `json.dumps(letter)`, and
@@ -90,7 +145,7 @@ Project functions, instance methods, explicit `__init__` constructors,
 `async def` functions and methods, generators, async generators, and
 `@contextmanager` callables support trailing literal default parameter
 values. Supported literal types are `int`, `float`, `bool`, and `str`
-(including unary `-` on `int` and `float`). Project call sites fill
+(including unary `-` on `int` and `float`), and `None` for `T | None`. Project call sites fill
 omitted trailing positional arguments and missing keyword arguments in
 parameter order, including filling an earlier default when a later
 keyword is supplied. Defaults are not applied to Java catalog methods
@@ -103,12 +158,10 @@ compiler rejects the class when a base parameter has no default.
 only when the loop ends without `break`. `a + b`, `a - b`, `a * b`,
 `a / b`, `a // b`, and `a % b` compile when both sides are `int` or
 `float`. `/` is true division and returns `float`, including `count / 2`.
-Float `//` floors toward -inf. Float `%` is `a - (a // b) * b`. Two
-`int`s still use truncating `//` and `%`. `a, b = b, a + b` compiles
-when both sides have the same length and neither side uses a star.
-The right-hand side is evaluated into temporaries first.
+`//` and `%` round down, as in Python, also for negative numbers. `a ** b`
+compiles too. `a, b = b, a + b` evaluates the right side first.
 
-`|`, `&`, and `^` compile on two `int`s.
+`|`, `&`, `^`, `~`, `<<`, and `>>` compile on `int`.
 
 `+=`, `-=`, `*=`, `/=`, `//=`, and `%=` compile on a local, a field, and an
 item. `a += b` follows the rules of `a = a + b`, and `+=` also joins two
@@ -153,8 +206,8 @@ are `int`, `bool`, `float`, `str`, and `bytes` (including unary `-` on
 (`mod.NAME`), and `from mod import NAME` (including `as` aliases) emit
 `getstatic`.
 
-A list or dict needs one element type. A constant list that is created
-and used on the same line is an array. Nothing is stored, so there is
+A list or dict with one element type keeps that type. With more types, its
+items are `object`. A constant list that is created and used on the same line is an array. Nothing is stored, so there is
 no `ArrayList` and no `toArray`.
 
 ```python
@@ -206,8 +259,8 @@ Slices compose directly with `.decode(...)`.
 `print()`, single-argument `print(x)` (`int`, `long`, `float`, `double`,
 `bool`, `str`, `None`, and Java objects), and multi-argument
 `print(a, b, ...)` lower to `java.lang.System.out` (`PrintStream.print`
-and `PrintStream.println`) with `" "` separators; `bool` prints
-`true`/`false` and `None` prints `null`.
+and `PrintStream.println`). `sep=`, `end=`, and `print(*items)` work. `bool`,
+`None`, lists, and dicts print as in Python.
 
 `import` and `from ... import` statements inside module functions and
 class methods (including constructors, generators, `@contextmanager`
@@ -220,7 +273,9 @@ and multi-name imports.
 (`java.util.zip.GZIPInputStream` and `java.util.zip.GZIPOutputStream`)
 for both `import gzip` and `from gzip import decompress, compress`.
 
-A mixed tuple and a complex number do not compile.
+`bytes` also has `+`, `==`, `for`, and `partition`. `text.encode()` gives
+UTF-8 `bytes`. A mixed tuple is an `Object[]`, and the compiler keeps the
+type of each item. A complex number does not compile.
 
 ## for
 
@@ -307,8 +362,8 @@ A list comprehension gives an `ArrayList`, a set comprehension a
 `HashSet`, and a dict comprehension a `LinkedHashMap`. Where the program
 needs a `list[T]` array, the compiler copies the `ArrayList` to one.
 
-A generator expression compiles as the argument of `join`, `sorted`, and
-`list`. The call reads all of it, so the compiler makes a list first.
+A generator expression compiles as the argument of `join`, `sorted`, `list`,
+`tuple`, `set`, `sum`, `any`, `all`, `min`, `max`, and `asyncio.gather`.
 `list(sequence)` makes a new list from a sequence or a generator.
 
 ## in and not in
@@ -331,7 +386,7 @@ def user_of(line: str) -> str | None:
     found = re.search(r"(?P<user_name>\w+)@(\w+)", line, re.I | re.M)
     if found is None:
         return None
-    return found.group_name("user_name")
+    return found["user_name"]
 ```
 
 - Functions: `compile`, `match`, `search`, `fullmatch`, `sub`, `split`,
@@ -341,23 +396,21 @@ def user_of(line: str) -> str | None:
 - `Pattern` fields: `pattern`, `flags`, `groups`, and `groupindex`. Read
   `groupindex` with `in` or with `.get(name)`:
   `number: int | None = p.groupindex.get("user_name")`.
-- `Match` is a copy of one result: `group(n)`, `start(n)`, `end(n)`,
+- `Match` is a copy of one result: `found[n]`, `group(n)`, `start(n)`, `end(n)`,
   `expand(template)`, `groupdict(default)`, `string`, `re`, `pos`, and
-  `endpos`. A group without a match is `None`, and its offsets are `-1`.
+  `endpos`. `n` is a number or a name. A group without a match is `None`, and
+  its offsets are `-1`.
 - `if found:` is true for a match. `finditer` works in a `for`, in
   `enumerate`, and in a comprehension.
-- `group_name(name)`, `start_name(name)`, and `end_name(name)` are additions of
-  Py2APK. A Java method has one type for each parameter, so `group("name")`
-  does not compile.
 - Flags: `I`, `M`, `S`, `X`, `A`, `U`, and their long names. Join them with `|`.
 - `\d`, `\w`, `\s`, and `\b` follow Unicode, and only `\n` ends a line, as in
   Python. The patterns use no API newer than Android 5.
-- Bad syntax raises `re.error`. Its `msg` field and `getMessage()` have the
+- Bad syntax raises `re.error`. Its `msg` field and `str(error)` have the
   reason.
 
 Each module function translates its pattern again. In a loop, call
-`re.compile` one time before the loop. `py2apk check` reads the types of this
-module, not those of CPython.
+`re.compile` one time before the loop. `py2apk check` uses the types of
+CPython, so it does not know which parts are missing here.
 
 ## try, raise, and with
 
@@ -467,8 +520,9 @@ the Jasmin compiler calls. `py2apk.slice_start`, `py2apk.slice_stop`, and
 touch that directory.
 
 The fallback covers `itertools` (`count`, `repeat`, `islice`),
-`bisect`, `fnmatch`, `html.escape`, `urllib.parse` (`quote`,
-`urlencode`, `urlsplit`), `urllib.request` (`urlopen`), `socket` and
+`bisect`, `fnmatch`, `html.escape`, `json` (`loads`, `dumps`,
+`JSONDecodeError`), `asyncio`, `ssl`, `urllib.parse` (`quote`, `quote_plus`,
+`unquote`, `unquote_plus`, `urlencode`, `urlsplit`, `urlparse`), `urllib.request` (`urlopen`), `socket` and
 `_socket` (`AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`,
 `inet_aton`, `inet_ntoa`, `gaierror`, `socket`), `textwrap.shorten`,
 `shlex.split`, `colorsys.rgb_to_y`, `calendar` (`isleap`, `weekday`),
@@ -642,18 +696,20 @@ def requestLocation(self) -> None:
 
 `==` and `!=` compare numbers and objects. `int` and `bool` use
 `if_icmp`. `long`, `float`, and `double` widen to one width and then
-compare. Two objects, including `None`, use a null-safe `equals`: a
-null left side is equal only when the right side is null, and
-otherwise the call is `Object.equals`. A Java array does not override
-`equals`, so array `==` is identity. `x == 1` and `1 == x` both push
-the constant first. A string list is a `String[]` argument.
+compare. Two objects use a null-safe `equals`: a null left side is equal
+only when the right side is null, and otherwise the call is
+`Object.equals`. Two lists use `Arrays.equals`. `x == 1` and `1 == x` both
+push the constant first. `name == "a"` and `"a" == name` are both
+`"a".equals(name)`. The constant is never null, so there is no test for null.
+`x == None` is `x is None`.
 
 `is` and `is not` test identity. Inside `if` and `while` they stay
 jumps. Two objects use `if_acmpeq` and `if_acmpne`. `None` beside an
 object uses `ifnull` and `ifnonnull`. A number beside `None` is never
 the same value, so the test pops both operands. `is` between two
 numbers is rejected. `while body is not None` branches and does not
-keep the test. `missing = response is None` and `saved = body is None`
+keep the test. After `if not isinstance(x, str): return`, and inside
+`if isinstance(x, str):`, the type of `x` is `str`. `missing = response is None` and `saved = body is None`
 store a boolean: the same identity test, then `iconst_1` or `iconst_0`.
 
 `and` and `or` combine tests. `and` does not evaluate the right test
@@ -662,7 +718,7 @@ when the left test is true. Inside `if` and `while`, a comparison stays
 a jump. Stored `==`, `!=`, `and`, `or`, and `not` leave `0` or `1`.
 `a == b == c` evaluates `b` once and skips `c` when `a == b` is false.
 `not` of an `int` or `bool` is `ifne`. `not` of a `list[str]` is
-`arraylength`. `not` of a `float` is rejected.
+`arraylength`.
 
 ```python
 message = f"Hello, {name}" if name else "Hello, world"
@@ -765,10 +821,10 @@ flags `#`/`0`/`-`/` `/`+`, literal width and precision, conversions `s`, `r`,
 operands, and tuple literals. Formatting uses `Locale.ROOT` and `py2apk`
 helpers, counting Unicode code points for string width and precision (while
 `len(str)` stays UTF-16 `String.length`). A literal `%` in a specced f-string
-is emitted as `%%`. A non-empty string constant `split` is
-`Pattern.quote` then `String.split` with limit `-1`, and the result is
-a `String[]`. Any other single separator stays regex `split`. `join`
-calls `py2apk.str_join`. `int("12")` is `Integer.parseInt`.
+is emitted as `%%`. `split` takes no separator, a `str`, and `maxsplit`, as in Python, and the
+result is a `String[]`. `join`
+calls `py2apk.str_join`. `int("12")` is `Integer.parseInt`, and
+`int("ff", 16)` reads another base.
 `int` of a number is a cast, and the same split applies to `float` and
 `double`. `len` of a `str` is `String.length`. `len` of a
 `CharSequence` is `CharSequence.length`. An f-string appends a
@@ -1033,8 +1089,41 @@ assignment, `return`, call argument, or `typing.cast(...)` narrows it.
 
 `async def __init__`, decorated `async def`, nested async definitions,
 missing annotations, and storing a `None` await are rejected with
-source locations. `async with`, `asyncio`, and awaited `Callable`
-values stay out of scope.
+source locations. `async with` and awaited `Callable` values stay out of
+scope.
+
+### asyncio
+
+`asyncio` uses the same threads, with no event loop. A call to an
+`async def` starts at once, so `create_task(load())` is the same as `load()`.
+
+```python
+import asyncio
+import ssl
+
+
+async def fetch(host: str) -> bytes:
+    context = ssl.create_default_context()
+    reader, writer = await asyncio.open_connection(host, 443, ssl=context)
+    try:
+        writer.write(f"GET / HTTP/1.0\r\nHost: {host}\r\n\r\n".encode())
+        await writer.drain()
+        return await reader.read(-1)
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def sizes(hosts: list[str]) -> list[int]:
+    pages = await asyncio.gather(*(fetch(host) for host in hosts))
+    return [len(page) for page in pages]
+```
+
+`gather` keeps the order and the types. Two results with different types give
+a tuple. `asyncio.run(main())` waits for the result in a function that is not
+`async`. Do not call it on the UI thread. TLS checks the certificate and the
+host name, and it needs Android 7.0 (API 24). The `weather_builtin` template
+is a full example.
 
 ### Async generators, async for, and anext
 
@@ -1138,7 +1227,8 @@ class Screen:
 `ArrayList` and return a new `ArrayList`. `fn` is a one-argument
 `Callable`, a module function, or a `lambda` whose parameter type comes
 from the sequence. `sorted` also takes `key` and `reverse`. `reverse`
-may be any `bool`. A plain ascending sort calls
+may be any `bool`. A builtin works in place of `fn`: `map(str, xs)`,
+`sorted(words, key=len)`, and `key=str.lower`. A plain ascending sort calls
 `Collections.sort(List)`. Any other sort builds `Owner$cmp$N`, which
 implements `Comparator`, and swaps the two `compare` arguments when
 `reverse` is true.

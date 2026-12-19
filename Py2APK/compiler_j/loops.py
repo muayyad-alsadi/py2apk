@@ -7,10 +7,20 @@ from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.comprehensions import _Emit, _InnerFor, enumerate_call
+from Py2APK.compiler_j.generic import (
+    _MAP_ENTRY,
+    _OBJECT,
+    _OBJECT_ARRAY,
+    _items_of,
+    _tuple_items,
+)
 from Py2APK.compiler_j.types import (
     _ARRAY_LOAD,
+    _JAVA_ITERATOR,
+    _STRING,
     _array_descriptor,
     _internal_name,
+    _list_element,
     _literal_int,
 )
 
@@ -26,12 +36,6 @@ class _LoopsMixin(_CompilerBase):
         ast.Continue: "_continue_statement",
         ast.Expr: "_expr_statement",
     }
-    TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {
-        ast.Tuple: "_type_of_tuple",
-    }
-
-    def _type_of_tuple(self, node: ast.Tuple) -> str:
-        return _array_descriptor(self._element_type(node))
 
     def _pass_statement(self, _node: ast.Pass) -> None:
         """A pass statement emits no instructions."""
@@ -67,12 +71,11 @@ class _LoopsMixin(_CompilerBase):
         else_label = self._label("else")
         end_label = self._label("endif")
         self._condition_jump_false(node.test, else_label)
-        for statement in node.body:
-            self._statement(statement)
+        with self._narrowed(node.test, list(node.body), emit=True):
+            self._statements(node.body)
         self._instruction(f"goto {end_label}")
         self._instruction(f"{else_label}:", indented=False)
-        for statement in node.orelse:
-            self._statement(statement)
+        self._statements(node.orelse)
         self._instruction(f"{end_label}:", indented=False)
 
     def _while_statement(self, node: ast.While) -> None:
@@ -82,28 +85,21 @@ class _LoopsMixin(_CompilerBase):
         self._instruction(f"{test_label}:", indented=False)
         self._condition_jump_false(node.test, end_label)
         self.loops.append((test_label, break_label))
-        for statement in node.body:
-            self._statement(statement)
+        self._statements(node.body)
         self.loops.pop()
         self._instruction(f"goto {test_label}")
         self._instruction(f"{end_label}:", indented=False)
-        for statement in node.orelse:
-            self._statement(statement)
+        self._statements(node.orelse)
         if node.orelse:
             self._instruction(f"{break_label}:", indented=False)
 
     def _for_target_names(self, target: ast.expr) -> list[ast.Name]:
         if isinstance(target, ast.Name):
             return [target]
-        if not isinstance(target, ast.Tuple):
+        if not isinstance(target, ast.Tuple | ast.List):
             raise self.error(
                 target, "for target must be a name or a tuple of names"
             )
-        for element in target.elts:
-            if isinstance(element, ast.Starred):
-                raise self.error(
-                    target, "starred assignment targets are unsupported"
-                )
         names: list[ast.Name] = []
         for element in target.elts:
             if not isinstance(element, ast.Name):
@@ -144,6 +140,13 @@ class _LoopsMixin(_CompilerBase):
     ) -> None:
         self._reject_for_unpack_length(names, node)
         where = node.iter if isinstance(node, ast.For) else node
+        if _tuple_items(element) is not None:
+            self._store_tuple(names, element, where)
+            return
+        listed = _list_element(element)
+        if listed is not None:
+            self._emit_to_array(listed)
+            element = _array_descriptor(listed)
         if not element.startswith("["):
             raise self.error(where, "for unpack requires an array element")
         slot = self._sequence_element(element)
@@ -169,6 +172,20 @@ class _LoopsMixin(_CompilerBase):
             self._emit_int(index)
             self._instruction(load)
             self._store(name, slot)
+
+    def _store_tuple(
+        self, names: list[ast.Name], element: str, node: ast.AST
+    ) -> None:
+        """Unpack a tuple, or one item of ``dict.items()``."""
+        items = _tuple_items(element) or ()
+        if len(items) != len(names):
+            raise self.error(node, "for unpack length does not match")
+        if element != _MAP_ENTRY:
+            self._instruction(f"checkcast {_OBJECT_ARRAY}")
+        pair = self._hold_temp(element)
+        for index, name in enumerate(names):
+            self._load_local(pair)
+            self._store(name, self._emit_tuple_item(element, index))
 
     def _enumerate_targets(
         self, target: ast.expr, call: ast.Call
@@ -219,34 +236,74 @@ class _LoopsMixin(_CompilerBase):
             return
         self._store_for_unpack(self._for_target_names(target), element, node)
 
+    def _for_unpacked(self, node: ast.For, target: ast.Tuple | ast.List) -> None:
+        """Lower ``for a, (b, *c) in rows`` as an assignment in the loop."""
+        name = self._cursor_name("row")
+        if isinstance(node, _InnerFor):
+            for inner in ast.walk(target):
+                if isinstance(inner, ast.Name):
+                    self.locals.pop(inner.id, None)
+                    self.list_elements.pop(inner.id, None)
+        row = ast.Name(name, ast.Store())
+        unpack = ast.Assign([target], ast.Name(name, ast.Load()))
+        loop = type(node)(row, node.iter, [unpack, *node.body], node.orelse)
+        self._for_statement(
+            ast.fix_missing_locations(ast.copy_location(loop, node))
+        )
+
     def _for_statement(self, node: ast.For) -> None:
         counted = enumerate_call(node.iter)
         if counted is not None:
             self._for_enumerate(node, counted)
             return
+        if isinstance(node.target, ast.Tuple | ast.List) and not all(
+            isinstance(element, ast.Name) for element in node.target.elts
+        ):
+            self._for_unpacked(node, node.target)
+            return
+        self._for_values(node)
+
+    def _for_values(self, node: ast.For) -> None:
+        """Lower a loop that stores each item in one name, or in some names."""
         _ = self._for_target_names(node.target)
         iterable = node.iter
         bounds = iterable.slice if isinstance(iterable, ast.Subscript) else None
-        if isinstance(iterable, ast.Subscript):
-            if not isinstance(bounds, ast.Slice):
-                raise self.error(iterable, "subscript is unsupported")
+        if isinstance(iterable, ast.Subscript) and isinstance(bounds, ast.Slice):
             iterable = iterable.value
+        else:
+            bounds = None
+            iterable = self._iterated_call(iterable)
         descriptor = self._expression(iterable)
-        if descriptor == "[B":
-            raise self.error(node.iter, "for over bytes is unsupported")
-        if descriptor == "Ljava/util/Iterator;":
-            self.generator_elements["java/util/Iterator"] = "I"
+        if descriptor == _OBJECT:
+            self._instruction(
+                f"invokestatic py2apk/as_array({_OBJECT}){_OBJECT_ARRAY}"
+            )
+            descriptor = _OBJECT_ARRAY
+        self._note_iterator(descriptor)
         if self._is_generator_type(descriptor):
             if isinstance(node.iter, ast.Subscript):
                 raise self.error(node.iter, "a slice of a generator is unsupported")
             self._for_generator(node, descriptor)
             return
-        element = self._sequence_element(descriptor)
+        element = self._iterable_item(descriptor)
+        if element is not None and bounds is None:
+            self._for_iterable(node, descriptor, element)
+            return
+        counted = {_STRING: _STRING, "[B": "I"}
+        element = counted.get(descriptor) or self._sequence_element(descriptor)
         if element is None:
-            raise self.error(node.iter, "for requires an array, a list, or a generator")
+            raise self.error(
+                node.iter, "for needs a list, a str, a dict, a set, or a generator"
+            )
         self._for_index(
             node, descriptor, element, bounds if isinstance(bounds, ast.Slice) else None
         )
+
+    def _note_iterator(self, descriptor: str) -> None:
+        """Record the item type of an ``Iterator[T]``."""
+        if descriptor == f"L{_JAVA_ITERATOR};":
+            items = _items_of(descriptor)
+            self.generator_elements[_JAVA_ITERATOR] = items[0] if items else "I"
 
     def _for_generator(self, node: ast.For, descriptor: str) -> None:
         names = self._for_target_names(node.target)
@@ -257,12 +314,15 @@ class _LoopsMixin(_CompilerBase):
         if isinstance(node, _InnerFor):
             self._for_inner_generator(node, element, iterator)
             return
+        following = f"invokevirtual {owner}/next()Ljava/lang/Object;"
+        if owner == _JAVA_ITERATOR:
+            following = f"invokeinterface {owner}/next()Ljava/lang/Object; 1"
         self._emit_for_caught(
             node,
             names,
             element,
             iterator,
-            (f"invokevirtual {owner}/next()Ljava/lang/Object;",),
+            (following,),
             "java/util/NoSuchElementException",
         )
 
@@ -287,8 +347,7 @@ class _LoopsMixin(_CompilerBase):
         self._instruction(f"goto {end_label}")
         self._instruction(f"{item_label}:", indented=False)
         self._store_for_target(node, node.target, self._restore_yield_type(element))
-        for statement in node.body:
-            self._statement(statement)
+        self._statements(node.body)
         self._instruction(f"goto {test_label}")
         self._instruction(f"{end_label}:", indented=False)
 
@@ -322,14 +381,12 @@ class _LoopsMixin(_CompilerBase):
         if isinstance(node.target, ast.Tuple):
             self._store_for_unpack(names, element, node)
         self.loops.append((test_label, break_label))
-        for statement in node.body:
-            self._statement(statement)
+        self._statements(node.body)
         self.loops.pop()
         self._instruction(f"goto {test_label}")
         self._instruction(f"{handler_label}:", indented=False)
         self._instruction("pop")
-        for statement in node.orelse:
-            self._statement(statement)
+        self._statements(node.orelse)
         self._instruction(f"{break_label}:", indented=False)
 
     def _for_index(
@@ -388,8 +445,7 @@ class _LoopsMixin(_CompilerBase):
         self._emit_element(sequence, descriptor, index, element)
         self._store_for_target(node, node.target, element)
         self.loops.append((continue_label, break_label))
-        for statement in node.body:
-            self._statement(statement)
+        self._statements(node.body)
         self.loops.pop()
         self._instruction(f"{continue_label}:", indented=False)
         self._load_local(index)
@@ -398,8 +454,7 @@ class _LoopsMixin(_CompilerBase):
         self._keep(index, "I", node)
         self._instruction(f"goto {test_label}")
         self._instruction(f"{end_label}:", indented=False)
-        for statement in node.orelse:
-            self._statement(statement)
+        self._statements(node.orelse)
         if node.orelse:
             self._instruction(f"{break_label}:", indented=False)
 

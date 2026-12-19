@@ -400,9 +400,9 @@ class AsyncRuntimeJvmTests(unittest.TestCase):
             self.assertEqual(
                 result.stdout.splitlines(),
                 [
-                    "false",
-                    "true",
-                    "null",
+                    "False",
+                    "True",
+                    "None",
                     "1",
                     "1",
                     "fail-wins",
@@ -470,7 +470,7 @@ def main(args: list[str]) -> None:
             self.assertEqual(result.stderr, "")
             self.assertEqual(
                 result.stdout.splitlines(),
-                ["ready", "true", "rejected-null", "fail-null", "done"],
+                ["ready", "True", "rejected-null", "fail-null", "done"],
             )
 
 

@@ -336,7 +336,7 @@ class KeywordCallTests(unittest.TestCase):
                     compile_py2j(source, output, catalog, {})
             finally:
                 catalog.close()
-        self.assertIn("one positional argument", str(appended.exception))
+        self.assertIn("a list has no append()", str(appended.exception))
         with self.assertRaises(JasminCompilerError) as suppressed:
             _ = _compiled_with_stdlib(
                 "\n".join(

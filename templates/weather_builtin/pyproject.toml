@@ -1,0 +1,20 @@
+# py2apk does not read this file. It is for ty, ruff, and the editor.
+
+[tool.ty.environment]
+python-version = "3.13"
+# `py2apk check` writes the types of Android and of the jars here.
+extra-paths = ["typings"]
+
+[tool.ty.rules]
+# A call to an `async def` starts it. The app does not have to await it.
+unused-awaitable = "ignore"
+
+[tool.ruff]
+target-version = "py313"
+extend-exclude = ["typings"]
+
+[tool.ruff.lint]
+# Pyflakes, pycodestyle, import order, new syntax, likely bugs, simpler code.
+select = ["F", "E", "W", "I", "UP", "B", "SIM", "C4"]
+# The formatter keeps the lines short where it can.
+ignore = ["E501"]

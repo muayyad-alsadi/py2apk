@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import cast
-
 from java.io import ByteArrayOutputStream, IOException
 from java.lang import Throwable
 from java.net import (
@@ -29,7 +27,7 @@ def _validate_ipv4(ip: str) -> None:
     value = 0
     index = 0
     while index < size:
-        code = cast(int, ip[index])
+        code = ord(ip[index])
         if code == 46:
             if digits == 0 or value > 255:
                 raise IOException("illegal IP address string passed to inet_aton")

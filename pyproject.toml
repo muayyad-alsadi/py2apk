@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "py2apk-compiler"
-version = "0.4.0"
+version = "0.5.0"
 description = "A CLI tool for building Android APKs from Python source trees"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,8 @@ packages = ["Py2APK", "Py2APK.compiler_j", "Py2APK.stdlib", "Py2APK.stdlib.urlli
 [tool.ruff]
 target-version = "py310"
 line-length = 88
+# Plain programs for the compiler. Their style is part of the test.
+extend-exclude = ["tests/idioms"]
 src = ["Py2APK"]
 
 [tool.ruff.lint]
@@ -77,6 +79,9 @@ known-first-party = ["Py2APK"]
 [tool.ty.environment]
 extra-paths = ["ty-stubs"]
 
+[tool.ty.src]
+exclude = ["tests/idioms"]
+
 [tool.ty.analysis]
 strict-equality-semantics = true
 
@@ -84,3 +89,11 @@ strict-equality-semantics = true
 missing-type-argument = "error"
 redundant-condition = "error"
 unused-ignore-comment = "error"
+
+# These two files call Java methods on `str`. The compiler checks each call
+# against the Java jars when it builds them.
+[[tool.ty.overrides]]
+include = ["Py2APK/stdlib/py2apk.py", "Py2APK/stdlib/json.py"]
+
+[tool.ty.overrides.rules]
+missing-attribute = "ignore"

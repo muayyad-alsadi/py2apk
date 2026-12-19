@@ -40,7 +40,7 @@ This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 - Py2APK/compiler_j/module.py
 - Py2APK/stdlib/re.py
 - Py2APK/stdlib_cache.py
-- ty-stubs/java/lang.pyi
+- ty-stubs/java/lang/__init__.pyi
 - ty-stubs/java/util/regex.pyi
 - tests/test_re_stdlib.py
 - docs/covered.md

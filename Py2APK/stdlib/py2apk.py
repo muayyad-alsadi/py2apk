@@ -2,9 +2,9 @@
 
 ``slice_start`` and ``slice_stop`` are ``slice.indices``. ``present`` is
 ``0`` when the bound was missing. ``chr`` is a stub: the compiler replaces
-that method with the one-character ``String`` sequence. ``next_or`` is a
-stub too: the compiler writes a method that returns the next item, or
-``default`` at the end. ``Error`` is the
+that method with the one-character ``String`` sequence. ``next_or``,
+``truth``, ``floor_div``, and ``floor_mod`` are stubs too: the compiler
+writes the methods of ``compiler_j/runtime.py``. ``Error`` is the
 throwable ``raise`` builds. ``cause`` starts null. ``raise Error() from other``
 is the only writer.
 """
@@ -12,26 +12,47 @@ is the only writer.
 from collections.abc import Iterator
 from typing import cast
 
+from java.io import ByteArrayOutputStream
 from java.lang import (
+    ArithmeticException,
+    Boolean,
+    Byte,
     Character,
+    ClassCastException,
     Double,
     Exception,  # noqa: A004
     Float,
     IllegalArgumentException,
+    IndexOutOfBoundsException,
     Integer,
+    Long,
+    Math,
     NullPointerException,
+    Number,
     Object,
     Runnable,
     String,
     StringBuilder,
     Throwable,
 )
+from java.lang.reflect import Array
 from java.math import BigDecimal, MathContext, RoundingMode
-from java.util import Locale, NoSuchElementException
+from java.util import (
+    ArrayList,
+    Collection,
+    HashSet,
+    LinkedHashMap,
+    List,
+    Locale,
+    Map,
+    NoSuchElementException,
+    Set,
+)
 from java.util.concurrent import ExecutorService, Semaphore
 from java.util.concurrent.atomic import AtomicBoolean
 
 double = float
+long = int
 
 
 class Error(Exception):
@@ -156,6 +177,709 @@ def str_join(sep: str, parts: list[str]) -> str:
 
 def next_or(_source: Iterator[Object], default: Object) -> Object:
     return default
+
+
+def truth(value: Object) -> bool:
+    return value is not None
+
+
+def floor_div(left: int, _right: int) -> int:
+    return left
+
+
+def floor_mod(left: int, _right: int) -> int:
+    return left
+
+
+def list_first(items: ArrayList, index: int) -> Object:
+    if items.size() == 0:
+        raise IllegalArgumentException("iterable argument is empty")
+    return items.get(index)
+
+
+def list_pop(items: ArrayList, index: int) -> Object:
+    if items.size() == 0:
+        raise IndexOutOfBoundsException("pop from empty list")
+    at = index + items.size() if index < 0 else index
+    return items.remove(at)
+
+
+def list_insert(items: ArrayList, index: int, value: Object) -> None:
+    size = items.size()
+    at = index + size if index < 0 else index
+    if at < 0:
+        at = 0
+    if at > size:
+        at = size
+    items.add(at, value)
+
+
+def list_index(items: ArrayList, value: Object) -> int:
+    found = items.indexOf(value)
+    if found < 0:
+        raise IllegalArgumentException(represent(value) + " is not in list")
+    return found
+
+
+def list_remove(items: ArrayList, value: Object) -> None:
+    items.remove(list_index(items, value))
+
+
+def list_count(items: ArrayList, value: Object) -> int:
+    count = 0
+    index = 0
+    while index < items.size():
+        if same(items.get(index), value):
+            count += 1
+        index += 1
+    return count
+
+
+def list_copy(items: ArrayList) -> ArrayList:
+    return ArrayList(items)
+
+
+def list_assign(items: ArrayList, other: ArrayList) -> None:
+    items.clear()
+    items.addAll(other)
+
+
+def list_concat(left: ArrayList, right: ArrayList) -> ArrayList:
+    joined = ArrayList(left)
+    joined.addAll(right)
+    return joined
+
+
+def list_repeat(items: ArrayList, count: int) -> ArrayList:
+    joined = ArrayList()
+    while count > 0:
+        joined.addAll(items)
+        count -= 1
+    return joined
+
+
+def set_remove(items: HashSet, value: Object) -> None:
+    if not items.remove(value):
+        raise NoSuchElementException(represent(value))
+
+
+def set_copy(items: HashSet) -> HashSet:
+    return HashSet(items)
+
+
+def set_union(left: HashSet, right: HashSet) -> HashSet:
+    made = HashSet(left)
+    made.addAll(right)
+    return made
+
+
+def set_both(left: HashSet, right: HashSet) -> HashSet:
+    made = HashSet(left)
+    made.retainAll(right)
+    return made
+
+
+def set_minus(left: HashSet, right: HashSet) -> HashSet:
+    made = HashSet(left)
+    made.removeAll(right)
+    return made
+
+
+def dict_item(items: Map, key: Object) -> Object:
+    if not items.containsKey(key):
+        raise NoSuchElementException(represent(key))
+    return items.get(key)
+
+
+def dict_get(items: Map, key: Object, default: Object) -> Object:
+    return items.get(key) if items.containsKey(key) else default
+
+
+def dict_pop(items: Map, key: Object) -> Object:
+    value = dict_item(items, key)
+    items.remove(key)
+    return value
+
+
+def dict_take(items: Map, key: Object, default: Object) -> Object:
+    return dict_pop(items, key) if items.containsKey(key) else default
+
+
+def dict_setdefault(items: Map, key: Object, default: Object) -> Object:
+    if not items.containsKey(key):
+        items.put(key, default)
+    return items.get(key)
+
+
+def dict_copy(items: Map) -> LinkedHashMap:
+    return LinkedHashMap(items)
+
+
+def as_array(value: Object) -> list[Object]:
+    """Return the items that a loop over an untyped value gives."""
+    if isinstance(value, Collection):
+        return value.toArray()
+    if isinstance(value, Map):
+        return value.keySet().toArray()
+    made = ArrayList()
+    if isinstance(value, String):
+        for mark in value:
+            made.add(mark)
+        return made.toArray()
+    if not is_array(value):
+        raise ClassCastException("this value is not iterable")
+    index = 0
+    while index < Array.getLength(value):
+        made.add(Array.get(value, index))
+        index += 1
+    return made.toArray()
+
+
+def is_array(value: Object) -> bool:
+    return value is not None and value.getClass().isArray()
+
+
+def item(value: Object, key: Object) -> Object:
+    """Return ``value[key]`` for a value that has no type at compile time."""
+    if isinstance(value, Map):
+        return dict_item(value, key)
+    if not isinstance(key, Integer):
+        raise ClassCastException("list indices must be integers")
+    items = as_array(value)
+    return items[key.intValue()]
+
+
+def wide(value: Object) -> double:
+    """Return an untyped number with the digits that Python shows."""
+    if isinstance(value, Float):
+        return fmt_f2d(value.floatValue())
+    if isinstance(value, Number):
+        return value.doubleValue()
+    raise ClassCastException("a number is needed, not " + represent(value))
+
+
+def to_double(value: Object) -> double:
+    """Return ``float(value)``."""
+    if isinstance(value, String):
+        return Double.parseDouble(value.trim())
+    return wide(_whole(value))
+
+
+def to_int(value: Object) -> int:
+    """Return ``int(value)``."""
+    if isinstance(value, String):
+        return Integer.parseInt(value.trim())
+    return fmt_float_to_int(wide(_whole(value)))
+
+
+def int_base(text: str, base: int) -> int:
+    """Return ``int(text, base)``."""
+    return Integer.parseInt(text.trim(), base)
+
+
+def _whole(value: Object) -> Object:
+    """Return 1 or 0 for a bool, and any other value as it is."""
+    if isinstance(value, Boolean):
+        return 1 if value.booleanValue() else 0
+    return value
+
+
+def order(left: Object, right: Object) -> int:
+    """Return a number below, equal to, or above zero for ``left`` and ``right``."""
+    if isinstance(left, String) and isinstance(right, String):
+        return left.compareTo(right)
+    return Double.compare(wide(_whole(left)), wide(_whole(right)))
+
+
+def operate(left: Object, right: Object, name: str) -> Object:
+    """Return ``left name right`` for values that have no type at compile time."""
+    if name == "+" and isinstance(left, String):
+        if not isinstance(right, String):
+            raise ClassCastException("can only concatenate str to str")
+        return left.concat(right)
+    if name == "+" and isinstance(left, Collection):
+        joined = ArrayList(left)
+        for value in as_array(right):
+            joined.add(value)
+        return joined
+    if name == "*" and isinstance(left, String):
+        return str_repeat(left, to_int(right))
+    left = _whole(left)
+    right = _whole(right)
+    real = isinstance(left, float) or isinstance(right, float)
+    if real or name == "/" or name == "**":
+        return _operate_real(wide(left), wide(right), name)
+    if not isinstance(left, Number) or not isinstance(right, Number):
+        raise ClassCastException("arithmetic needs two numbers")
+    return _operate_whole(left.longValue(), right.longValue(), name)
+
+
+def _operate_real(left: double, right: double, name: str) -> Object:
+    if name == "+":
+        return left + right
+    if name == "-":
+        return left - right
+    if name == "*":
+        return left * right
+    if name == "**":
+        return Math.pow(left, right)
+    if right == 0:
+        raise ArithmeticException("division by zero")
+    if name == "/":
+        return left / right
+    whole = Math.floor(left / right)
+    return whole if name == "//" else left - whole * right
+
+
+def _operate_whole(left: long, right: long, name: str) -> Object:
+    found = left
+    if name == "+":
+        found = left + right
+    elif name == "-":
+        found = left - right
+    elif name == "*":
+        found = left * right
+    elif right == 0:
+        raise ArithmeticException("division by zero")
+    else:
+        rest = left % right
+        found = (left - rest) // right if name == "//" else rest
+    if -2147483648 <= found <= 2147483647:
+        return Integer.valueOf(Long.toString(found))
+    return found
+
+
+def contains(value: Object, key: Object) -> bool:
+    """Return ``key in value`` for a value that has no type at compile time."""
+    if isinstance(value, Map):
+        return value.containsKey(key)
+    if isinstance(value, String):
+        return value.contains(text(key))
+    return any(same(found, key) for found in as_array(value))
+
+
+def put_item(owner: Object, key: Object, value: Object) -> None:
+    """Do ``owner[key] = value`` for a value with no type at compile time."""
+    if isinstance(owner, Map):
+        owner.put(key, value)
+        return
+    if not isinstance(owner, ArrayList):
+        raise ClassCastException("this value does not support item assignment")
+    index = to_int(key)
+    owner.set(index + owner.size() if index < 0 else index, value)
+
+
+def size(value: Object) -> int:
+    if isinstance(value, String):
+        return value.length()
+    if isinstance(value, Collection):
+        return value.size()
+    if isinstance(value, Map):
+        return value.size()
+    if not is_array(value):
+        raise ClassCastException("this value has no len()")
+    return Array.getLength(value)
+
+
+def same(left: Object, right: Object) -> bool:
+    """Return ``left == right``. Python compares 1 and 1.0 by value."""
+    if left is None or right is None:
+        return left is None and right is None
+    if isinstance(left, Number) and isinstance(right, Number):
+        return left.doubleValue() == right.doubleValue()
+    if isinstance(left, Map) and isinstance(right, Map):
+        return _same_entries(left, right)
+    if _is_sequence(left) and _is_sequence(right):
+        return _same_items(as_array(left), as_array(right))
+    return left.equals(right)
+
+
+def _is_sequence(value: Object) -> bool:
+    return is_array(value) or isinstance(value, List)
+
+
+def _same_items(left: list[Object], right: list[Object]) -> bool:
+    if len(left) != len(right):
+        return False
+    index = 0
+    while index < len(left) and same(left[index], right[index]):
+        index += 1
+    return index == len(left)
+
+
+def _same_entries(left: Map, right: Map) -> bool:
+    if left.size() != right.size():
+        return False
+    for key in left:
+        if not right.containsKey(key) or not same(left.get(key), right.get(key)):
+            return False
+    return True
+
+
+def text(value: Object) -> str:
+    """Return ``str(value)``."""
+    if isinstance(value, String):
+        return value
+    if isinstance(value, Throwable):
+        message = value.getMessage()
+        return "" if message is None else message
+    return represent(value)
+
+
+def represent(value: Object) -> str:
+    """Return ``repr(value)``."""
+    if value is None:
+        return "None"
+    if isinstance(value, String):
+        return fmt_repr_str(value, False)
+    if isinstance(value, Boolean):
+        return "True" if value.booleanValue() else "False"
+    if isinstance(value, float):
+        return _float_text(wide(value))
+    if isinstance(value, Map):
+        return _pairs_text(value)
+    if isinstance(value, Set):
+        if value.size() == 0:
+            return "set()"
+        return "{" + _items_text(value.toArray()) + "}"
+    if isinstance(value, Collection):
+        return "[" + _items_text(value.toArray()) + "]"
+    if not is_array(value):
+        return value.toString()
+    if value.getClass().getComponentType() == Byte.TYPE:
+        return bytes_text(cast(bytes, value))
+    return "[" + _items_text(as_array(value)) + "]"
+
+
+def _float_text(value: double) -> str:
+    if Double.isNaN(value):
+        return "nan"
+    if Double.isInfinite(value):
+        return "inf" if value > 0 else "-inf"
+    mark = "-" if Double.toString(value).startsWith("-") else ""
+    return mark + _format_double_repr(abs(value), False)
+
+
+def _items_text(items: list[Object]) -> str:
+    built = StringBuilder()
+    for value in items:
+        if built.length() > 0:
+            built.append(", ")
+        built.append(represent(value))
+    return built.toString()
+
+
+def _pairs_text(items: Map) -> str:
+    built = StringBuilder()
+    for key in items.keySet().toArray():
+        if built.length() > 0:
+            built.append(", ")
+        built.append(represent(key)).append(": ")
+        built.append(represent(items.get(key)))
+    return "{" + built.toString() + "}"
+
+
+def bytes_text(data: bytes) -> str:
+    built = StringBuilder()
+    index = 0
+    while index < len(data):
+        code = data[index]
+        index += 1
+        if code == 92 or code == 39:
+            built.append("\\").append(chr(code))
+        elif code == 10:
+            built.append("\\n")
+        elif code == 13:
+            built.append("\\r")
+        elif code == 9:
+            built.append("\\t")
+        elif code < 32 or code > 126:
+            built.append("\\x")
+            _append_byte(built, code)
+        else:
+            built.append(chr(code))
+    return "b'" + built.toString() + "'"
+
+
+def _append_byte(out: StringBuilder, code: int) -> None:
+    if code < 16:
+        out.append("0")
+    out.append(Integer.toHexString(code))
+
+
+def bytes_hex(data: bytes) -> str:
+    built = StringBuilder()
+    index = 0
+    while index < len(data):
+        _append_byte(built, data[index])
+        index += 1
+    return built.toString()
+
+
+def _has_at(data: bytes, part: bytes, start: int) -> bool:
+    if start < 0 or start + len(part) > len(data):
+        return False
+    index = 0
+    while index < len(part):
+        if data[start + index] != part[index]:
+            return False
+        index += 1
+    return True
+
+
+def bytes_find(data: bytes, part: bytes) -> int:
+    start = 0
+    while start + len(part) <= len(data):
+        if _has_at(data, part, start):
+            return start
+        start += 1
+    return -1
+
+
+def bytes_startswith(data: bytes, part: bytes) -> bool:
+    return _has_at(data, part, 0)
+
+
+def bytes_endswith(data: bytes, part: bytes) -> bool:
+    return _has_at(data, part, len(data) - len(part))
+
+
+def bytes_partition(data: bytes, sep: bytes) -> list[bytes]:
+    found = bytes_find(data, sep)
+    if found < 0:
+        return [data, b"", b""]
+    return [data[:found], sep, data[found + len(sep) :]]
+
+
+def bytes_concat(left: bytes, right: bytes) -> bytes:
+    out = ByteArrayOutputStream()
+    out.write(left, 0, len(left))
+    out.write(right, 0, len(right))
+    return out.toByteArray()
+
+
+def round_digits(value: double, digits: int) -> double:
+    """Return ``round(value, digits)``. A tie goes to the even digit."""
+    if Double.isNaN(value) or Double.isInfinite(value):
+        return value
+    return BigDecimal(value).setScale(digits, RoundingMode.HALF_EVEN).doubleValue()
+
+
+def round_whole(value: double) -> int:
+    return fmt_float_to_int(round_digits(value, 0))
+
+
+def str_ord(value: str) -> int:
+    if value.codePointCount(0, len(value)) != 1:
+        raise ClassCastException("ord() expected a character")
+    return value.codePointAt(0)
+
+
+def str_encode(value: str, encoding: str = "utf-8") -> bytes:
+    return value.getBytes(encoding)
+
+
+def str_repeat(value: str, count: int) -> str:
+    built = StringBuilder()
+    _append_repeat(built, value, count)
+    return built.toString()
+
+
+def _is_blank(code: int) -> bool:
+    return Character.isWhitespace(code) or Character.isSpaceChar(code)
+
+
+def str_words(value: str) -> list[str]:
+    words: list[str] = []
+    start = -1
+    index = 0
+    while index < len(value):
+        if _is_blank(value.codePointAt(index)):
+            if start >= 0:
+                words.append(value[start:index])
+            start = -1
+        elif start < 0:
+            start = index
+        index += 1
+    if start >= 0:
+        words.append(value[start:])
+    return words
+
+
+def str_split(value: str, sep: str, most: int) -> list[str]:
+    if len(sep) == 0:
+        raise IllegalArgumentException("empty separator")
+    parts: list[str] = []
+    start = 0
+    found = value.indexOf(sep)
+    while found >= 0 and most != 0:
+        parts.append(value[start:found])
+        start = found + len(sep)
+        found = value.indexOf(sep, start)
+        most -= 1
+    parts.append(value[start:])
+    return parts
+
+
+def str_lines(value: str) -> list[str]:
+    parts = str_split(value.replace("\r\n", "\n").replace("\r", "\n"), "\n", -1)
+    last = len(parts) - 1
+    return parts[:last] if len(parts[last]) == 0 else parts
+
+
+def _parted(value: str, sep: str, found: int) -> list[str]:
+    return [value[:found], sep, value[found + len(sep) :]]
+
+
+def str_partition(value: str, sep: str) -> list[str]:
+    found = value.indexOf(sep)
+    return [value, "", ""] if found < 0 else _parted(value, sep, found)
+
+
+def str_rpartition(value: str, sep: str) -> list[str]:
+    found = value.lastIndexOf(sep)
+    return ["", "", value] if found < 0 else _parted(value, sep, found)
+
+
+def _is_cut(value: str, index: int, marks: str) -> bool:
+    """Return whether ``strip`` removes the character. A blank means all blanks."""
+    if marks.equals(" "):
+        return _is_blank(value.codePointAt(index))
+    return marks.contains(value[index])
+
+
+def str_lstrip(value: str, marks: str) -> str:
+    start = 0
+    while start < len(value) and _is_cut(value, start, marks):
+        start += 1
+    return value[start:]
+
+
+def str_rstrip(value: str, marks: str) -> str:
+    stop = len(value)
+    while stop > 0 and _is_cut(value, stop - 1, marks):
+        stop -= 1
+    return value[:stop]
+
+
+def str_strip(value: str, marks: str) -> str:
+    return str_rstrip(str_lstrip(value, marks), marks)
+
+
+def str_title(value: str) -> str:
+    built = StringBuilder()
+    inside = False
+    for mark in value:
+        built.append(
+            mark.toLowerCase(Locale.ROOT) if inside else mark.toUpperCase(Locale.ROOT)
+        )
+        inside = Character.isLetter(mark.codePointAt(0))
+    return built.toString()
+
+
+def str_capitalize(value: str) -> str:
+    return value[:1].toUpperCase(Locale.ROOT) + value[1:].toLowerCase(Locale.ROOT)
+
+
+def _all_marks(value: str, kind: int) -> bool:
+    for mark in value:
+        code = mark.codePointAt(0)
+        letter = Character.isLetter(code)
+        digit = Character.isDigit(code)
+        fits = letter or digit
+        if kind == 0:
+            fits = digit
+        elif kind == 1:
+            fits = letter
+        elif kind == 2:
+            fits = _is_blank(code)
+        if not fits:
+            return False
+    return len(value) > 0
+
+
+def str_isdigit(value: str) -> bool:
+    return _all_marks(value, 0)
+
+
+def str_isalpha(value: str) -> bool:
+    return _all_marks(value, 1)
+
+
+def str_isspace(value: str) -> bool:
+    return _all_marks(value, 2)
+
+
+def str_isalnum(value: str) -> bool:
+    return _all_marks(value, 3)
+
+
+def str_isupper(value: str) -> bool:
+    upper = value.toUpperCase(Locale.ROOT)
+    return value.equals(upper) and not upper.equals(value.toLowerCase(Locale.ROOT))
+
+
+def str_islower(value: str) -> bool:
+    lower = value.toLowerCase(Locale.ROOT)
+    return value.equals(lower) and not lower.equals(value.toUpperCase(Locale.ROOT))
+
+
+def str_count(value: str, part: str) -> int:
+    if len(part) == 0:
+        return len(value) + 1
+    return len(str_split(value, part, -1)) - 1
+
+
+def str_index(value: str, part: str) -> int:
+    found = value.indexOf(part)
+    if found < 0:
+        raise IllegalArgumentException("substring not found")
+    return found
+
+
+def str_ljust(value: str, width: int, fill: str) -> str:
+    return value + str_repeat(fill, width - len(value))
+
+
+def str_rjust(value: str, width: int, fill: str) -> str:
+    return str_repeat(fill, width - len(value)) + value
+
+
+def str_center(value: str, width: int, fill: str) -> str:
+    space = width - len(value)
+    if space <= 0:
+        return value
+    left = space // 2 + (space & width & 1)
+    return str_repeat(fill, left) + value + str_repeat(fill, space - left)
+
+
+def str_zfill(value: str, width: int) -> str:
+    if value.startsWith("-") or value.startsWith("+"):
+        return value[:1] + str_rjust(value[1:], width - 1, "0")
+    return str_rjust(value, width, "0")
+
+
+def str_removeprefix(value: str, part: str) -> str:
+    return value[len(part) :] if value.startsWith(part) else value
+
+
+def str_removesuffix(value: str, part: str) -> str:
+    if len(part) > 0 and value.endsWith(part):
+        return value[: len(value) - len(part)]
+    return value
+
+
+def int_pow(base: long, exponent: long) -> long:
+    """Return ``base ** exponent``. A fraction does not fit an int."""
+    if exponent < 0:
+        raise IllegalArgumentException("int ** a negative int is a float in Python")
+    result: long = 1
+    while exponent > 0:
+        if (exponent & 1) == 1:
+            result = result * base
+        base = base * base
+        exponent = exponent >> 1
+    return result
 
 
 def resolved(value: Object) -> Promise:

@@ -203,17 +203,6 @@ def _assert_loop_controls(test: unittest.TestCase) -> None:
                 (
                     "class Host:",
                     "    def run(self) -> None:",
-                    '        items = (1, "a")',
-                    "",
-                )
-            )
-        )
-    with test.assertRaises(JasminCompilerError):
-        _compiled_class(
-            "\n".join(
-                (
-                    "class Host:",
-                    "    def run(self) -> None:",
                     "        break",
                     "",
                 )
@@ -360,15 +349,13 @@ def _assert_tuple_for(test: unittest.TestCase) -> None:
     test.assertIn("checkcast [I", caller)
     test.assertIn("iaload", caller)
     scalar = "for unpack requires an array element"
-    named = "for target must be a name or a tuple of names"
+    number = "cannot unpack a value of type I"
     _assert_raises(test, _host(("for a, b in (1, 2):", "    pass")), scalar)
-    _assert_raises(
-        test,
-        _host(("for a, *rest in [(1, 2)]:", "    pass")),
-        "starred assignment targets are unsupported",
+    rest = _compiled_class(
+        _host(("for a, *rest in [(1, 2)]:", "    pass", "for [a, b] in [(1, 2)]:", "    pass"))
     )
-    _assert_raises(test, _host(("for [a, b] in [(1, 2)]:", "    pass")), named)
-    _assert_raises(test, _host(("for (a, b), c in [(1, 2)]:", "    pass")), named)
+    test.assertIn("if_icmpge", rest)
+    _assert_raises(test, _host(("for (a, b), c in [(1, 2)]:", "    pass")), number)
     _assert_raises(
         test,
         _host(("for a, b in [[1], [2, 3]]:", "    pass")),

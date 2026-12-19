@@ -87,44 +87,6 @@ class AliasLoweringTests(unittest.TestCase):
             )
             self.assertIn("checkcast [Ljava/lang/String;", changed)
 
-            mixed = root / "src" / "Mixed.py"
-            _ = mixed.write_text(
-                "\n".join(
-                    (
-                        "class Mixed:",
-                        "    def run(self) -> None:",
-                        '        values = [1, "a"]',
-                        "",
-                    )
-                )
-            )
-            catalog = JarCatalog(database)
-            try:
-                with self.assertRaises(JasminCompilerError) as raised:
-                    compile_py2j(mixed, root / "Mixed.j", catalog, {})
-            finally:
-                catalog.close()
-            self.assertIn("a list needs one element type", str(raised.exception))
-
-            mixed_map = root / "src" / "MixedMap.py"
-            _ = mixed_map.write_text(
-                "\n".join(
-                    (
-                        "class MixedMap:",
-                        "    def run(self) -> None:",
-                        '        pairs = {"a": 1, "b": "c"}',
-                        "",
-                    )
-                )
-            )
-            catalog = JarCatalog(database)
-            try:
-                with self.assertRaises(JasminCompilerError) as raised_map:
-                    compile_py2j(mixed_map, root / "MixedMap.j", catalog, {})
-            finally:
-                catalog.close()
-            self.assertIn("one key type and one value type", str(raised_map.exception))
-
 
 def _collection_source(body: str, preamble: str = "") -> str:
     lines = ["class Host:", "    def run(self) -> None:"]
@@ -157,11 +119,9 @@ class SetLiteralTests(unittest.TestCase):
         )
         self.assertEqual(jasmin.count("Integer/valueOf"), 2)
 
-    def test_rejects_a_mixed_set(self) -> None:
+    def test_a_mixed_set_has_items_of_any_type(self) -> None:
         source = _collection_source('values = {1, "a"}')
-        with self.assertRaises(JasminCompilerError) as raised:
-            _compiled_class(source, collections=True)
-        self.assertIn("a set needs one element type", str(raised.exception))
+        self.assertIn("java/util/HashSet/add", _compiled_class(source, collections=True))
 
     def test_rejects_a_null_element(self) -> None:
         with self.assertRaises(JasminCompilerError) as raised:

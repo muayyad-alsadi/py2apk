@@ -128,7 +128,7 @@ class PrintCallTests(unittest.TestCase):
             (
                 "bool_arg",
                 _class_source("print(flag)", params="flag: bool"),
-                (sys_out, "invokevirtual java/io/PrintStream/println(Z)V"),
+                (sys_out, "invokestatic py2apk/fmt_bool(Z)"),
             ),
             (
                 "float_arg",
@@ -146,7 +146,7 @@ class PrintCallTests(unittest.TestCase):
                 (
                     sys_out,
                     "aconst_null",
-                    "invokevirtual java/io/PrintStream/println(Ljava/lang/Object;)V",
+                    "invokestatic py2apk/text(Ljava/lang/Object;)",
                 ),
             ),
             (
@@ -175,44 +175,24 @@ class PrintCallTests(unittest.TestCase):
                 jasmin = _compiled_class(source)
                 for snippet in snippets:
                     self.assertIn(snippet, jasmin)
-                self.assertNotIn("\n    pop\n", jasmin)
+                self.assertNotIn(")V\n    pop\n", jasmin)
 
 
     def test_print_rejects_unsupported_forms(self) -> None:
         cases: tuple[tuple[str, str, str], ...] = (
             (
-                "sep_kw",
-                _class_source('print("a", sep=",")'),
-                "keyword arguments are unsupported",
-            ),
-            (
-                "end_kw",
-                _class_source('print("a", end="")'),
-                "keyword arguments are unsupported",
-            ),
-            (
                 "file_kw",
                 _class_source('print("a", file=None)'),
-                "keyword arguments are unsupported",
+                "print() accepts the keywords sep and end",
             ),
             (
                 "flush_kw",
                 _class_source('print("a", flush=True)'),
-                "keyword arguments are unsupported",
+                "print() accepts the keywords sep and end",
             ),
             (
                 "nested_kw",
                 _class_source('print(print("a", sep=","))'),
-                "keyword arguments are unsupported",
-            ),
-            (
-                "bytes_arg",
-                _class_source("print(data)", params="data: bytes"),
-                "unsupported builtin print",
-            ),
-            (
-                "array_arg",
-                _class_source('print(["a", "b"])'),
                 "unsupported builtin print",
             ),
             (
@@ -272,7 +252,7 @@ class PrintCallTests(unittest.TestCase):
         lines = _assemble_and_run_driver(self, tools, py_source, java_driver)
         self.assertEqual(
             lines,
-            ["", "hi", "42", "true", "1.5", "null", "n: 7 ok", "JVM_PRINT_BYTES_OK"],
+            ["", "hi", "42", "True", "1.5", "None", "n: 7 ok", "JVM_PRINT_BYTES_OK"],
         )
 
 

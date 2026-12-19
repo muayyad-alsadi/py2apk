@@ -200,9 +200,7 @@ _REJECTED_CASES = {
     ),
     "await_raw_promise": (
         "from py2apk import Promise\n\n"
-        "async def one() -> int:\n    return 1\n\n"
-        "async def f() -> int:\n"
-        "    pending: Promise = one()\n"
+        "async def f(pending: Promise) -> int:\n"
         "    return await pending\n",
         "await requires a Promise with known element type",
     ),
@@ -247,15 +245,11 @@ _REJECTED_CASES = {
         "async def one() -> int:\n    return 1\n\n"
         "async def f() -> None:\n"
         "    pending: Promise[str] = one()\n",
-        "promise element type",
+        "do not match the annotation",
     ),
     "missing_parameter_annotation": (
         "async def f(value) -> int:\n    return 1\n",
         "requires a type annotation",
-    ),
-    "missing_return_annotation": (
-        "async def f():\n    return 1\n",
-        "require a return annotation",
     ),
     "rejected_unknown_local": (
         "from py2apk import Error, rejected\n\n"

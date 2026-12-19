@@ -4,50 +4,50 @@
   "level": "L1",
   "outcome": "passed",
   "method": "evidence",
-  "spec_hash": "ad2354ef1869a3b4b60ba490389b68d06485ce66a5529f37737449c0f2c02b08",
+  "spec_hash": "d07b3ce4c73c066c9ec90641223320dc65f33c53e20fdb442b2972eaeb6f4f3a",
   "subject": {
     "algorithm": "sha256",
-    "hash": "e52701cf203a1ea3f879e1ce388738e14b389ac180d3d48dd2795f86fdca168d",
+    "hash": "59ba3e2e87292d0dac3d8c5809f130b6f3403d26339d68bc04a1d8ed6e4740ae",
     "paths": [
       {
         "path": "Py2APK/compiler_j/base.py",
         "kind": "file",
-        "hash": "0f41452fbe8ea92c14ecef7067f63113a472ae711b055ee48be3b426cf2a6194"
+        "hash": "0c8377aad6bf883a168e0bce4f07a4f73a48bfe1e38a2367ebb45f4341eda376"
       },
       {
         "path": "Py2APK/compiler_j/indexer.py",
         "kind": "file",
-        "hash": "045740d6a1907066023be25824d74fb81c83fdacc4fb0fe7ddd9b9ba61b53d3d"
+        "hash": "dcce3b9ebb21db0b14eff2198b37959d1abc34f3e83d3948a50b00b903c4ff98"
       },
       {
         "path": "Py2APK/compiler_j/module.py",
         "kind": "file",
-        "hash": "4be5fb21ed22b9f59591ea3153079a72d240c37cfab10fe4fe95cb09e3028ffd"
+        "hash": "c676fa6724426c7f02b5ab4ac1a0933ae88b03b9aaa8d0865594a8d9dbeee231"
       },
       {
         "path": "Py2APK/stdlib/re.py",
         "kind": "file",
-        "hash": "0e7c7065226f77d505e63b3b4b0b67c87fc4d9b9f546a289d3bf035f42ee7212"
+        "hash": "57829412045243bf728c1dceff3739167dac477c5ae90b4367f1da75ddee6051"
       },
       {
         "path": "Py2APK/stdlib_cache.py",
         "kind": "file",
-        "hash": "48a8dd7f1943c211c71a8d5c5e93290a1a9c6ad73d2f11d19554aa87173e0d8d"
+        "hash": "80840aad8494aef27afccf135975c26756fec4dbb4a28d9e7518fcfc88416345"
       },
       {
         "path": "ROADMAP.md",
         "kind": "file",
-        "hash": "d7dc1c0f7a522c64c54fd0ef368f9b417606fbb468dbe4f9e25733b0ab8255b1"
+        "hash": "d19e2945547aa4c78304c8e6f159213beaacde8045b752c2e510435a0f702453"
       },
       {
         "path": "docs/covered.md",
         "kind": "file",
-        "hash": "20711562272ba66a12a027db4f11fe4da2b826cb63c51ebc369c64cdf78a51bc"
+        "hash": "c1f90fb4865b1ba6f3b7183d80f5f084c915fdd13b6903a1a18b8ddc331cc073"
       },
       {
         "path": "docs/not-covered.md",
         "kind": "file",
-        "hash": "3ba0b2011d4ae01dcda2f8f654ac0430b408a5e5b09b4323df5dc3f3d1db58b4"
+        "hash": "46a37a75df836def52f723d7c67c45b79093593a8231bf0be85d9f4371179385"
       },
       {
         "path": "go.mod",
@@ -72,12 +72,12 @@
       {
         "path": "tests/test_re_stdlib.py",
         "kind": "file",
-        "hash": "cf3985385985f24fa9d35b095572dd58f3ea23c3f65c2b7e5ece6ecce603199a"
+        "hash": "10b6af897d2f6e4f52695b10cc40feb4b20f025d6682ecefba9b43fe85eeec05"
       },
       {
-        "path": "ty-stubs/java/lang.pyi",
+        "path": "ty-stubs/java/lang/__init__.pyi",
         "kind": "file",
-        "hash": "cd52186a285786ba8b2ba792b9022a176b932563c2ea1984c1c38dd0543e18b1"
+        "hash": "1653f89944dc746b0303f6bf21413e74b961a9fb9601bd03c050fe76cfd66892"
       },
       {
         "path": "ty-stubs/java/util/regex.pyi",
@@ -93,6 +93,6 @@
     "sila_version": "v1.2.2",
     "bwrap": "bubblewrap 0.13.1"
   },
-  "previous": "629130f8bf0c4f46d563b55b821ad7182bc407ae8f4c2f8851fdb86b574c67e7",
-  "verified_at": "2026-12-19T19:54:32Z"
+  "previous": "e8d1e29e88e98f6491b3323ca2ff2773d03781aad6b33a8e8313fafe8febc856",
+  "verified_at": "2026-12-19T22:10:01Z"
 }

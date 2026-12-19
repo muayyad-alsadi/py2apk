@@ -1,0 +1,774 @@
+"""Methods and operators of list, dict, set, tuple, str, and bytes."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+
+from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.comprehensions import _InnerFor, _listed
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    GROWN_LIST,
+    _array_of,
+    _entry_type,
+    _is_empty_container,
+    _items_of,
+    _map_items,
+    _map_type,
+    _set_type,
+    _tuple_items,
+    _Typed,
+)
+from Py2APK.compiler_j.types import (
+    _ARRAY_LIST,
+    _BOX_METHODS,
+    _HASH_SET,
+    _LINKED_HASH_MAP,
+    _STRING,
+    _STRING_ARRAY,
+    _internal_name,
+    _list_element,
+    _literal_int,
+    _optional_descriptor,
+)
+
+_MAP = "java/util/Map"
+_LIST = "Ljava/util/ArrayList;"
+
+
+@dataclass(frozen=True)
+class _Method:
+    """One container method: the Java call, its arguments, and its result.
+
+    An argument letter is ``x`` for an item, ``k`` and ``v`` for a key and a
+    value, ``i`` for int, ``s`` for str, ``b`` for bytes, and ``c`` for the
+    same container type. ``default`` is the text to push for a missing one.
+    """
+
+    call: str
+    arguments: str = ""
+    result: str = "V"
+    default: str = ""
+
+
+def _helper(name: str, parameters: str, result: str) -> str:
+    return f"invokestatic py2apk/{name}({parameters}){result}"
+
+
+_LIST_METHODS = {
+    ("append", 1): _Method("invokevirtual java/util/ArrayList/add(Ljava/lang/Object;)Z", "x", "pop"),
+    ("pop", 0): _Method(_helper("list_pop", _LIST + "I", _OBJECT), "", "x", "iconst_m1"),
+    ("pop", 1): _Method(_helper("list_pop", _LIST + "I", _OBJECT), "i", "x"),
+    ("insert", 2): _Method(_helper("list_insert", _LIST + "I" + _OBJECT, "V"), "ix"),
+    ("remove", 1): _Method(_helper("list_remove", _LIST + _OBJECT, "V"), "x"),
+    ("index", 1): _Method(_helper("list_index", _LIST + _OBJECT, "I"), "x", "I"),
+    ("count", 1): _Method(_helper("list_count", _LIST + _OBJECT, "I"), "x", "I"),
+    ("clear", 0): _Method("invokevirtual java/util/ArrayList/clear()V"),
+    ("reverse", 0): _Method("invokestatic java/util/Collections/reverse(Ljava/util/List;)V"),
+    ("copy", 0): _Method(_helper("list_copy", _LIST, _LIST), "", "c"),
+    ("extend", 1): _Method("invokevirtual java/util/ArrayList/addAll(Ljava/util/Collection;)Z", "l", "pop"),
+    ("sort", 0): _Method(_helper("list_assign", _LIST + _LIST, "V"), "l"),
+}
+_SET = _HASH_SET
+_SET_METHODS = {
+    ("add", 1): _Method("invokevirtual java/util/HashSet/add(Ljava/lang/Object;)Z", "x", "pop"),
+    ("discard", 1): _Method("invokevirtual java/util/HashSet/remove(Ljava/lang/Object;)Z", "x", "pop"),
+    ("remove", 1): _Method(_helper("set_remove", _SET + _OBJECT, "V"), "x"),
+    ("clear", 0): _Method("invokevirtual java/util/HashSet/clear()V"),
+    ("copy", 0): _Method(_helper("set_copy", _SET, _SET), "", "c"),
+    ("union", 1): _Method(_helper("set_union", _SET + _SET, _SET), "c", "c"),
+    ("intersection", 1): _Method(_helper("set_both", _SET + _SET, _SET), "c", "c"),
+    ("difference", 1): _Method(_helper("set_minus", _SET + _SET, _SET), "c", "c"),
+    ("update", 1): _Method("invokevirtual java/util/HashSet/addAll(Ljava/util/Collection;)Z", "l", "pop"),
+}
+_DICT = "Ljava/util/Map;"
+_DICT_METHODS = {
+    ("get", 1): _Method(f"invokeinterface {_MAP}/get({_OBJECT}){_OBJECT} 2", "k", "?"),
+    ("get", 2): _Method(_helper("dict_get", _DICT + _OBJECT + _OBJECT, _OBJECT), "kd", "d"),
+    ("pop", 1): _Method(_helper("dict_pop", _DICT + _OBJECT, _OBJECT), "k", "v"),
+    ("pop", 2): _Method(_helper("dict_take", _DICT + _OBJECT + _OBJECT, _OBJECT), "kd", "d"),
+    ("setdefault", 2): _Method(_helper("dict_setdefault", _DICT + _OBJECT + _OBJECT, _OBJECT), "kv", "v"),
+    ("update", 1): _Method(f"invokeinterface {_MAP}/putAll({_DICT})V 2", "c"),
+    ("clear", 0): _Method(f"invokeinterface {_MAP}/clear()V 1"),
+    ("copy", 0): _Method(_helper("dict_copy", _DICT, _LINKED_HASH_MAP), "", "c"),
+    ("keys", 0): _Method(f"invokeinterface {_MAP}/keySet()Ljava/util/Set; 1", "", "keys"),
+    ("values", 0): _Method(f"invokeinterface {_MAP}/values()Ljava/util/Collection; 1", "", "values"),
+    ("items", 0): _Method(f"invokeinterface {_MAP}/entrySet()Ljava/util/Set; 1", "", "entries"),
+}
+
+
+def _text_method(
+    name: str, arguments: str = "", result: str = _STRING, default: str = ""
+) -> _Method:
+    parameters = "".join({"s": _STRING, "i": "I"}[item] for item in arguments)
+    if default:
+        parameters += _STRING if default.startswith("ldc") else "I"
+    return _Method(
+        _helper(f"str_{name}", _STRING + parameters, result), arguments, result, default
+    )
+
+
+_BLANK = 'ldc " "'
+_STR_METHODS = {
+    ("split", 0): _text_method("words", "", _STRING_ARRAY),
+    ("split", 1): _text_method("split", "s", _STRING_ARRAY, "iconst_m1"),
+    ("split", 2): _text_method("split", "si", _STRING_ARRAY),
+    ("splitlines", 0): _text_method("lines", "", _STRING_ARRAY),
+    ("partition", 1): _text_method("partition", "s", _STRING_ARRAY),
+    ("rpartition", 1): _text_method("rpartition", "s", _STRING_ARRAY),
+    ("strip", 1): _text_method("strip", "s"),
+    ("lstrip", 0): _text_method("lstrip", "", _STRING, _BLANK),
+    ("lstrip", 1): _text_method("lstrip", "s"),
+    ("rstrip", 0): _text_method("rstrip", "", _STRING, _BLANK),
+    ("rstrip", 1): _text_method("rstrip", "s"),
+    ("title", 0): _text_method("title"),
+    ("capitalize", 0): _text_method("capitalize"),
+    ("isdigit", 0): _text_method("isdigit", "", "Z"),
+    ("isalpha", 0): _text_method("isalpha", "", "Z"),
+    ("isalnum", 0): _text_method("isalnum", "", "Z"),
+    ("isspace", 0): _text_method("isspace", "", "Z"),
+    ("isupper", 0): _text_method("isupper", "", "Z"),
+    ("islower", 0): _text_method("islower", "", "Z"),
+    ("count", 1): _text_method("count", "s", "I"),
+    ("index", 1): _text_method("index", "s", "I"),
+    ("rfind", 1): _Method("invokevirtual java/lang/String/lastIndexOf(Ljava/lang/String;)I", "s", "I"),
+    ("center", 1): _text_method("center", "i", _STRING, _BLANK),
+    ("center", 2): _text_method("center", "is"),
+    ("ljust", 1): _text_method("ljust", "i", _STRING, _BLANK),
+    ("ljust", 2): _text_method("ljust", "is"),
+    ("rjust", 1): _text_method("rjust", "i", _STRING, _BLANK),
+    ("rjust", 2): _text_method("rjust", "is"),
+    ("zfill", 1): _text_method("zfill", "i"),
+    ("removeprefix", 1): _text_method("removeprefix", "s"),
+    ("removesuffix", 1): _text_method("removesuffix", "s"),
+    ("casefold", 0): _Method("invokevirtual java/lang/String/toLowerCase()Ljava/lang/String;", "", _STRING),
+    ("encode", 0): _Method(
+        _helper("str_encode", _STRING + _STRING, "[B"), "", "[B", 'ldc "utf-8"'
+    ),
+    ("encode", 1): _Method(_helper("str_encode", _STRING + _STRING, "[B"), "s", "[B"),
+}
+_BYTES_METHODS = {
+    ("partition", 1): _Method(_helper("bytes_partition", "[B[B", "[[B"), "b", "[[B"),
+    ("find", 1): _Method(_helper("bytes_find", "[B[B", "I"), "b", "I"),
+    ("startswith", 1): _Method(_helper("bytes_startswith", "[B[B", "Z"), "b", "Z"),
+    ("endswith", 1): _Method(_helper("bytes_endswith", "[B[B", "Z"), "b", "Z"),
+    ("hex", 0): _Method(_helper("bytes_hex", "[B", _STRING), "", _STRING),
+}
+_READ_ONLY = frozenset({"index", "count", "copy"})
+GROW_METHODS = frozenset(
+    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
+)
+"""The list methods that a Java array cannot have."""
+
+
+_UNTYPED_METHODS = {
+    "dict[object, object]": "get items keys setdefault update values",
+    f"{GROWN_LIST}[object]": "append extend insert reverse sort",
+    "str": "capitalize encode endswith find isalnum isalpha isdigit isspace join "
+    "lower lstrip partition replace rpartition rstrip split splitlines startswith "
+    "strip title upper zfill",
+}
+"""The methods that only one Python type has. They give an untyped value a type."""
+
+
+def _typed_receiver(node: ast.expr, name: str) -> ast.expr | None:
+    """Return ``cast(T, node)`` when the method ``name`` names the type ``T``."""
+    for kind, methods in _UNTYPED_METHODS.items():
+        if name not in methods.split():
+            continue
+        owner, _, inner = kind.partition("[")
+        target: ast.expr = ast.Name(owner, ast.Load())
+        if inner:
+            items: list[ast.expr] = [
+                ast.Name("object", ast.Load()) for _ in inner.split(",")
+            ]
+            sliced = items[0] if len(items) == 1 else ast.Tuple(items, ast.Load())
+            target = ast.Subscript(target, sliced, ast.Load())
+        made = ast.Call(ast.Name("cast", ast.Load()), [target, node], [])
+        for part in (made, made.func, *ast.walk(target)):
+            _ = ast.copy_location(part, node)
+        return made
+    return None
+
+
+class _ContainersMixin(_CompilerBase):
+    def _typed_call(self, node: ast.Call) -> ast.Call:
+        """Return ``node`` with a typed receiver, if its receiver has no type."""
+        func = node.func
+        if not isinstance(func, ast.Attribute) or self._is_type_reference(func.value):
+            return node
+        if self._is_super_call(func.value) or _is_empty_container(func.value):
+            return node
+        value = _typed_receiver(func.value, func.attr)
+        if value is None or self._type_of(func.value) != _OBJECT:
+            return node
+        typed = ast.copy_location(ast.Attribute(value, func.attr, func.ctx), func)
+        return ast.copy_location(ast.Call(typed, node.args, node.keywords), node)
+
+    def _container_methods(self, receiver: str) -> dict[tuple[str, int], _Method]:
+        if receiver == _STRING:
+            return _STR_METHODS
+        if receiver == "[B":
+            return _BYTES_METHODS
+        if _list_element(receiver) is not None:
+            return _LIST_METHODS
+        if not _items_of(receiver):
+            return {}  # A Java collection keeps its Java methods.
+        if receiver == _HASH_SET:
+            return _SET_METHODS
+        return _DICT_METHODS if receiver in {_LINKED_HASH_MAP, _DICT} else {}
+
+    def _container_call(self, node: ast.Call, *, emit: bool) -> str | None:
+        """Lower ``value.method(...)`` for a Python container."""
+        func = node.func
+        if not isinstance(func, ast.Attribute) or self._is_type_reference(func.value):
+            return None
+        if self._is_super_call(func.value):
+            return None
+        if _is_empty_container(func.value):
+            return None
+        receiver = self._type_of(func.value)
+        value = func.value
+        reads = func.attr in _READ_ONLY and receiver.startswith("[")
+        if reads and receiver != "[B" and self._sequence_element(receiver) is not None:
+            value = _listed(func.value)
+            receiver = self._type_of(value)
+        methods = self._container_methods(receiver)
+        arguments = list(node.args)
+        if func.attr == "sort" and _LIST_METHODS is methods:
+            return self._sort_call(node, func.value, receiver, emit=emit)
+        keywords = node.keywords
+        if func.attr == "split":
+            order = ["sep", "maxsplit"][len(arguments) :]
+            if [item.arg for item in keywords] == order[: len(keywords)]:
+                arguments += [item.value for item in keywords]
+                keywords = []
+        if receiver.startswith("[") and func.attr in GROW_METHODS:
+            raise self.error(node, "this list is an array and cannot be changed")
+        found = methods.get((func.attr, len(arguments)))
+        if found is None or keywords:
+            return None
+        one = func.attr == "split" and len(arguments) == 1
+        if one and self._literal_str(arguments[0]):
+            return None  # ``calls.py`` has a shorter form for a literal.
+        result = self._container_result(found, receiver, arguments)
+        if emit:
+            _ = self._expression(value)
+            self._emit_container_call(found, receiver, arguments, result)
+        return result
+
+    def _sort_call(
+        self, node: ast.Call, value: ast.expr, receiver: str, *, emit: bool
+    ) -> str:
+        """Lower ``items.sort(...)`` with ``sorted(items, ...)``."""
+        if node.args:
+            raise self.error(node, "sort() takes only key and reverse")
+        if not emit:
+            return "V"
+        held = self._hold_value(value)
+        call = ast.Call(ast.Name("sorted", ast.Load()), [held], node.keywords)
+        ast.fix_missing_locations(ast.copy_location(call, node))
+        _ = self._expression(held)
+        self._emit_container_call(
+            _LIST_METHODS["sort", 0], receiver, [call], "V"
+        )
+        return "V"
+
+    def _container_result(
+        self, method: _Method, receiver: str, arguments: list[ast.expr]
+    ) -> str:
+        key, value = _map_items(receiver)
+        if method.result == "d":
+            return self._default_type(value, arguments[1])
+        results = {
+            "x": self._item_of(receiver),
+            "k": key,
+            "v": value,
+            "c": receiver,
+            "pop": "V",
+            "keys": _Typed("Ljava/util/Set;", (key,)),
+            "values": _Typed("Ljava/util/Collection;", (value,)),
+            "entries": _Typed("Ljava/util/Set;", (_entry_type(key, value),)),
+        }
+        if method.result == "?":
+            return _optional_descriptor(value)
+        return results.get(method.result, method.result)
+
+    def _default_type(self, value: str, default: ast.expr) -> str:
+        """Return the type of ``d.get(key, default)``."""
+        if _is_empty_container(default):
+            return value
+        kind = self._type_of(default)
+        if value == _OBJECT:
+            # The value of an untyped dict has the type of its default.
+            return _OBJECT if kind == "null" else kind
+        return self._common_type(default, value, kind)
+
+    def _item_of(self, receiver: str) -> str:
+        element = self._sequence_element(receiver)
+        if element is not None:
+            return element
+        items = _items_of(receiver)
+        return items[0] if len(items) == 1 else _OBJECT
+
+    def _emit_container_call(
+        self,
+        method: _Method,
+        receiver: str,
+        arguments: list[ast.expr],
+        result: str,
+    ) -> None:
+        key, value = _map_items(receiver)
+        kinds = {
+            "x": self._item_of(receiver),
+            "k": key,
+            "v": value,
+            "d": result,
+            "i": "I",
+            "s": _STRING,
+            "b": "[B",
+            "c": receiver,
+        }
+        for letter, argument in zip(method.arguments, arguments, strict=True):
+            if letter == "l":
+                self._emit_collection(argument, receiver)
+                continue
+            self._emit_as(argument, kinds[letter])
+            if letter in "xkvd":
+                self._box(kinds[letter])
+        if method.default:
+            self._instruction(method.default)
+        self._instruction(method.call)
+        if method.result == "pop":
+            self._instruction("pop")
+        elif method.result in {"x", "k", "v", "d", "?"}:
+            self._restore(result)
+
+    def _restore(self, descriptor: str) -> None:
+        """Change the ``Object`` on the stack to ``descriptor``."""
+        if descriptor in {"J", "F", "D"}:
+            _ = self._from_object(descriptor)
+        elif descriptor != _OBJECT:
+            _ = self._restore_yield_type(descriptor)
+
+    def _emit_as(self, node: ast.expr, wanted: str) -> None:
+        """Emit ``node`` for a place of type ``wanted``, or raise an error."""
+        actual = self._expression_as(node, wanted)
+        if wanted == _OBJECT:
+            self._box(actual)
+            return
+        if actual != wanted and not self._compatible(actual, wanted):
+            raise self.error(node, f"value has type {actual}, expected {wanted}")
+
+    def _emit_collection(self, node: ast.expr, receiver: str) -> None:
+        """Push a Java collection with the items of ``node``."""
+        kind = self._type_of(node)
+        ready = _list_element(kind) is not None or kind == _HASH_SET
+        value = node if ready else _listed(node)
+        item = self._item_of(self._type_of(value))
+        wanted = self._item_of(receiver)
+        if wanted not in {item, _OBJECT}:
+            raise self.error(node, f"items have type {item}, expected {wanted}")
+        _ = self._expression(value)
+
+    def _emit_grown(self, element: str, node: ast.AST) -> None:
+        """Copy the array on the stack to an ``ArrayList``."""
+        held = self._named_temp(_array_of(element), node)
+        _ = self._expression(_listed(held))
+
+    # Items
+
+    def _tuple_position(self, node: ast.Subscript, count: int) -> int:
+        position = _literal_int(node.slice)
+        if position is None:
+            raise self.error(
+                node, "a tuple with items of different types needs a literal index"
+            )
+        if not -count <= position < count:
+            raise self.error(node, f"the tuple has {count} items")
+        return position % count
+
+    def _emit_tuple_item(self, descriptor: str, position: int) -> str:
+        """Replace the tuple on the stack with one of its items."""
+        item = (_tuple_items(descriptor) or ())[position]
+        if descriptor.startswith("["):
+            self._emit_int(position)
+            self._instruction("aaload")
+        else:
+            name = "getValue" if position else "getKey"
+            self._instruction(
+                f"invokeinterface java/util/Map$Entry/{name}(){_OBJECT} 1"
+            )
+        self._restore(item)
+        return item
+
+    def _special_item_type(self, node: ast.Subscript) -> str | None:
+        """Return the type of an item that is not at an array position."""
+        if isinstance(node.slice, ast.Slice):
+            return None
+        container = self._type_of(node.value)
+        items = _tuple_items(container)
+        if items is not None:
+            return items[self._tuple_position(node, len(items))]
+        if self._is_map(container):
+            return _map_items(container)[1]
+        if container == _OBJECT:
+            return _OBJECT
+        call = self._dunder_call(node.value, "__getitem__", [node.slice])
+        return self._type_of(call) if call is not None else None
+
+    def _special_item(self, node: ast.Subscript) -> str | None:
+        """Load an item of a tuple, of a dict, or of an untyped value."""
+        result = self._special_item_type(node)
+        if result is None:
+            return None
+        call = self._dunder_call(node.value, "__getitem__", [node.slice])
+        if call is not None:
+            return self._expression(call)
+        container = self._expression(node.value)
+        items = _tuple_items(container)
+        if items is not None:
+            return self._emit_tuple_item(
+                container, self._tuple_position(node, len(items))
+            )
+        if container == _OBJECT:
+            self._emit_as(node.slice, _OBJECT)
+            self._instruction(_helper("item", _OBJECT + _OBJECT, _OBJECT))
+            return _OBJECT
+        key = _map_items(container)[0]
+        self._emit_as(node.slice, key)
+        self._box(key)
+        self._instruction(_helper("dict_item", _DICT + _OBJECT, _OBJECT))
+        self._restore(result)
+        return result
+
+    def _is_map(self, descriptor: str) -> bool:
+        owner = self._owner_of(descriptor)
+        return descriptor == _LINKED_HASH_MAP or (
+            bool(owner) and self._related(owner, _MAP, set())
+        )
+
+    def _dict_store(self, target: ast.Subscript, value: ast.expr) -> bool:
+        """Lower ``d[key] = value``. Return ``False`` when ``d`` is no dict."""
+        container = self._type_of(target.value)
+        if container == _OBJECT:
+            for part in (target.value, target.slice, value):
+                self._emit_as(part, _OBJECT)
+            self._instruction(_helper("put_item", _OBJECT * 3, "V"))
+            return True
+        call = self._dunder_call(target.value, "__setitem__", [target.slice, value])
+        if call is not None:
+            self._statement(ast.copy_location(ast.Expr(call), target))
+            return True
+        if not self._is_map(container):
+            return False
+        key, item = _map_items(container)
+        self._emit_as(value, item)
+        held = self._hold_temp(item if item != _OBJECT else _OBJECT)
+        _ = self._expression(target.value)
+        self._emit_as(target.slice, key)
+        self._box(key)
+        self._load_local(held)
+        self._box(item)
+        self._instruction(
+            f"invokeinterface {_MAP}/put({_OBJECT}{_OBJECT}){_OBJECT} 3"
+        )
+        self._instruction("pop")
+        return True
+
+    def _delete_statement(self, node: ast.Delete) -> None:
+        """Lower ``del``. A deleted local keeps its slot, and loses its name."""
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                if self.locals.pop(target.id, None) is None:
+                    raise self.error(target, f"unknown local {target.id!r}")
+                self.list_elements.pop(target.id, None)
+                continue
+            if not isinstance(target, ast.Subscript) or isinstance(
+                target.slice, ast.Slice
+            ):
+                raise self.error(target, "del accepts a name or one item")
+            method = ast.Attribute(target.value, "pop", ast.Load())
+            call = ast.Call(method, [target.slice], [])
+            call = ast.fix_missing_locations(ast.copy_location(call, target))
+            result = self._container_call(call, emit=True)
+            if result is None:
+                raise self.error(target, "del needs a list or a dict")
+            self._instruction("pop2" if result in {"D", "J"} else "pop")
+
+    # Literals for a place that has a type
+
+    def _literal_for(self, node: ast.expr, wanted: str) -> str | None:
+        """Emit a container literal with the item types of ``wanted``."""
+        if _is_empty_container(node):
+            return self._empty_container(node, wanted)
+        if isinstance(node, ast.Tuple):
+            items = _tuple_items(wanted)
+            if items is not None and len(items) == len(node.elts):
+                return self._emit_tuple(node, items)
+        if isinstance(node, ast.List | ast.Tuple):
+            element = self._sequence_element(wanted)
+            if element is None or any(isinstance(i, ast.Starred) for i in node.elts):
+                return None
+            return self._list_for(node, element, wanted)
+        if isinstance(node, ast.Dict) and wanted == _LINKED_HASH_MAP:
+            self.wanted_items[id(node)] = _map_items(wanted)
+            return self._expression(node)
+        if isinstance(node, ast.Set) and wanted == _HASH_SET:
+            self.wanted_items[id(node)] = (self._item_of(wanted),)
+            return self._expression(node)
+        if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp):
+            return self._comprehension_for(node, wanted)
+        return None
+
+    def _comprehension_for(
+        self, node: ast.ListComp | ast.SetComp | ast.DictComp, wanted: str
+    ) -> str | None:
+        """Emit a comprehension with the item types of ``wanted``."""
+        if isinstance(node, ast.ListComp):
+            element = self._sequence_element(wanted)
+            items = None if element is None or wanted == "[B" else (element,)
+        elif isinstance(node, ast.DictComp):
+            items = _map_items(wanted) if wanted == _LINKED_HASH_MAP else None
+        else:
+            items = (self._item_of(wanted),) if wanted == _HASH_SET else None
+        if items is None or _tuple_items(wanted) is not None:
+            return None
+        self.wanted_items[id(node)] = items
+        return self._fit_list(node, self._expression(node), wanted)
+
+    def _list_for(
+        self, node: ast.List | ast.Tuple, element: str, wanted: str
+    ) -> str:
+        self.wanted_items[id(node)] = (element,)
+        descriptor = self._expression(node)
+        if _list_element(wanted) is not None and _list_element(descriptor) is None:
+            self._emit_grown(element, node)
+            return wanted
+        return descriptor
+
+    def _empty_container(self, node: ast.expr, wanted: str) -> str | None:
+        if wanted == _OBJECT:
+            text = ast.unparse(node)
+            owner = {"{}": "java/util/LinkedHashMap", "set()": "java/util/HashSet"}
+            self._new_empty(owner.get(text, "java/util/ArrayList"))
+            return wanted
+        if _list_element(wanted) is not None:
+            self._new_empty("java/util/ArrayList")
+            return wanted
+        if wanted.startswith("[") and not isinstance(node, ast.Dict):
+            element = self._sequence_element(wanted) or _OBJECT
+            if self.list_sink is not None and self.list_sink in self.mutable_lists:
+                self._new_empty("java/util/ArrayList")
+                return _Typed(f"arraylist:{element}", (element,))
+            self._emit_int(0)
+            self._emit_blank_array(element)
+            return wanted
+        if wanted == _ARRAY_LIST:
+            self._new_empty("java/util/ArrayList")
+            return wanted
+        if wanted in {_LINKED_HASH_MAP, _HASH_SET}:
+            self._new_empty(_internal_name(wanted))
+            return wanted
+        return None
+
+    def _new_empty(self, owner: str) -> None:
+        self._instruction(f"new {owner}")
+        self._instruction("dup")
+        self._instruction(f"invokespecial {owner}/<init>()V")
+
+    def _emit_tuple(self, node: ast.Tuple, items: tuple[str, ...]) -> str:
+        """Push a tuple whose items do not have one type."""
+        self._emit_int(len(items))
+        self._instruction("anewarray java/lang/Object")
+        for index, (value, item) in enumerate(zip(node.elts, items, strict=True)):
+            self._instruction("dup")
+            self._emit_int(index)
+            self._emit_as(value, item)
+            self._box(item)
+            self._instruction("aastore")
+        return _Typed(f"[{_OBJECT}", items, fixed=True)
+
+    def _from_object(self, wanted: str) -> str:
+        """Cast the untyped value on the stack to the type of its place."""
+        if wanted == "D":
+            self._instruction(f"invokestatic py2apk/wide({_OBJECT})D")
+            return wanted
+        if wanted in _BOX_METHODS and wanted != "Z":
+            names = {"I": "int", "J": "long", "F": "float", "D": "double"}
+            self._instruction("checkcast java/lang/Number")
+            self._instruction(
+                f"invokevirtual java/lang/Number/{names[wanted]}Value(){wanted}"
+            )
+            return wanted
+        if wanted == f"[{_OBJECT}":
+            self._instruction(_helper("as_array", _OBJECT, f"[{_OBJECT}"))
+            return wanted
+        element = None if wanted == "[B" else self._sequence_element(wanted)
+        number = element in {"J", "F", "D"}
+        if element is None or (not number and not wanted.startswith("[")):
+            self._restore(wanted)
+            return wanted
+        return self._typed_list(element, wanted)
+
+    def _typed_list(self, element: str, wanted: str) -> str:
+        """Change the untyped list on the stack to a list of ``element``.
+
+        A list from JSON can hold an int and a float, so each item is read
+        as the type that the place needs.
+        """
+        ready = self._label("typed")
+        internal = wanted if wanted.startswith("[") else _internal_name(_ARRAY_LIST)
+        if element not in {"J", "F", "D"}:
+            self._instruction("dup")
+            self._instruction(f"instanceof {internal}")
+            self._instruction(f"ifne {ready}")
+        self._instruction(_helper("as_array", _OBJECT, f"[{_OBJECT}"))
+        source = self._named_temp(f"[{_OBJECT}", ast.Constant(None, lineno=0, col_offset=0))
+        _ = self._expression_as(_listed(source), wanted)
+        self._instruction(f"{ready}:", indented=False)
+        self._instruction(f"checkcast {internal}")
+        return wanted
+
+    # Operators
+
+    def _container_binop(
+        self, node: ast.BinOp, left: str, right: str, *, emit: bool
+    ) -> str | None:
+        """Lower ``+`` and ``*`` on lists, and the set operators."""
+        if isinstance(node.op, ast.Mult):
+            return self._repeated(node, left, right, emit=emit)
+        if left == right == "[B" and isinstance(node.op, ast.Add):
+            if emit:
+                _ = self._expression(node.left)
+                _ = self._expression(node.right)
+                self._instruction(_helper("bytes_concat", "[B[B", "[B"))
+            return "[B"
+        if left == right == _HASH_SET:
+            names = {ast.BitOr: "union", ast.BitAnd: "both", ast.Sub: "minus"}
+            name = names.get(type(node.op))
+            if name is None:
+                raise self.error(node, "a set has the operators |, &, and -")
+            if emit:
+                _ = self._expression(node.left)
+                _ = self._expression(node.right)
+                self._instruction(_helper(f"set_{name}", _SET + _SET, _SET))
+            return left
+        element = None if left == "[B" else self._sequence_element(left)
+        if _is_empty_container(node.left) and right != "[B":
+            element = self._sequence_element(right)
+        if element is None or not isinstance(node.op, ast.Add):
+            return None
+        if _tuple_items(left) is not None:
+            raise self.error(node, "a tuple with items of different types has no +")
+        result = _Typed(f"arraylist:{element}", (element,))
+        if emit:
+            self._emit_as_list(node.left, result)
+            self._emit_as_list(node.right, result)
+            self._instruction(_helper("list_concat", _LIST + _LIST, _LIST))
+        elif not _is_empty_container(node.right):
+            other = self._sequence_element(right)
+            if other != element and not _is_empty_container(node.left):
+                raise self.error(node, f"cannot add {right} to {left}")
+        return result
+
+    def _emit_as_list(self, node: ast.expr, wanted: str) -> None:
+        if _is_empty_container(node) or _list_element(self._type_of(node)) is not None:
+            self._emit_as(node, wanted)
+            return
+        _ = self._expression(_listed(node))
+
+    def _repeated(
+        self, node: ast.BinOp, left: str, right: str, *, emit: bool
+    ) -> str | None:
+        """Lower ``"ab" * 2`` and ``[0] * n``."""
+        value, count = node.left, node.right
+        if self._counts(left):
+            value, count, left, right = count, value, right, left
+        if not self._counts(right):
+            return None
+        if left == _STRING:
+            if emit:
+                _ = self._expression(value)
+                _ = self._number(count)
+                self._instruction(_helper("str_repeat", _STRING + "I", _STRING))
+            return _STRING
+        element = None if left == "[B" else self._sequence_element(left)
+        if element is None:
+            return None
+        result = _Typed(f"arraylist:{element}", (element,))
+        if emit:
+            self._emit_as_list(value, result)
+            _ = self._number(count)
+            self._instruction(_helper("list_repeat", _LIST + "I", _LIST))
+        return result
+
+    def _counts(self, descriptor: str) -> bool:
+        return descriptor in {"I", "Z"}
+
+    # Loops
+
+    def _iterable_item(self, descriptor: str) -> str | None:
+        """Return the item type of a Java collection, map, or iterator."""
+        if self._is_map(descriptor):
+            return _map_items(descriptor)[0]
+        owner = self._owner_of(descriptor)
+        if not owner or _list_element(descriptor) is not None:
+            return None
+        items = _items_of(descriptor)
+        if owner == "java/util/Iterator":
+            return items[0] if items else None
+        if descriptor != _HASH_SET and not self._related(
+            owner, "java/lang/Iterable", set()
+        ):
+            return None
+        return items[0] if items else _OBJECT
+
+    def _for_iterable(self, node: ast.For, descriptor: str, element: str) -> None:
+        """Loop over the Java collection on the stack."""
+        if self._is_map(descriptor):
+            self._instruction(f"invokeinterface {_MAP}/keySet()Ljava/util/Set; 1")
+        if self._owner_of(descriptor) != "java/util/Iterator":
+            self._instruction(
+                "invokeinterface java/lang/Iterable/iterator()Ljava/util/Iterator; 1"
+            )
+        iterator = self._cursor_name("it")
+        self._keep(iterator, "Ljava/util/Iterator;", node)
+        test = self._label("for")
+        end = self._label("endfor")
+        after = self._label("break") if node.orelse else end
+        self._instruction(f"{test}:", indented=False)
+        self._load_local(iterator)
+        self._instruction("invokeinterface java/util/Iterator/hasNext()Z 1")
+        self._instruction(f"ifeq {end}")
+        self._load_local(iterator)
+        self._instruction(f"invokeinterface java/util/Iterator/next(){_OBJECT} 1")
+        self._restore(element)
+        self._store_for_target(node, node.target, element)
+        self.loops.append((test, after))
+        self._statements(node.body)
+        self.loops.pop()
+        self._instruction(f"goto {test}")
+        self._instruction(f"{end}:", indented=False)
+        self._statements(node.orelse)
+        if node.orelse:
+            self._instruction(f"{after}:", indented=False)
+
+    def _each(
+        self, node: ast.AST, held: ast.expr, name: str, body: list[ast.stmt]
+    ) -> None:
+        """Run ``body`` for each item of ``held``, inside an expression."""
+        loop = _InnerFor(ast.Name(name, ast.Store()), held, body, [])
+        for made in ast.walk(loop):
+            if getattr(made, "lineno", None) is None:
+                _ = ast.copy_location(made, node)
+        with self._inner_scope():
+            self._statement(loop)
+
+    def _comprehension_type(self, kind: type[ast.expr], items: tuple[str, ...]) -> str:
+        if kind is ast.DictComp:
+            return _map_type(items[0], items[1])
+        if kind is ast.SetComp:
+            return _set_type(items[0])
+        return _Typed(f"arraylist:{items[0]}", (items[0],))

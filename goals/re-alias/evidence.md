@@ -8,12 +8,14 @@ Verdict: PASS
   time. It has `compile`, `match`, `search`, `fullmatch`, `sub`, `split`,
   `findall`, `finditer`, `escape`, `Pattern`, `Match`, `error`, and the flags.
 - `Py2APK/stdlib_cache.py`, `ty-stubs/java/util/regex.pyi`, and
-  `ty-stubs/java/lang.pyi` have the Java members that it uses.
+  `ty-stubs/java/lang/__init__.pyi` have the Java members that it uses.
 - `Py2APK/compiler_j` compiles `dict[K, V]` annotations, `|`, `&`, and `^` on
   `int`, `append(None)`, and `append` on a field that is not a list.
 - `Py2APK/cli_compile.py` writes `re$Match.j`, so a project `Match.py` keeps
   its own output. `Py2APK/cli_stubs.py` links the packaged `re.py` into
   `typings/`, so `py2apk check` knows `group_name`.
+  Later change: `group`, `start`, and `end` take a number or a name, as in
+  CPython. `group_name`, `start_name`, and `end_name` are gone.
 - Phase 6 follows the type system of PR #18, which is newer than the plan. It
   adds `Match.groupdict` and `Match.__bool__`, and tests the new idioms.
 - Phase 7 removes three limits of `compiler_j`: `name := value` compiles, a

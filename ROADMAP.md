@@ -46,10 +46,19 @@ possible optimizer for that Smali, not part of the current pipeline.
 
 * A Smali backend, and any ReDex pass over that Smali.
 * Resource shrinking. R8 removes code only.
-* Python `async with`, `asynccontextmanager`, `aclosing`, and `asyncio`
-  are not implemented yet. There is no event loop or coroutine scheduler.
-  The runtime Promise, executor, and async iterator interfaces are
-  present.
+* Python `async with`, `asynccontextmanager`, and `aclosing` are not
+  implemented yet.
+* The rest of `asyncio`. It has `run`, `gather`, `create_task`, `sleep`,
+  and `open_connection`. These parts are missing:
+  * Time limits: `wait_for` and `timeout`. Today a `read` from a server
+    that sends nothing waits with no end.
+  * Cancellation: `task.cancel()` and `CancelledError`. Today a task that
+    started runs to its end.
+  * An event loop. Today each task runs on a thread of the pool, so two
+    tasks can change the same object at the same moment.
+  * `TaskGroup`, `Queue`, `Lock`, and `Semaphore`.
+
+  [The asyncio limits](docs/not-covered.md#asyncio) has the details.
 * API availability beyond invokes, static fields, and class references:
   extension SDK levels and `deprecated` and `removed` diagnostics.
   Invokes, catalog static field reads (`getstatic`), and platform class
@@ -122,41 +131,17 @@ on floats, bytes, objects, arrays, or tuples.
 
 These are not aliased. The Java call is what you write.
 
-* `print`. `sep`, `end`, and `file` need keywords, and Android has no
-  stdout contract. `System.out.println` is not the app log.
-* `repr`. No `java.lang` method. It needs a Python object protocol.
-* `sorted` of `bool` or of an object with no `key`. One array or
-  `ArrayList` of `int`, `float`, `double`, `long`, or `str` compiles,
-  including `key` and `reverse`. `key` runs on every comparison.
-* `reversed`. It returns an iterator, not a reversed copy.
-  `descendingIterator` is a different object.
-* `enumerate` as a value. It compiles in a `for` and in a comprehension.
-  There is no tuple of an `int` and another type to store.
-* `zip`. It stops at the shortest input and yields tuples. No
-  `java.lang` method has that shape, and `zip` is not implemented.
-* `map` and `filter` of more than one sequence, and `map(str, xs)` or
-  `filter(None, xs)`. One sequence and a one-argument function compile.
-* `any` and `all`. They need iteration and Python truthiness. Conditions
-  accept `int` and `bool` only.
-* `sum`. It needs iteration. `+`, `-`, `*`, `/`, `//`, and `%` compile
-  for `int` and `float`. `/` returns `float`. `double` arithmetic does
-  not. `start` is a keyword.
+[Python that does not compile](docs/not-covered.md) has the full list.
+
+* `map` of more than one sequence, and `filter(None, xs)`.
 * `range`. `range(stop)`, `range(start, stop)`, and
   `range(start, stop, step)` lower to an `int` generator and compile.
   The result is not a CPython `range` object.
 * `open`. Modes, encoding, and Android storage paths do not match a
   `FileInputStream` constructor.
-* `round`. `Math.round(double)` returns `long` and rounds half away from
-  zero. Python `round` is half-even and returns `int`.
-* `list` and `dict` literals are homogeneous. A constant list used in
-  the same call is an array. A stored list that the method can change
-  is an `ArrayList`, and `append` is `add`. A dict literal is a
-  `LinkedHashMap`. `HashMap` drops insertion order, so it is the wrong
-  dict. A set literal is a `HashSet`. `for`, `add`, `remove`,
-  `set()`, `frozenset`, and `set[T]` are later.
-* `tuple`. No Java type is an immutable heterogeneous record.
-* `json` for free-form data. `dumps` and `loads` compile for a dataclass
-  only. Gson and `org.json.JSONObject` stay explicit for the rest.
+* `frozenset` and `bytearray`.
+* A list parameter that the function changes. The parameter is an array.
+  A list that the method owns and changes is an `ArrayList`.
 * `pickle`. There is no Java counterpart, and it is the wrong
   serialization tool on Android.
 * `pathlib`. `/` is not an expression, and `Path` methods do not match
@@ -167,8 +152,7 @@ These are not aliased. The Java call is what you write.
   `MessageDigest` is `getInstance`, `update`, then `digest`.
 * `threading`. `Thread(target=fn)` needs a keyword and a callable.
   Listener classes are already the Java shape.
-* `asyncio`. The event loop is not `android.os.Looper`, and coroutines
-  are not in the subset.
+* The rest of `asyncio`. The event loop is not `android.os.Looper`.
 * `sqlite3`. DB-API `connect` and `cursor` do not match
   `android.database.sqlite.SQLiteDatabase`.
 * `subprocess`. `Popen` argv and shell behavior do not match Android
@@ -177,8 +161,7 @@ These are not aliased. The Java call is what you write.
   `Object.clone` is shallow and usually not public.
 * `enum`. A Python enum is a class body. A Java enum is a different
   declaration.
-* `dataclasses`. A decorator that generates methods.
-  `@contextmanager` compiles. Any other decorator is rejected.
+* `dataclasses` other than `@dataclass` and `field`.
 * `random`. Module-level state. `java.util.Random` is an instance the
   caller constructs.
 * `heapq`. `heappush(heap, item)` takes the list as an argument.
@@ -276,11 +259,10 @@ builds a one-character `String`. Their Jasmin is cached in
 `~/.cache/py2apk/stdlib_j/`. The packaged fallback is `itertools`, `bisect`, `fnmatch`,
 `html.escape`, `urllib.parse` (`quote`, `urlencode`, `urlsplit`),
 `urllib.request` (`urlopen`), `socket`, `_socket`, `textwrap`, `shlex`,
-`colorsys`, `calendar`, `re`, and `fractions`.
+`colorsys`, `calendar`, `re`, `json`, `asyncio`, `ssl`, and `fractions`.
 
-Do not precompile `json` (use Gson or `org.json`), `heapq` (a
-`PriorityQueue` wrapper, if one is ever wanted), `difflib`, `argparse`,
-or `pprint`.
+Do not precompile `heapq` (a `PriorityQueue` wrapper, if one is ever
+wanted), `difflib`, `argparse`, or `pprint`.
 
 ## Java listeners
 

@@ -111,7 +111,7 @@ signatures use optional `flags=0`, `count=0`, and `maxsplit=0`.
   and replacements may be dynamic `str` values. Do not restrict them to
   literals.
 - Add exact `java.util.regex` and Java StringBuffer catalog rows
-  and matching `ty-stubs/java/util/regex.pyi` + `ty-stubs/java/lang.pyi`:
+  and matching `ty-stubs/java/util/regex.pyi` + `ty-stubs/java/lang/__init__.pyi`:
   - `Pattern`: static fields `UNIX_LINES`, `CASE_INSENSITIVE`,
     `MULTILINE`, `DOTALL`, `UNICODE_CASE` (API 1; never
     `UNICODE_CHARACTER_CLASS`, API 24), static methods
@@ -361,4 +361,4 @@ the plan checks its limits again.
 ## Git Pin Points
 - goal claimed: `86c81b5`
 - goal first verification passed: `056ced4`
-- goal last verification passed: `72bb133`
+- goal last verification passed: `ad26096`

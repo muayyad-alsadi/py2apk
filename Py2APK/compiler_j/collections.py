@@ -8,6 +8,18 @@ from functools import partial
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.containers import GROW_METHODS
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    _is_empty_container,
+    _grown_list,
+    _map_items,
+    _map_type,
+    _set_type,
+    _tuple_items,
+    _tuple_type,
+)
+from Py2APK.compiler_j.lambdas import _store_names
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
@@ -20,12 +32,39 @@ from Py2APK.compiler_j.types import (
     _NEWARRAY,
     _OBJECT_ARRAY,
     _STRING, _function_type, _jvm_descriptor, _parse_function_type,
+    JasminCompilerError,
     _array_descriptor,
     _is_none,
+    _list_element,
     _list_origin,
     _literal_int,
     _MethodSignature,
 )
+
+
+def _captured_names(node: ast.Lambda) -> set[str]:
+    """Return the names that a lambda reads from outside."""
+    bound = {arg.arg for arg in node.args.args}
+    return {
+        inner.id
+        for inner in ast.walk(node.body)
+        if isinstance(inner, ast.Name)
+        and isinstance(inner.ctx, ast.Load)
+        and inner.id not in bound
+    }
+
+
+def _changed_names(node: ast.AST) -> set[str]:
+    """Return the lists that ``xs += ...`` or ``del xs[i]`` changes."""
+    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+        return {node.target.id}
+    if not isinstance(node, ast.Delete):
+        return set()
+    return {
+        target.value.id
+        for target in node.targets
+        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+    }
 
 
 def _slice_step_is_one(bounds: ast.Slice) -> bool:
@@ -54,26 +93,46 @@ class _CollectionsMixin(_CompilerBase):
         return _array_descriptor(self._element_type(node))
 
     def _type_of_tuple(self, node: ast.Tuple) -> str:
-        return _array_descriptor(self._element_type(node))
+        return _tuple_type(self._tuple_types(node))
+
+    def _tuple_types(self, node: ast.Tuple) -> tuple[str, ...]:
+        """Return the type of each item. A tuple can mix the types."""
+        wanted = self.wanted_items.get(id(node))
+        if wanted is not None:
+            return wanted * len(node.elts)
+        if not node.elts:
+            raise self.error(node, "an empty tuple has no element type")
+        kinds: list[str] = []
+        for item in node.elts:
+            if isinstance(item, ast.Starred):
+                raise self.error(item, "tuple unpacking is unsupported")
+            kind = self._type_of(item)
+            if kind in {"lambda", "V"}:
+                raise self.error(item, "a tuple element needs a value type")
+            kinds.append(_OBJECT if kind == "null" else _jvm_descriptor(kind))
+        return tuple(kinds)
 
     def _type_of_dict(self, node: ast.Dict) -> str:
-        self._dict_types(node)
-        return _LINKED_HASH_MAP
+        return _map_type(*self._dict_types(node))
 
     def _type_of_set(self, node: ast.Set) -> str:
-        _ = self._element_type(node)
-        return _HASH_SET
+        return _set_type(self._element_type(node))
 
     def _subscript_load(self, node: ast.Subscript) -> str:
         if isinstance(node.slice, ast.Slice):
             return self._subscript_slice_load(node)
+        special = self._special_item(node)
+        if special is not None:
+            return special
         sequence = self._expression(node.value)
         index = self._number(node.slice)
         if index != "I":
             raise self.error(node.slice, "a subscript index must be int")
+        if sequence == _STRING or self._sequence_element(sequence) is not None:
+            self._wrap_index(node.slice, sequence)
         if sequence == _STRING:
-            self._instruction("invokevirtual java/lang/String/charAt(I)C")
-            return "I"
+            self._emit_character()
+            return _STRING
         if sequence == "[B":
             self._instruction("baload")
             self._emit_int(255)
@@ -91,9 +150,13 @@ class _CollectionsMixin(_CompilerBase):
     def _subscript_store(self, target: ast.Subscript, value: ast.expr) -> None:
         if isinstance(target.slice, ast.Slice):
             raise self.error(target, "a slice is only supported as a for iterable")
+        if self._dict_store(target, value):
+            return
         sequence = self._type_of(target.value)
         if sequence == "[B":
             raise self.error(target, "bytes does not support item assignment")
+        if _tuple_items(sequence) is not None:
+            raise self.error(target, "a tuple does not support item assignment")
         element = self._sequence_element(sequence)
         if element is None:
             raise self.error(target, "subscript assignment needs an array or a list")
@@ -102,13 +165,10 @@ class _CollectionsMixin(_CompilerBase):
             raise self.error(value, f"element type {produced} does not match {element}")
         held = self._hold_temp(produced)
         _ = self._expression(target.value)
-        sequence_name = self._hold_temp(sequence)
         index = self._number(target.slice)
         if index != "I":
             raise self.error(target.slice, "a subscript index must be int")
-        index_name = self._hold_temp("I")
-        self._load_local(sequence_name)
-        self._load_local(index_name)
+        self._wrap_index(target.slice, sequence)
         self._load_local(held)
         if sequence.startswith("["):
             self._instruction(_ARRAY_STORE.get(element, "aastore"))
@@ -123,8 +183,13 @@ class _CollectionsMixin(_CompilerBase):
     def _type_of_subscript(self, node: ast.Subscript) -> str:
         if isinstance(node.slice, ast.Slice):
             return self._type_of_subscript_slice(node)
+        special = self._special_item_type(node)
+        if special is not None:
+            return special
         sequence = self._type_of(node.value)
-        if sequence in {_STRING, "[B"}:
+        if sequence == _STRING:
+            return _STRING
+        if sequence == "[B":
             return "I"
         element = self._sequence_element(sequence)
         if element is None:
@@ -133,7 +198,10 @@ class _CollectionsMixin(_CompilerBase):
 
     def _type_of_subscript_slice(self, node: ast.Subscript) -> str:
         sequence = self._type_of(node.value)
-        if sequence == _STRING or sequence.startswith("arraylist:"):
+        listed = _list_element(sequence)
+        if listed is not None:
+            return _grown_list(listed)
+        if sequence == _STRING:
             return sequence
         if sequence.startswith("["):
             element = sequence[1:]
@@ -147,6 +215,8 @@ class _CollectionsMixin(_CompilerBase):
             raise self.error(node, "subscript needs an array, a list, or a string")
         descriptor = self._type_of_subscript_slice(node)
         produced = self._expression(node.value)
+        if _list_element(produced) is not None:
+            produced = descriptor
         if produced != descriptor:
             raise self.error(node, "subscript needs an array, a list, or a string")
         sequence, _length, step, start, stop = self._bind_slice_locals(
@@ -339,7 +409,7 @@ class _CollectionsMixin(_CompilerBase):
         stop: str,
         step: str,
     ) -> str:
-        element = descriptor.removeprefix("arraylist:")
+        element = self._sequence_element(descriptor) or _OBJECT
         init = self._require_method(
             _ARRAY_LIST_OWNER, "<init>", (), static=False, node=node
         )
@@ -480,7 +550,10 @@ class _CollectionsMixin(_CompilerBase):
         self._instruction(f"{end_label}:", indented=False)
 
     def _tuple_literal(self, node: ast.Tuple) -> str:
-        return self._java_array(node, self._element_type(node))
+        kinds = self._tuple_types(node)
+        if len(set(kinds)) == 1:
+            return self._java_array(node, kinds[0])
+        return self._emit_tuple(node, kinds)
 
     def _list_literal(self, node: ast.List) -> str:
         element = self._element_type(node)
@@ -502,22 +575,44 @@ class _CollectionsMixin(_CompilerBase):
             kind = "tuple"
         else:
             kind = "set"
+        wanted = self.wanted_items.get(id(node))
+        if wanted is not None:
+            return wanted[0]
         if not node.elts:
-            raise self.error(node, f"an empty {kind} has no element type")
+            raise self.error(
+                node,
+                f"an empty {kind} has no element type; write its type, "
+                f"as in `items: {kind}[str] = ...`",
+            )
         element: str | None = None
         for item in node.elts:
             if isinstance(item, ast.Starred):
                 raise self.error(item, f"{kind} unpacking is unsupported")
+            if _is_empty_container(item):
+                continue
             current = self._type_of(item)
-            if current in {"null", "lambda"}:
+            if current in {"lambda", "V"}:
                 raise self.error(item, f"a {kind} element needs a value type")
-            if element is None:
-                element = current
-            elif current != element:
-                raise self.error(node, f"a {kind} needs one element type")
+            element = self._joined_type(node, element, current, kind)
         if element is None:
-            raise self.error(node, f"a {kind} has no element type")
+            return _OBJECT  # All items are empty containers.
+        if element == "null":
+            raise self.error(node, f"a {kind} element needs a value type")
         return element
+
+    def _joined_type(
+        self, node: ast.AST, known: str | None, current: str, kind: str
+    ) -> str:
+        """Return the one type of two items, such as float for an int and a float."""
+        current = _jvm_descriptor(current)
+        if known is None or known == current:
+            return current
+        try:
+            return self._common_type(node, known, current)
+        except JasminCompilerError:
+            if kind == "dict key":
+                raise self.error(node, "a dict needs one key type") from None
+            return _OBJECT
 
     def _java_array(self, node: ast.List | ast.Tuple, element: str) -> str:
         count = ast.Constant(value=len(node.elts))
@@ -539,17 +634,13 @@ class _CollectionsMixin(_CompilerBase):
             position = ast.Constant(value=index)
             ast.copy_location(position, node)
             _ = self._constant(position)
-            produced = self._expression(item)
-            if produced != element:
-                raise self.error(
-                    item, f"list element has type {produced}, expected {element}"
-                )
+            self._emit_as(item, element)
             self._instruction(store)
         return _array_descriptor(element)
 
     def _array_list(self, node: ast.List, element: str) -> str:
-        self._fill_collection(node, _ARRAY_LIST_OWNER, element, node.elts, "list")
-        return f"arraylist:{element}"
+        self._fill_collection(node, _ARRAY_LIST_OWNER, element, node.elts)
+        return _grown_list(element)
 
     def _fill_collection(
         self,
@@ -557,7 +648,6 @@ class _CollectionsMixin(_CompilerBase):
         owner: str,
         element: str,
         items: list[ast.expr],
-        kind: str,
     ) -> None:
         init = self._require_method(owner, "<init>", (), static=False, node=node)
         self._instruction(f"new {owner}")
@@ -568,35 +658,43 @@ class _CollectionsMixin(_CompilerBase):
         )
         for item in items:
             self._instruction("dup")
-            produced = self._expression(item)
-            if produced != element:
-                raise self.error(
-                    item, f"{kind} element has type {produced}, expected {element}"
-                )
-            self._box(produced)
+            self._emit_as(item, element)
+            self._box(element)
             self._invoke(add, "add")
             self._instruction("pop")
 
     def _dict_types(self, node: ast.Dict) -> tuple[str, str]:
+        """Return the key type and the value type. Mixed values are ``object``."""
+        wanted = self.wanted_items.get(id(node))
+        if wanted is not None:
+            return wanted[0], wanted[1]
         if not node.keys:
-            raise self.error(node, "an empty dict has no key or value type")
+            raise self.error(
+                node,
+                "an empty dict has no key or value type; write its type, "
+                "as in `items: dict[str, int] = {}`",
+            )
         key_type: str | None = None
         value_type: str | None = None
         for key, value in zip(node.keys, node.values, strict=True):
-            if key is None:
-                raise self.error(node, "dict unpacking is unsupported")
-            current_key = self._type_of(key)
-            current_value = self._type_of(value)
-            if current_key in {"null", "lambda"} or current_value in {"null", "lambda"}:
+            current_key, current_value = self._entry_types(key, value)
+            if current_key in {"null", "lambda"} or current_value in {"V", "lambda"}:
                 raise self.error(node, "a dict key and value need value types")
-            if key_type is None:
-                key_type = current_key
-                value_type = current_value
-            elif current_key != key_type or current_value != value_type:
-                raise self.error(node, "a dict needs one key type and one value type")
-        if key_type is None or value_type is None:
-            raise self.error(node, "a dict has no key or value type")
-        return key_type, value_type
+            key_type = self._joined_type(node, key_type, current_key, "dict key")
+            if not _is_empty_container(value):
+                value_type = self._joined_type(node, value_type, current_value, "dict")
+        if key_type is None:
+            raise self.error(node, "a dict has no key type")
+        return key_type, _OBJECT if value_type in {None, "null"} else value_type
+
+    def _entry_types(self, key: ast.expr | None, value: ast.expr) -> tuple[str, str]:
+        """Return the types of one entry, or of all entries of ``**value``."""
+        kind = _OBJECT if _is_empty_container(value) else self._type_of(value)
+        if key is not None:
+            return self._type_of(key), kind
+        if kind != _LINKED_HASH_MAP:
+            raise self.error(value, "** in a dict needs a dict")
+        return _map_items(kind)
 
     def _dict_literal(self, node: ast.Dict) -> str:
         key_type, value_type = self._dict_types(node)
@@ -616,59 +714,25 @@ class _CollectionsMixin(_CompilerBase):
             node=node,
         )
         for key, value in zip(node.keys, node.values, strict=True):
-            if key is None:
-                raise self.error(node, "dict unpacking is unsupported")
             self._instruction("dup")
-            produced_key = self._expression(key)
-            if produced_key != key_type:
-                raise self.error(
-                    key, f"dict key has type {produced_key}, expected {key_type}"
+            if key is None:
+                _ = self._expression(value)
+                self._instruction(
+                    f"invokevirtual {_LINKED_HASH_MAP_OWNER}/putAll(Ljava/util/Map;)V"
                 )
-            self._box(produced_key)
-            produced_value = self._expression(value)
-            if produced_value != value_type:
-                raise self.error(
-                    value,
-                    f"dict value has type {produced_value}, expected {value_type}",
-                )
-            self._box(produced_value)
+                continue
+            self._emit_as(key, key_type)
+            self._box(key_type)
+            self._emit_as(value, value_type)
+            self._box(value_type)
             self._invoke(put, "put")
             self._instruction("pop")
-        return _LINKED_HASH_MAP
+        return _map_type(key_type, value_type)
 
     def _set_literal(self, node: ast.Set) -> str:
         element = self._element_type(node)
-        self._fill_collection(node, _HASH_SET_OWNER, element, node.elts, "set")
-        return _HASH_SET
-
-    def _list_append(self, node: ast.Call) -> str:
-        if node.keywords or len(node.args) != 1:
-            raise self.error(node, "append takes one positional argument")
-        value = node.func
-        if not isinstance(value, ast.Attribute):
-            raise self.error(node, "append needs a stored list")
-        if not isinstance(value.value, ast.Name):
-            raise self.error(node, "append needs a stored list")
-        local = self.locals.get(value.value.id)
-        if local is None:
-            raise self.error(node, f"unknown local {value.value.id!r}")
-        element = self.list_elements.get(value.value.id)
-        if element is None:
-            raise self.error(node, "this list is an array and cannot be changed")
-        self._instruction(f"aload {local[0]}")
-        produced = self._expression_as(node.args[0], element)
-        null = produced == "null" and element.startswith(("L", "["))
-        if produced != element and not null:
-            raise self.error(
-                node.args[0], f"append has type {produced}, expected {element}"
-            )
-        self._box(produced)
-        add = self._require_method(
-            _ARRAY_LIST_OWNER, "add", ("Ljava/lang/Object;",), static=False, node=node
-        )
-        self._invoke(add, "add")
-        self._instruction("pop")
-        return "V"
+        self._fill_collection(node, _HASH_SET_OWNER, element, node.elts)
+        return _set_type(element)
 
     def _emit_to_array(self, element: str) -> None:
         if element in _NEWARRAY:
@@ -746,6 +810,7 @@ class _CollectionsMixin(_CompilerBase):
             name for name in origins if _list_origin(name, origins) in mutable
         }
         self.field_list_ids = field_lists
+        self._hint_locals(statements)
 
     def _note_list_assignments(
         self,
@@ -774,11 +839,10 @@ class _CollectionsMixin(_CompilerBase):
                 value = statement.value
             if target is None or value is None:
                 continue
-            if (
-                isinstance(target, ast.Attribute)
-                and isinstance(target.value, ast.Name)
-                and target.value.id == "self"
-            ):
+            if isinstance(target, ast.Tuple | ast.List):
+                for name in _store_names(target):
+                    _ = origins.setdefault(name, name)
+            if isinstance(target, ast.Attribute):
                 if isinstance(value, ast.Name):
                     field_names.add(value.id)
                 elif isinstance(value, ast.List):
@@ -792,6 +856,8 @@ class _CollectionsMixin(_CompilerBase):
                 and value.id in origins
             ):
                 origins[target.id] = _list_origin(value.id, origins)
+            elif isinstance(target, ast.Name):
+                origins.setdefault(target.id, target.id)
 
     def _note_list_uses(
         self,
@@ -803,19 +869,13 @@ class _CollectionsMixin(_CompilerBase):
     ) -> None:
         for node in ast.walk(ast.Module(body=statements, type_ignores=[])):
             if isinstance(node, ast.Lambda):
-                bound = {arg.arg for arg in node.args.args}
-                for inner in ast.walk(node.body):
-                    if (
-                        isinstance(inner, ast.Name)
-                        and isinstance(inner.ctx, ast.Load)
-                        and inner.id not in bound
-                    ):
-                        captured.add(inner.id)
+                captured.update(_captured_names(node))
+            appends.update(_changed_names(node))
             if not isinstance(node, ast.Call) or not isinstance(
                 node.func, ast.Attribute
             ):
                 continue
-            if isinstance(node.func.value, ast.Name) and node.func.attr == "append":
+            if isinstance(node.func.value, ast.Name) and node.func.attr in GROW_METHODS:
                 appends.add(node.func.value.id)
                 continue
             escapes.extend(
@@ -930,7 +990,7 @@ class _HigherOrderMixin(_CompilerBase):
             self._emit_map_filter(
                 node, name, fn_expr, seq_expr, element, fn_type, result
             )
-        return f"arraylist:{element if name == 'filter' else result}"
+        return _grown_list(element if name == "filter" else result)
 
     def _lower_sorted(self, node: ast.Call, *, emit: bool) -> str:
         key_expr, reverse_expr = _sorted_keywords(self, node)
@@ -946,7 +1006,7 @@ class _HigherOrderMixin(_CompilerBase):
             self._emit_sorted(
                 node, seq_expr, element, key_expr, key, reverse_expr, reverse_kind
             )
-        return f"arraylist:{element}"
+        return _grown_list(element)
 
     def _sequence_pair(self, node: ast.expr, label: str) -> tuple[str, str]:
         seq_type = self._type_of(node)

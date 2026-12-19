@@ -99,19 +99,30 @@ def _closure(sources: list[Path], project_root: Path) -> list[Path]:
     return ordered
 
 
+_RUNTIME_NODES = (
+    ast.AsyncFor,
+    ast.AsyncFunctionDef,
+    ast.Await,
+    ast.BinOp,
+    ast.BoolOp,
+    ast.Call,
+    ast.Compare,
+    ast.For,
+    ast.FormattedValue,
+    ast.If,
+    ast.IfExp,
+    ast.Not,
+    ast.Subscript,
+)
+
+
 def _needs_runtime(source: Path) -> bool:
+    """Return whether the compiler can call a ``py2apk`` helper for ``source``."""
     try:
         tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
     except (OSError, SyntaxError):
         return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.For):
-            return True
-        if isinstance(node, ast.AsyncFunctionDef | ast.Await | ast.AsyncFor):
-            return True
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"chr", "range"}:
-            return True
-    return False
+    return any(isinstance(node, _RUNTIME_NODES) for node in ast.walk(tree))
 
 
 def compile_project(project_root: Path | None = None) -> int:

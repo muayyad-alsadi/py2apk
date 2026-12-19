@@ -234,7 +234,7 @@ def _assert_try_raise_with(test: unittest.TestCase) -> None:
                 )
             )
         )
-    test.assertIn("unknown type", str(mixed.exception))
+    test.assertIn("unknown field 'cause'", str(mixed.exception))
     with test.assertRaises(JasminCompilerError) as empty:
         _compiled_class(
             "\n".join(
