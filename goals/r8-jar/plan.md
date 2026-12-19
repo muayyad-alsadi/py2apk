@@ -20,9 +20,8 @@ default; `--debug` is the diagnostic escape hatch.
       recovery.
 - [x] In `Py2APK/cli_fetch_jars.py`, stop calling `_dex_linked_jars` from
       `fetch_jars` so fetch no longer runs D8 or creates unused
-      `jars/*.dex` sidecars. Leave the helper functions and their direct
-      tests intact for now; remove now-unused imports only if nothing else
-      needs them.
+      `jars/*.dex` sidecars. The helper functions and their
+      direct tests stayed at first. The code review of PR #16 removed them.
 - [x] Split R8 packaging into small early-return helpers so `_package_apk`
       complexity decreases:
       - `_r8_command(...)` builds `com.android.tools.r8.R8` argv for
@@ -84,8 +83,7 @@ default; `--debug` is the diagnostic escape hatch.
       default custom-view rule, including a manifest with no component
       classes and a root override. Keep all existing rejection tests.
 - [x] Add or update a test proving `fetch_jars` does not call
-      `_dex_linked_jars` or create dependency `.dex` sidecars, while direct
-      helper tests in `tests/test_jars.py` still pass.
+      `_dex_linked_jars` or create dependency `.dex` sidecars.
 - [x] Assert the exact R8 command for both release and `--debug`:
       - Release: `--release`, `--dex`, `--no-data-resources`, `--output`
         `.py2apk/dex`, `--lib` platform JARs, `--min-api` matching

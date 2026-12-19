@@ -122,7 +122,8 @@ which is already shipped.
   platform JARs are real files. Do not require dependency `.dex` sidecars
   for build. Stop calling _dex_linked_jars from `fetch_jars` so
   `fetch_jars` no longer runs D8 or creates unused `jars/*.dex` sidecars.
-  Keep the existing helper functions and their direct tests for now.
+  The helper functions and their direct tests are removed. See the
+  corrections below.
 - Keep platform JAR recovery, broken dependency JAR recovery, missing
   toolchain recovery, compile failure, Jasmin failure, output discovery,
   and signing behavior.
@@ -144,8 +145,7 @@ which is already shipped.
   `META-INF/proguard/*.pro`.
 - Out of scope: auto-ingesting `META-INF/proguard/*.pro` from JARs,
   resource shrinking, custom obfuscation dictionaries, baseline profiles,
-  mapping upload or retrace CLI, env overrides for R8 flags, deleting the
-  `link_jar_dex`/`ensure_jar_dex` helpers and their direct tests, and
+  mapping upload or retrace CLI, env overrides for R8 flags, and
   changing the APK signing flow.
 
 ## Corrections found during the work
