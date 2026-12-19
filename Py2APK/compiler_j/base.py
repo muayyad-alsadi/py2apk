@@ -15,6 +15,7 @@ from Py2APK.compiler_j.types import (
     _BOX_METHODS,
     _BUILTIN_TYPES,
     _JAVA_ITERATOR,
+    _LINKED_HASH_MAP,
     _STRING,
     _STRING_BUILDER,
     _UNBOX_METHODS,
@@ -26,6 +27,7 @@ from Py2APK.compiler_j.types import (
     _callable_parts,
     _converts_box,
     _descriptor,
+    _dict_parts,
     _float_text,
     _function_type,
     _internal_name,
@@ -596,6 +598,10 @@ class _CompilerCore:
         listed = _listed_element(node)
         if listed is not None:
             return _array_descriptor(self._annotation(listed))
+        pair = _dict_parts(node)
+        if pair is not None:
+            _ = [self._annotation(part) for part in pair]
+            return _LINKED_HASH_MAP
         named = self._named_subscript_annotation(node)
         if named is not None:
             return named

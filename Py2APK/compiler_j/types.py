@@ -990,6 +990,16 @@ def _listed_element(node: ast.expr) -> ast.expr | None:
     return None
 
 
+def _dict_parts(node: ast.expr) -> tuple[ast.expr, ast.expr] | None:
+    """Return ``K`` and ``V`` from ``dict[K, V]``."""
+    if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
+        return None
+    if node.value.id != "dict" or not isinstance(node.slice, ast.Tuple):
+        return None
+    items = node.slice.elts
+    return (items[0], items[1]) if len(items) == 2 else None
+
+
 def _optional_member(node: ast.expr | None) -> ast.expr | None:
     """Return ``T`` from ``T | None``. A Java reference can always be null."""
     if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.BitOr):

@@ -18,6 +18,7 @@ from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
     _JAVA_ITERATOR,
+    _LINKED_HASH_MAP,
     _MODULE_CONSTANT_TYPES,
     _PY2APK_ASYNC_ITERABLE,
     _PY2APK_ASYNC_ITERATOR,
@@ -34,6 +35,7 @@ from Py2APK.compiler_j.types import (
     _dataclass_default_message,
     _DefaultValueError,
     _descriptor,
+    _dict_parts,
     _function_type,
     _internal_name,
     _is_dataclass_def,
@@ -704,6 +706,11 @@ def _type_from_expr(
         return _array_descriptor(
             _type_from_expr(listed, imports, class_internal, class_name)
         )
+    pair = _dict_parts(node)
+    if pair is not None:
+        for part in pair:
+            _ = _type_from_expr(part, imports, class_internal, class_name)
+        return _LINKED_HASH_MAP
     named = _named_subscript_type(node, imports, class_internal, class_name)
     if named is not None:
         return named

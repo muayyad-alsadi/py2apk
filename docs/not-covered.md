@@ -168,7 +168,7 @@ A literal `split` quotes a non-empty separator and calls `String.split`
 with limit `-1`. `join` calls `py2apk.str_join`. No-arg `split`,
 `split(None)`, an empty separator, `maxsplit`, keywords, a non-literal
 regex `split`, empty literals, and a non-`str` sequence stay out.
-`base64` and `re.compile` are not lowered yet.
+`base64` is not lowered yet.
 
 `map`, `filter`, and `sorted` compile for one array or `ArrayList`.
 `map(fn, xs, ys)`, `map(str, xs)`, `filter(None, xs)`, and `sorted` of
@@ -194,10 +194,36 @@ the project imported, not that lowering. kotlin-stdlib is only for an
 API `java.net` cannot express cleanly. `aiohttp` is the example, and
 it is not a builtin.
 
-Python `re` is not `java.util.regex`. `re.match` is `lookingAt`,
-`re.fullmatch` is `matches`, and `re.search` is `find`. Replacement
-text, named groups, Unicode `\d`, and `re.Match` versus `Matcher`
-differ as well.
+`re` compiles, and [Python that compiles](covered.md) lists what it has.
+These parts of `re` do not compile:
+
+- `span`, `groups`, `subn`, and `findall` with more than one group, because
+  they need a tuple. `findall` raises `re.error`. Use `finditer`.
+- `groupdict`, `lastindex`, `lastgroup`, `template`, and `purge`.
+- `group("name")`, `group(1, 2)`, and `found[1]`. Use `group_name("name")`.
+- A function as the replacement, `bytes`, and a compiled `Pattern` as the first
+  argument of a module function. Call the method of the `Pattern`.
+
+These patterns raise `re.error`, but CPython accepts them:
+
+- Inline flags `(?i)` and `(?i:...)`, and the condition `(?(1)a|b)`.
+- `LOCALE` and `DEBUG`.
+- A group name with a letter that is not ASCII.
+- `&&` and `[:alpha:]` in a set. Java can read them as set operations.
+
+These results can differ from CPython:
+
+- `ASCII` with `UNICODE` raises `re.error`, not `ValueError`.
+- An unknown group in `group`, or an unknown name, raises `re.error`, not
+  `IndexError`.
+- After an empty match, Java continues at the next character. CPython first
+  looks for a longer match at the same place. `re.findall("|a", "a")` is
+  `["", ""]` here and `["", "a", ""]` in CPython.
+- `re.finditer` reads the pattern at the first item, not at the call.
+- Offsets count UTF-16 units, as `len` does.
+- A lookbehind with a limited length that is not fixed compiles.
+- Android uses the regular expressions of ICU. It ignores the ASCII limit of
+  `I` with `A`. The tests run on the JVM, not on a device.
 
 ## Async syntax and runtime
 
@@ -272,7 +298,7 @@ The `minSdkVersion` check covers invokes, catalog static field reads
 ## Pure Python modules
 
 `bisect`, `itertools`, `fnmatch`, `html.escape`, `urllib.parse`,
-`textwrap`, `shlex`, `colorsys`, `calendar`, `fractions`, `gzip`, and
+`textwrap`, `shlex`, `colorsys`, `calendar`, `fractions`, `gzip`, `re`, and
 `contextlib` compile from `Py2APK/stdlib`. `gzip.open`, `gzip.GzipFile`,
 and optional `compresslevel` / `mtime` arguments on `gzip.compress` stay
 rejected. Lazy or function-scoped imports are not supported: an `import`
@@ -281,7 +307,7 @@ the whole module at compile time (not when the line or branch runs), and
 if two functions bind the same local alias to different targets, the
 later binding wins. A project file of the same
 name wins. The host `.py` is used only when neither of those exists.
-`*args` and `re` do not compile, so those modules are the subset that
+`*args` does not compile, so those modules are the subset that
 does. `json.dumps` and dataclass `from_json` are lowered via
 `org.json.JSONObject`, while lists and nested dataclasses stay rejected. `heapq`, `difflib`, `argparse`, and
 `pprint` are not bundled. `aiohttp` is not bundled.

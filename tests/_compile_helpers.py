@@ -414,12 +414,14 @@ def _alias_catalog(database: Path) -> None:
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        ("java/lang/Throwable", "getMessage", "", string, 0, "invokevirtual"),
         *_format_runtime_rows(),
         ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     )
     _ = connection.executemany(
         "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
         (
+            ("java/lang/Exception", "java/lang/Throwable", 0),
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
             ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
             ("java/util/Locale", "java/lang/Object", 0),

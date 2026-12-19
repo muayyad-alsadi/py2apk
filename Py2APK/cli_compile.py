@@ -234,4 +234,29 @@ def _copy_cached(source: Path, output: Path) -> None:
     manifest = cached.with_suffix(".j.list")
     names = manifest.read_text(encoding="utf-8").splitlines() if manifest.is_file() else [cached.name]
     for name in names:
-        shutil.copyfile(cached.parent / name, output.parent / name)
+        own = output.parent / _own_name(name, cached.stem)
+        shutil.copyfile(cached.parent / name, own)
+        _remove_old_copy(output.parent / name, own)
+
+
+def _remove_old_copy(old: Path, own: Path) -> None:
+    """Remove the copy that an older version wrote without the module name."""
+    if old == own or not old.is_file():
+        return
+    if _class_line(old) == _class_line(own):
+        old.unlink()
+
+
+def _class_line(path: Path) -> str:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return next((line for line in lines if line.startswith((".class", ".interface"))), "")
+
+
+def _own_name(name: str, module: str) -> str:
+    """Put the module in the file name of a class, as in ``re$Match.j``.
+
+    A project can have its own ``Match.py``, and its output is ``Match.j``.
+    """
+    if name.startswith((f"{module}.", f"{module}$")):
+        return name
+    return f"{module}${name}"

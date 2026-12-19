@@ -15,6 +15,7 @@ from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
 from Py2APK.compiler_j.types import (
+    _ARRAY_LIST,
     _BOX_METHODS,
     _DATACLASS_FIELD_TYPES,
     _JSON_DUMPS,
@@ -478,7 +479,17 @@ def _pick_keyword_match(
 
 def _append_is_list(compiler: _CallsMixin, node: ast.Call) -> bool:
     func = node.func
-    if not isinstance(func, ast.Attribute) or not isinstance(func.value, ast.Name):
+    if not isinstance(func, ast.Attribute):
+        return True
+    receiver = func.value
+    if (
+        isinstance(receiver, ast.Attribute)
+        and isinstance(receiver.value, ast.Name)
+        and receiver.value.id == "self"
+    ):
+        held = compiler.fields.get(receiver.attr, _ARRAY_LIST)
+        return held.startswith("[") or held == _ARRAY_LIST
+    if not isinstance(func.value, ast.Name):
         return True
     if func.value.id in compiler.list_elements:
         return True

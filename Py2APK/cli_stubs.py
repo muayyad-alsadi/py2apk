@@ -32,6 +32,7 @@ from Py2APK.jar_index import (
     library_jars,
     missing_jar,
 )
+from Py2APK.module_resolve import stdlib_root
 
 # Change this number when the text of the stubs changes.
 STUBS_VERSION = 3
@@ -91,12 +92,16 @@ def write_stubs(project_root: Path) -> int:
     roots = [jar_stubs(jar) for jar in (*library_jars(database), *dex_jars(database))]
     typings = project_root / "typings"
     stamp = typings / STAMP
-    state = "".join(f"{root}\n" for root in roots)
+    packaged = stdlib_root() / "re.py"
+    state = "".join(f"{root}\n" for root in (*roots, packaged))
     if stamp.is_file() and stamp.read_text(encoding="utf-8") == state:
         return 0
     _remove_old_stubs(typings)
     typings.mkdir(exist_ok=True)
     _link_stubs(roots, typings)
+    # The packaged re is smaller than the re of CPython, and it has more names.
+    if not (typings / "re.py").exists():
+        (typings / "re.py").symlink_to(packaged)
     _ = stamp.write_text(state, encoding="utf-8")
     return 0
 
@@ -173,7 +178,8 @@ def _remove_old_stubs(typings: Path) -> None:
 
 def _is_ours(path: Path) -> bool:
     if path.is_symlink():
-        return ".stubs-" in str(path.readlink())
+        target = path.readlink()
+        return ".stubs-" in str(target) or target.parts[-2:] == ("stdlib", "re.py")
     if path.name != "__init__.pyi":
         return False
     with path.open(encoding="utf-8") as lines:

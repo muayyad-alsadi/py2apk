@@ -191,28 +191,36 @@ These are not aliased. The Java call is what you write.
   not call `String.join`.
 
 `socket` and `urllib` are not in that list. They are a `java.net`
-translation, below. `base64` and `re.compile` are also later aliases,
-not part of the first slice. `re` has the differences in
-the next section, so a later alias must not pretend the libraries match.
+translation, below. `base64` is also a later alias,
+not part of the first slice. `re` is a translation, in the next section.
 
 ## Python re and java.util.regex
+
+`Py2APK/stdlib/re.py` ships. It is a translation, not an alias, because the
+libraries differ in these points:
 
 * Anchors. Python `re.match` is start-anchored, `re.search` finds
   anywhere, and `re.fullmatch` is the whole string. Java flips two of
   those names: `Matcher.matches()` is the whole string, `lookingAt()` is
-  start-anchored, and `find()` is search.
+  start-anchored, and `find()` is search. A multiline `^` in Java does not
+  match after the last newline.
 * Replacement text. Python `re.sub` treats the replacement as mostly
   literal (`\1`, `\g<name>`). Java `replaceAll` treats `$` and `\` as
-  special.
-* Named groups. Python `(?P<name>...)`. Java `(?<name>...)`.
+  special. The module builds the text itself, and quotes it.
+* Named groups. Java permits no `_` in a name, and Android 5 has no named
+  groups. The Java pattern has numbered groups, and `Pattern` has the names.
 * Digits. Python `\d` is Unicode by default. Java `\d` is ASCII unless
-  `UNICODE_CHARACTER_CLASS` is set.
+  `UNICODE_CHARACTER_CLASS` is set, which needs API 24. On Android it is
+  always Unicode. The module writes `\p{Nd}` or `0-9`.
 * Split. Python `re.split` keeps text from capturing groups. Java
   `String.split` drops it.
 * Result. Python returns an immutable `re.Match`. Java `Matcher` is
-  stateful and is not safe to share.
-* `findall` has no Java method of the same shape.
-* `re.escape` is not aliased. The Java method is `Pattern.quote`.
+  stateful and is not safe to share, so `Match` is a copy.
+* `re.escape` writes the same text as CPython. `Pattern.quote` writes
+  `\Q...\E`, which is not Python syntax and does not work in a set.
+
+Later: the tuple methods (`span`, `groups`, `subn`), a function as the
+replacement, and inline flags.
 
 ## java.net
 
@@ -255,7 +263,7 @@ subscript, ordered `int` comparisons, and `for` compile. `break`,
 that contains `yield` compiles to a class that implements
 `java.util.Iterator`. `-> T` is the element type. `next` is erased to
 `Object`, then boxed or `checkcast` back to `T`. `Stream` is not that
-lowering. `*args`, `try`, and `re` still wait. The same gate covers
+lowering. `*args` still waits. The same gate covers
 third-party packages. C-accelerated or asyncio-only code is not.
 Network behavior that can be a `java.net` alias is an alias, not a
 copied CPython module.
@@ -268,7 +276,7 @@ builds a one-character `String`. Their Jasmin is cached in
 `~/.cache/py2apk/stdlib_j/`. The packaged fallback is `itertools`, `bisect`, `fnmatch`,
 `html.escape`, `urllib.parse` (`quote`, `urlencode`, `urlsplit`),
 `urllib.request` (`urlopen`), `socket`, `_socket`, `textwrap`, `shlex`,
-`colorsys`, `calendar`, and `fractions`.
+`colorsys`, `calendar`, `re`, and `fractions`.
 
 Do not precompile `json` (use Gson or `org.json`), `heapq` (a
 `PriorityQueue` wrapper, if one is ever wanted), `difflib`, `argparse`,

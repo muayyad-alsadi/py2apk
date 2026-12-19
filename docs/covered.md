@@ -104,12 +104,19 @@ Float `//` floors toward -inf. Float `%` is `a - (a // b) * b`. Two
 when both sides have the same length and neither side uses a star.
 The right-hand side is evaluated into temporaries first.
 
+`|`, `&`, and `^` compile on two `int`s.
+
 `+=`, `-=`, `*=`, `/=`, `//=`, and `%=` compile on a local, a field, and an
 item. `a += b` follows the rules of `a = a + b`, and `+=` also joins two
 `str`. `items[next_index()] += 1` evaluates the index one time.
 
-`X | None` is a type when `X` is a class, a `str`, or a list. It is the
-same Java type as `X`, because each Java reference can be null.
+`X | None` is a type when `X` is a class, a `str`, a list, or a dict. It is
+the same Java type as `X`, because each Java reference can be null. It also
+works inside `list[str | None]` and `dict[str, str | None]`. `return None`
+compiles for such a result, and `append(None)` for such a list.
+
+`dict[K, V]` is the type `LinkedHashMap` for a parameter, a field, a local,
+and a result.
 
 `int | None`, `float | None`, and `bool | None` are `Integer`, `Float`, and
 `Boolean` in Java. `double` and `long` work in the same way. A value of this
@@ -307,6 +314,45 @@ set, a dict, a Java `Collection` or `Map`, and a generator. A dict looks for
 the key. A generator stops at the first equal value. A chained test such as
 `1 < x in items` is rejected.
 
+## Regular expressions
+
+`import re` compiles `Py2APK/stdlib/re.py`, which changes a Python pattern
+to a `java.util.regex` pattern at run time. So a pattern and a replacement
+can be any `str`, not only a literal.
+
+```python
+import re
+
+def user_of(line: str) -> str | None:
+    found = re.search(r"(?P<user_name>\w+)@(\w+)", line, re.I | re.M)
+    if found is None:
+        return None
+    return found.group_name("user_name")
+```
+
+- Functions: `compile`, `match`, `search`, `fullmatch`, `sub`, `split`,
+  `findall`, `finditer`, and `escape`. `Pattern` has the same methods, without
+  `escape`. Its `match`, `search`, `fullmatch`, `findall`, and `finditer` also
+  take `pos` and `endpos`.
+- `Pattern` fields: `pattern`, `flags`, `groups`, and `groupindex`. Read
+  `groupindex` with `in` or with `.get(name)`:
+  `number: int | None = p.groupindex.get("user_name")`.
+- `Match` is a copy of one result: `group(n)`, `start(n)`, `end(n)`,
+  `expand(template)`, `string`, `re`, `pos`, and `endpos`. A group without a
+  match is `None`, and its offsets are `-1`.
+- `group_name(name)`, `start_name(name)`, and `end_name(name)` are additions of
+  Py2APK. A Java method has one type for each parameter, so `group("name")`
+  does not compile.
+- Flags: `I`, `M`, `S`, `X`, `A`, `U`, and their long names. Join them with `|`.
+- `\d`, `\w`, `\s`, and `\b` follow Unicode, and only `\n` ends a line, as in
+  Python. The patterns use no API newer than Android 5.
+- Bad syntax raises `re.error`. Its `msg` field and `getMessage()` have the
+  reason.
+
+Each module function translates its pattern again. In a loop, call
+`re.compile` one time before the loop. `py2apk check` reads the types of this
+module, not those of CPython.
+
 ## try, raise, and with
 
 `try` is a `.catch`. `except Error as error` catches that class and
@@ -416,7 +462,7 @@ The fallback covers `itertools` (`count`, `repeat`, `islice`),
 `_socket` (`AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`,
 `inet_aton`, `inet_ntoa`, `gaierror`, `socket`), `textwrap.shorten`,
 `shlex.split`, `colorsys.rgb_to_y`, `calendar` (`isleap`, `weekday`),
-and `fractions` (`gcd`, `Fraction`).
+`re`, and `fractions` (`gcd`, `Fraction`).
 
 `socket` overrides the host CPython wrapper and delegates to `_socket`,
 which calls `java.net.InetAddress` and `java.net.Socket`.
@@ -445,7 +491,7 @@ cleartext `http://` blocks on API 28+.
 
 `islice(source, stop)` yields `stop` values
 from a generator. `bisect_left` takes the array and the exclusive
-bounds. `*args`, `try`, and `re` are not part of this subset.
+bounds. `*args` is not part of this subset.
 
 `import math` aliases `java/lang/Math` for the allow-list. Results are
 `double`. `radians`, `degrees`, and `fabs` are the renames

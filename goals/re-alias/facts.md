@@ -314,3 +314,34 @@ signatures use optional `flags=0`, `count=0`, and `maxsplit=0`.
   errors with messages, and `escape`.
 - Run targeted test, `just check`, `just lint`, full unit suite, and
   quality/doc-drift checks.
+
+## Departures from this design
+
+These points replace the text above. Each one keeps the stated behavior.
+
+- Phase 0 was done before this goal started (commit `3258507`), and it does
+  more: `int | None` is a Java `Integer`. It is not rejected. A type such as
+  `str | int` is.
+- The Java pattern has numbered groups, not `(?<p0>...)` and `\k<p0>`. ICU got
+  named groups in version 55. Android 5 (API 21 and 22) has ICU 53, and the
+  templates have `minSdkVersion: 21`.
+- `escape` does not call `Pattern.quote`. The scanner must reject `\Q...\E`,
+  so `re.compile(re.escape(x))` would always fail. The text is now the same as
+  in CPython.
+- `sub` uses `replaceAll` only when the replacement has no group. With a group,
+  it uses `appendReplacement` for each `count`, because the text of each match
+  is different.
+- A negated category in a set, such as `[^\W_]`, is translated, not rejected.
+- `(?#...)` is removed from the pattern, not rejected.
+- `re.finditer` is a generator. Only a generator tells the compiler the type of
+  its items.
+- The compiler got four small additions that callers need: `dict[K, V]`
+  annotations, `|`, `&`, and `^` on `int`, `append(None)`, and `append` on a
+  field that is not a list, such as a `StringBuilder`.
+- The Jasmin file of a packaged class has its module in the name
+  (`re$Match.j`). Before, a project file `Match.py` replaced that class.
+- `write_stubs` links the packaged `re.py` into `typings/`, so `py2apk check`
+  knows `group_name`.
+
+## Git Pin Points
+- goal claimed: `86c81b5`
