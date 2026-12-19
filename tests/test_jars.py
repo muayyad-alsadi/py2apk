@@ -183,6 +183,7 @@ class NullAnnotationTests(unittest.TestCase):
             # An index from an older version has no marks. It is written again.
             connection = sqlite3.connect(jar.with_suffix(".sqlite"))
             _ = connection.execute("ALTER TABLE methods DROP COLUMN nullness")
+            _ = connection.execute("PRAGMA user_version = 0")
             connection.close()
             self.assertEqual(_null_marks(jar), expected)
 
@@ -961,7 +962,7 @@ class ApiLevelTests(unittest.TestCase):
             ],
         )
 
-    def test_catalog_returns_none_when_table_or_row_is_absent(self) -> None:
+    def test_catalog_returns_none_without_an_api_table(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             bare = root / "bare.db"
@@ -971,30 +972,8 @@ class ApiLevelTests(unittest.TestCase):
             self.assertIsNone(catalog.class_since("android/app/A"))
             catalog.close()
 
-            cached = root / "cache" / "android.jar"
-            cached.parent.mkdir()
-            with zipfile.ZipFile(cached, "w"):
-                pass
-            write_api_table(
-                [
-                    ("android/app/A", API_CLASS_MEMBER, 24),
-                    ("android/app/A", "m(I)V", 26),
-                ],
-                api_database_path(cached),
-            )
-            project = root / "proj"
-            project.mkdir()
-            write_project_database(
-                project / "jars.db", [(cached, "platform", "platform:android:34")]
-            )
-            catalog = JarCatalog(project / "jars.db")
-            self.assertEqual(catalog.class_since("android/app/A"), 24)
-            self.assertIsNone(catalog.class_since("android/app/Other"))
-            self.assertEqual(catalog.api_since("android/app/A", "m(I)V"), 26)
-            self.assertIsNone(catalog.api_since("android/app/A", "other()V"))
-            catalog.close()
 
-    def test_platform_rows_merge_and_direct_rows_do_not(self) -> None:
+    def test_platform_levels_count_and_direct_levels_do_not(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             platform = root / "cache" / "android.jar"
@@ -1029,18 +1008,71 @@ class ApiLevelTests(unittest.TestCase):
                 ],
             )
 
-            connection = sqlite3.connect(project / "jars.db")
-            rows = connection.execute(
-                "SELECT owner, member, since FROM api_levels ORDER BY owner, member"
+            with contextlib.closing(
+                JarCatalog.of_project(project / "jars.db")
+            ) as catalog:
+                self.assertEqual(catalog.class_since("android/app/A"), 24)
+                self.assertEqual(catalog.api_since("android/app/A", "m(I)V"), 26)
+                self.assertIsNone(catalog.class_since("lib/Direct"))
+                self.assertIsNone(catalog.class_since("android/app/Other"))
+                self.assertIsNone(catalog.api_since("android/app/A", "other()V"))
+
+
+class ProjectCatalogTests(unittest.TestCase):
+    def _project_with_jars(self, root: Path, count: int) -> list[Path]:
+        (root / "src").mkdir()
+        (root / "AndroidManifest.xml").write_text("<manifest/>", encoding="utf-8")
+        jars = [root / "cache" / f"demo{number}.jar" for number in range(count)]
+        jars[0].parent.mkdir()
+        for number, jar in enumerate(jars):
+            with zipfile.ZipFile(jar, "w") as archive:
+                archive.writestr(f"demo/C{number}.class", _null_class(f"demo/C{number}"))
+        write_project_database(root / "jars.db", [(jar, "direct", None) for jar in jars])
+        return jars
+
+    def test_database_lists_jars_and_the_catalog_reads_each_index(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # SQLite can attach 10 databases to one connection. A project can need more.
+            jars = self._project_with_jars(root, 12)
+            connection = sqlite3.connect(root / "jars.db")
+            tables = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
             ).fetchall()
             connection.close()
-            self.assertEqual(
-                rows,
-                [
-                    ("android/app/A", API_CLASS_MEMBER, 24),
-                    ("android/app/A", "m(I)V", 26),
-                ],
+            self.assertEqual(tables, [("jars",)])
+
+            jars[3].with_suffix(".sqlite").unlink()
+            with contextlib.closing(JarCatalog.of_project(root / "jars.db")) as catalog:
+                for number in range(12):
+                    owner = f"demo/C{number}"
+                    self.assertEqual(catalog.super_of(owner), "java/lang/Object")
+                    self.assertEqual(len(catalog.methods(owner, "mix")), 1)
+                self.assertIsNone(catalog.super_of("demo/Absent"))
+            self.assertEqual(list((root / "cache").glob("*.part")), [])
+
+    def test_compile_uses_the_cached_index_and_names_a_missing_jar(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            jars = self._project_with_jars(root, 2)
+            (root / "src" / "app.py").write_text(
+                "from demo import C1\n\n\nclass App:\n"
+                "    def run(self, box: C1) -> str:\n        return box.mix('a', 'b')\n",
+                encoding="utf-8",
             )
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(compile_project(root), 0)
+            jasmin = "".join(
+                path.read_text(encoding="utf-8")
+                for path in (root / ".py2apk" / "j").rglob("*.j")
+            )
+            self.assertIn("invokevirtual demo/C1/mix(", jasmin)
+
+            jars[1].unlink()
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                self.assertEqual(compile_project(root), 1)
+            self.assertIn("demo1.jar is missing. run: py2apk fetch_jars", errors.getvalue())
 
 
 def _stamp_api_table(database: Path) -> None:

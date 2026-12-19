@@ -56,8 +56,9 @@ SQLite file of its public and protected members, in the same directory as the
 Maven `.pom` when the artifact has one. That scan is reused until the jar
 changes. An `.aar` with no `classes.jar` is skipped. The project `jars/`
 directory receives symlinks to the dependency jars. `fetch_jars` does not dex
-them. The platform stub stays in the cache. One merged `jars.db` sits at the
-project root. `jars.kind` is `direct`, `transitive`, or `platform`. Compile
+them. The platform stub stays in the cache. A small `jars.db` at the
+project root lists the jars. The compiler reads the cached member files, so
+projects do not copy them. `jars.kind` is `direct`, `transitive`, or `platform`. Compile
 reads every kind. A later build passes the dependency jars and the app classes
 to R8. The platform stub is passed to R8 with `--lib` so type lookup succeeds,
 and it is not written into the dex. The toolchain jars from `setup` are not

@@ -22,16 +22,25 @@ shows each current source through a `tqdm` progress description and calls
 `compiler_j.compile_py2j(source, output)`. The backend uses Python's built-in
 `ast` module and assumes fully typed input. It implements the language subset
 used by the bundled templates. Android and library signatures come from
-`jars.db`, not from tables in the compiler.
+the jars, not from tables in the compiler.
+
+`index_jar` writes the classes of one jar to `<jar>.sqlite` beside the jar in
+`~/.cache/py2apk/`, one time for all projects. `jars.db` in a project only
+lists the jars, in class path order. `JarCatalog.of_project` opens the index of each
+listed jar and asks them in that order. It does not use SQLite `ATTACH`,
+because that stops at 10 databases. `INDEX_VERSION` is in `PRAGMA
+user_version`: increase it when the schema or the content changes, and each
+index is written again at its next use. A `jars.db` from an older version
+has a copy of all classes. The compiler still reads it, and the next
+`py2apk fetch_jars` makes it small.
 
 API levels live in `android.api.sqlite` beside the cached `android.jar`,
 built by `fetch_platform` from `data/api-versions.xml` in the platform zip.
 Class introduction levels use the reserved member key `API_CLASS_MEMBER`
 (`<class>`), and `write_api_table` stamps SQLite `PRAGMA user_version` with
 `API_TABLE_VERSION` so `fetch_platform` rebuilds stale cached API tables
-from the cached platform zip without network access. `write_project_database`
-merges that table into `jars.db` as `api_levels` for platform rows only
-(older project `jars.db` files gain class rows after `py2apk fetch_jars`).
+from the cached platform zip without network access. `JarCatalog.of_project`
+opens that file for a platform jar only.
 `compile_project` reads `minSdkVersion` once from `apktool.yml` and passes
 it to `compile_py2j`, where `_find_method`, `_attribute`, `_type_of_attribute`,
 and `_resolve_type_name` reject catalog invokes, static field reads, and

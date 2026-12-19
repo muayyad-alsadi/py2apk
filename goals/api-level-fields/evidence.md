@@ -4,10 +4,10 @@ Verdict: PASS
 
 ## Implementation Summary
 
-- Phase 1: defined `API_CLASS_MEMBER = "<class>"`, `API_TABLE_VERSION = 2`,
+- Phase 1: defined `API_CLASS_MEMBER = "<class>"`, `API_TABLE_VERSION` as 2,
   `api_table_version`, and `JarCatalog.class_since` in `Py2APK/jar_index.py`,
   stamping SQLite `PRAGMA user_version` in `write_api_table` while keeping
-  `API_SCHEMA`, `PROJECT_SCHEMA`, and `_copy_api_levels` unchanged. Extended
+  `API_SCHEMA`, `PROJECT_SCHEMA`, and the copy into `jars.db` unchanged. Extended
   `api_levels_from_xml` in `Py2APK/cli_fetch_platform.py` to emit class rows
   for `<class since>` alongside inherited method/field rows, and made
   `fetch_platform` rebuild stale cached `android.api.sqlite` tables from the

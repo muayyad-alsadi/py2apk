@@ -30,6 +30,7 @@ from Py2APK.jar_index import (
     dex_jars,
     jar_classes,
     library_jars,
+    missing_jar,
 )
 
 # Change this number when the text of the stubs changes.
@@ -83,12 +84,11 @@ def write_stubs(project_root: Path) -> int:
     if not database.is_file():
         print("jars.db is missing. Run py2apk fetch_jars.", file=sys.stderr)
         return 1
-    jars = [*library_jars(database), *dex_jars(database)]
-    missing = next((jar for jar in jars if not jar.is_file()), None)
+    missing = missing_jar(database)
     if missing is not None:
         print(f"{missing} is missing. Run py2apk fetch_jars.", file=sys.stderr)
         return 1
-    roots = [jar_stubs(jar) for jar in jars]
+    roots = [jar_stubs(jar) for jar in (*library_jars(database), *dex_jars(database))]
     typings = project_root / "typings"
     stamp = typings / STAMP
     state = "".join(f"{root}\n" for root in roots)

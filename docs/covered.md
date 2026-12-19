@@ -540,8 +540,8 @@ com.github.PhilJay:MPAndroidChart:v3.1.0
 
 A `#` starts a comment. After editing `deps.txt`, run
 `py2apk fetch_jars`. That downloads each line, the runtime jars it
-needs, and rebuilds `jars.db`, which is the method list the compiler
-can call. `py2apk build` does this download when `jars.db` is missing.
+needs, and rebuilds `jars.db`, which lists the jars whose methods the
+compiler can call. `py2apk build` does this download when `jars.db` is missing.
 It does not repeat it only because `deps.txt` changed.
 
 ## Imports
@@ -736,8 +736,8 @@ platform class references whose API level is newer than that threshold.
 The error names the dotted owner and member (or dotted class), the
 required API level, and `minSdkVersion`, and points at the reference
 line (including string annotations). Levels come from `api-versions.xml`
-in the platform archive, stored as `api_levels` in `jars.db`, with
-class introduction levels keyed under `API_CLASS_MEMBER` (`<class>`). A
+in the platform archive, stored as `api_levels` beside the cached
+`android.jar`, with class introduction levels keyed under `API_CLASS_MEMBER` (`<class>`). A
 member's own `since` wins over its class's `since`.
 
 The check covers instance calls, static calls, imported static
@@ -749,8 +749,7 @@ class). When both a class and an invoked member are newer than
 Project-local classes and entries absent from the table are never
 rejected. A project with no `apktool.yml` is not checked. Editing
 `minSdkVersion` recompiles sources even when their `.py` mtimes are
-unchanged. Existing projects with an older `jars.db` gain class rows on
-the next `py2apk fetch_jars`.
+unchanged.
 
 ## Thread pool, callback, and Runnable
 

@@ -11,7 +11,7 @@ cached Android API tables use a SQLite `user_version` marker.
       each function to edit.
 - [x] In `Py2APK/jar_index.py`, define the shared class-row key (for
       example `<class>`) and a shared API table version constant. Keep `API_SCHEMA`,
-      `PROJECT_SCHEMA`, `write_api_table` row shape, and `_copy_api_levels`
+      `PROJECT_SCHEMA`, `write_api_table` row shape, and the copy into `jars.db`
       unchanged. Set the SQLite `user_version` marker in
       `write_api_table`. Add `JarCatalog.class_since(owner)` that calls
       `api_since(owner, key)` and keep `api_since(owner, member)` behavior
