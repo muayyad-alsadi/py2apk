@@ -311,8 +311,12 @@ the key. A generator stops at the first equal value. A chained test such as
 
 `try` is a `.catch`. `except Error as error` catches that class and
 stores it in `error`. A bare `except` catches `java/lang/Throwable`.
-`else` runs only when the body throws nothing. `finally` is emitted
-again on the handler path. `except (A, B)` emits one `.catch` per
+`else` runs only when the body throws nothing. `finally` runs one time
+on each way out: the end, an error in the body, in an `except`, or in
+`else`, and a `return`, `break`, or `continue`. `return` evaluates its
+value first. `with` calls `__exit__` on the same ways out. The compiler
+emits the cleanup code again for each one, outside the protected range.
+When one `try` is in another, the inner `except` is first. `except (A, B)` emits one `.catch` per
 type and one shared handler. One type, including `(A,)`, stores that
 class. Different types store `java/lang/Throwable`. An empty tuple and
 a nested tuple are rejected.

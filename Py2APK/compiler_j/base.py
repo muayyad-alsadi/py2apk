@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import json
 from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -89,6 +91,22 @@ def _colliding_short_names(project: dict[str, LocalType]) -> set[str]:
         else:
             seen.add(short)
     return colliding
+
+
+@dataclass
+class _Region:
+    """A protected range of code that a jump must leave.
+
+    ``cleanup`` emits the ``finally`` or ``__exit__`` code. ``loops`` and
+    ``handlers`` are the depths outside the region. ``spans`` has the label
+    pairs, because each jump out of the region splits the range.
+    """
+
+    cleanup: Callable[[], None] | None
+    loops: int
+    handlers: int
+    start: str
+    spans: list[tuple[str, str]] = field(default_factory=list)
 
 
 class _CompilerCore:
@@ -217,8 +235,7 @@ class _CompilerCore:
         self.yield_cursor: int = 0
         self.temp_serial: int = 0
         self.for_serial: int = 0
-        self.loops: list[tuple[str, str]] = []
-        self.handlers: list[str] = []
+        self._init_regions()
         self._keyword_call: ast.Call | None = None
         self._keyword_failures: list[str] = []
         self.super_bridges: dict[tuple[str, tuple[str, ...], str, str], str] = {}
@@ -248,6 +265,14 @@ class _CompilerCore:
             and self.imports.get(node.value.id) == internal.rsplit("/", 1)[0]
             and node.attr == internal.rsplit("/", 1)[-1]
         )
+
+    def _init_regions(self) -> None:
+        self.loops: list[tuple[str, str]] = []
+        self.handlers: list[str] = []
+        self.regions: list[_Region] = []
+
+    def _leaving(self, depth: int) -> AbstractContextManager[None]:
+        raise NotImplementedError(depth)
 
     def _keep(self, name: str, descriptor: str, node: ast.AST) -> None:
         target = ast.Name(id=name, ctx=ast.Store())

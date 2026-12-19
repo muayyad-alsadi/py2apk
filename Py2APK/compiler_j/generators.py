@@ -630,6 +630,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.preview_locals,
             self.loops,
             self.handlers,
+            self.regions,
         )
         self.instructions = []
         self.locals = {}
@@ -637,6 +638,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.preview_locals = {}
         self.loops = []
         self.handlers = []
+        self.regions = []
         slot = base_slot
         for name, descriptor in captures:
             self.locals[name] = (slot, descriptor)
@@ -674,6 +676,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.preview_locals,
                 self.loops,
                 self.handlers,
+                self.regions,
             ) = saved
 
     def _context_class(

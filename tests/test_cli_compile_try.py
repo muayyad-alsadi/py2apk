@@ -67,7 +67,7 @@ def _assert_try_raise_with(test: unittest.TestCase) -> None:
     test.assertLess(counted.index("iconst_0"), counted.index("iconst_1"))
     test.assertGreaterEqual(counted.count("istore"), 2)
     prior = joined.split(".method public prior", 1)[1]
-    protected = prior[prior.index("L_with_") : prior.index("L_withend_")]
+    protected = prior.split("L_with_", 1)[1].split("aload", 1)[0]
     test.assertNotIn("aconst_null", protected)
     _assert_region_default(
         test,

@@ -700,6 +700,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
             self.async_elements,
             self.loops,
             self.handlers,
+            self.regions,
             self.method_result,
             self.in_async,
             self.discard_expression,
@@ -733,6 +734,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 self.async_elements,
                 self.loops,
                 self.handlers,
+                self.regions,
                 self.method_result,
                 self.in_async,
                 self.discard_expression,
@@ -818,6 +820,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.async_elements = {}
         self.loops = []
         self.handlers = []
+        self.regions = []
         self.method_result = element
         self.in_async = True
         self.discard_expression = False
