@@ -53,12 +53,16 @@ is also an error.
 `from dataclasses import dataclass` or `import dataclasses`) lowers at
 compile time without compiling host `dataclasses.py`. Annotated `str`,
 `int`, `float`, and `bool` fields may have zero or more trailing literal
-defaults (including unary `-` on numbers). The compiler emits `<init>`
+defaults (including unary `-` on numbers). A field can also be
+`str | None`, `int | None`, `float | None`, or `bool | None`, and its
+default can be `None`. The compiler emits `<init>`
 assigning each field, keeps normal user methods, and fills omitted
 trailing defaults on both positional and keyword constructor calls.
 Each basic `@dataclass` also gets a static `from_json(text: str)`
 constructor backed by `org.json.JSONObject` (omitted or `null` keys
-use the recorded default). `json.dumps` (and `from json import dumps`)
+use the recorded default). For a field `T | None`, a `null` key gives
+`None`, as in Python, and an omitted key without a default is an error.
+`json.dumps` writes `None` as `null`. `json.dumps` (and `from json import dumps`)
 serializes a basic `@dataclass` via `org.json.JSONObject` (with
 optional `indent: int`) or a `str`/`int`/`float`/`bool` scalar.
 
@@ -104,12 +108,19 @@ Float `//` floors toward -inf. Float `%` is `a - (a // b) * b`. Two
 when both sides have the same length and neither side uses a star.
 The right-hand side is evaluated into temporaries first.
 
+`|`, `&`, and `^` compile on two `int`s.
+
 `+=`, `-=`, `*=`, `/=`, `//=`, and `%=` compile on a local, a field, and an
 item. `a += b` follows the rules of `a = a + b`, and `+=` also joins two
 `str`. `items[next_index()] += 1` evaluates the index one time.
 
-`X | None` is a type when `X` is a class, a `str`, or a list. It is the
-same Java type as `X`, because each Java reference can be null.
+`X | None` is a type when `X` is a class, a `str`, a list, or a dict. It is
+the same Java type as `X`, because each Java reference can be null. It also
+works inside `list[str | None]` and `dict[str, str | None]`. `return None`
+compiles for such a result, and `append(None)` for such a list.
+
+`dict[K, V]` is the type `LinkedHashMap` for a parameter, a field, a local,
+and a result.
 
 `int | None`, `float | None`, and `bool | None` are `Integer`, `Float`, and
 `Boolean` in Java. `double` and `long` work in the same way. A value of this
@@ -307,6 +318,47 @@ set, a dict, a Java `Collection` or `Map`, and a generator. A dict looks for
 the key. A generator stops at the first equal value. A chained test such as
 `1 < x in items` is rejected.
 
+## Regular expressions
+
+`import re` compiles `Py2APK/stdlib/re.py`, which changes a Python pattern
+to a `java.util.regex` pattern at run time. So a pattern and a replacement
+can be any `str`, not only a literal.
+
+```python
+import re
+
+def user_of(line: str) -> str | None:
+    found = re.search(r"(?P<user_name>\w+)@(\w+)", line, re.I | re.M)
+    if found is None:
+        return None
+    return found.group_name("user_name")
+```
+
+- Functions: `compile`, `match`, `search`, `fullmatch`, `sub`, `split`,
+  `findall`, `finditer`, and `escape`. `Pattern` has the same methods, without
+  `escape`. Its `match`, `search`, `fullmatch`, `findall`, and `finditer` also
+  take `pos` and `endpos`.
+- `Pattern` fields: `pattern`, `flags`, `groups`, and `groupindex`. Read
+  `groupindex` with `in` or with `.get(name)`:
+  `number: int | None = p.groupindex.get("user_name")`.
+- `Match` is a copy of one result: `group(n)`, `start(n)`, `end(n)`,
+  `expand(template)`, `groupdict(default)`, `string`, `re`, `pos`, and
+  `endpos`. A group without a match is `None`, and its offsets are `-1`.
+- `if found:` is true for a match. `finditer` works in a `for`, in
+  `enumerate`, and in a comprehension.
+- `group_name(name)`, `start_name(name)`, and `end_name(name)` are additions of
+  Py2APK. A Java method has one type for each parameter, so `group("name")`
+  does not compile.
+- Flags: `I`, `M`, `S`, `X`, `A`, `U`, and their long names. Join them with `|`.
+- `\d`, `\w`, `\s`, and `\b` follow Unicode, and only `\n` ends a line, as in
+  Python. The patterns use no API newer than Android 5.
+- Bad syntax raises `re.error`. Its `msg` field and `getMessage()` have the
+  reason.
+
+Each module function translates its pattern again. In a loop, call
+`re.compile` one time before the loop. `py2apk check` reads the types of this
+module, not those of CPython.
+
 ## try, raise, and with
 
 `try` is a `.catch`. `except Error as error` catches that class and
@@ -416,7 +468,7 @@ The fallback covers `itertools` (`count`, `repeat`, `islice`),
 `_socket` (`AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`,
 `inet_aton`, `inet_ntoa`, `gaierror`, `socket`), `textwrap.shorten`,
 `shlex.split`, `colorsys.rgb_to_y`, `calendar` (`isleap`, `weekday`),
-and `fractions` (`gcd`, `Fraction`).
+`re`, and `fractions` (`gcd`, `Fraction`).
 
 `socket` overrides the host CPython wrapper and delegates to `_socket`,
 which calls `java.net.InetAddress` and `java.net.Socket`.
@@ -445,7 +497,7 @@ cleartext `http://` blocks on API 28+.
 
 `islice(source, stop)` yields `stop` values
 from a generator. `bisect_left` takes the array and the exclusive
-bounds. `*args`, `try`, and `re` are not part of this subset.
+bounds. `*args` is not part of this subset.
 
 `import math` aliases `java/lang/Math` for the allow-list. Results are
 `double`. `radians`, `degrees`, and `fabs` are the renames
@@ -612,6 +664,18 @@ a jump. Stored `==`, `!=`, `and`, `or`, and `not` leave `0` or `1`.
 message = f"Hello, {name}" if name else "Hello, world"
 ```
 
+```python
+if (found := re.search("[0-9]+", text)) is not None:
+    print(found.group())
+while (left := left - 1) > 0:
+    print(left)
+```
+
+`name := value` stores a local and leaves the value. It works in each
+place that takes an expression. The name follows the rules of a normal
+assignment: it keeps one type, and a `lambda` cannot capture it when it
+gets a value again. In a `lambda`, the name is local to the `lambda`.
+
 A conditional expression leaves one value. Both arms must be
 compatible. Two numbers widen to the wider type. `if name` is the same
 truth test as `if not name`.
@@ -721,7 +785,9 @@ client.newCall(request).enqueue(WeatherCallback(self))
 
 Constructors, instance methods, static methods, and static fields are
 the Java members `jars.db` already has. Chaining works when each call
-returns an object. A call may name parameters.
+returns an object. A field of a project class can be read from each
+expression that has that type: `items[1].text`, `self.page.title`, and
+`load().size`. The expression runs one time. A call may name parameters.
 `Builder(title="Hello")` and `builder.setTitle(title="Hello")` pass
 those values in JVM parameter order. Names come from the class file
 for a `jars.db` method, and from the Python parameters for a project

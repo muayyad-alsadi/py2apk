@@ -1,0 +1,8 @@
+{
+  "goal_slug": "re-alias",
+  "patch_id": "0f4e203a0a42f6ecc732c62af968fe1c8021e166",
+  "base_ref": "main",
+  "merge_base": "86c81b5158aa2e14d367c0eb2e09a1dbebc518c4",
+  "recorded_at": "2026-12-19T17:47:32.819129222Z",
+  "certified_by": "gate-clean"
+}

@@ -358,6 +358,269 @@ def main(args: list[str]) -> None:
     print(len(host.names))
 '''
 
+_NAMED = '''from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator
+
+
+class Node:
+    text: str
+    next: Node | None
+
+    def __init__(self, text: str, after: Node | None = None) -> None:
+        self.text = text
+        self.next = after
+
+    def child(self) -> Node | None:
+        return self.next
+
+
+def maybe(flag: bool) -> str | None:
+    return "yes" if flag else None
+
+
+def half(n: int) -> int | None:
+    return n // 2 if n % 2 == 0 else None
+
+
+def word(text: str) -> str:
+    return found.group() if (found := re.search("[a-z]+", text)) else "-"
+
+
+def chunks(text: str) -> Iterator[str]:
+    at = 0
+    while (found := re.search("[0-9]+", text[at:])) is not None:
+        yield found.group()
+        at += found.end()
+
+
+def walk(node: Node) -> Iterator[str]:
+    here: Node | None = node
+    while here is not None:
+        if (text := here.text) != "skip":
+            yield text
+        here = here.next
+
+
+def both(text: str) -> bool:
+    ok = (m := re.match("a+", text)) is not None and m.end() > 1
+    return ok
+
+
+def spare(flag: bool, n: int) -> str:
+    if flag and (found := maybe(n > 1)):
+        return found
+    elif (other := maybe(n > 5)) is not None:
+        return other + "!"
+    return "no"
+
+
+def count(words: list[str]) -> int:
+    total = 0
+    for w in words:
+        if (size := len(w)) > 2 or (size := size * 10) > 10:
+            total += size
+    return total
+
+
+def safe(text: str) -> int:
+    try:
+        if (m := re.search("[0-9]+", text)) and len(hit := m.group()) > 1:
+            return int(hit)
+    except:
+        print("bad")
+    return 0
+
+
+def use(f: Callable[[], str]) -> str:
+    return f()
+
+
+def captured(text: str) -> str:
+    if (m := re.search("b", text)) is None:
+        return "none"
+    return use(lambda: m.group())
+
+
+def shadow(x: int) -> int:
+    f: Callable[[int], int] = lambda v: (held := v + 1) * held
+    held = "text"
+    print(held)
+    return f(x)
+
+
+def main(args: list[str]) -> None:
+    if found := re.search("b+", "aabbb"):
+        print(found.group(), found.start())
+    if not (gone := re.search("z", "aabbb")):
+        print("none" if gone is None else "some")
+    if (n := half(10)) is not None and n > 4:
+        print("half", n)
+    if (n := half(9)) is None:
+        print("odd")
+    print(word("12 abc"), word("12"))
+    for chunk in chunks("a12b345c6"):
+        print(chunk)
+    chain = Node("a", Node("skip", Node("c")))
+    for text in walk(chain):
+        print(text)
+    if (child := chain.child()) is not None and child.next is not None:
+        print(child.next.text.upper())
+    print(int(both("aab")), int(both("ab")), int(both("b")))
+    print(spare(True, 2), spare(True, 1), spare(False, 9))
+    print(count(["abc", "ab", "a"]))
+    print(safe("a12"))
+    print(captured("abc"), captured("x"))
+    print(shadow(2))
+    for even in [d for x in [1, 2, 3] if (d := x * 2) > 2]:
+        print(even)
+    last = 0
+    grown = [last := x + 1 for x in [1, 2]]
+    print(len(grown), last)
+    if len(items := [1, 2, 3]) > 2:
+        items.append(4)
+        print(len(items))
+    print((a := 2) + (b := a * 3), a, b)
+    wide = 0.5
+    print((wide := 2) + wide)
+    print(f"{(t := 'hi')} {t}")
+    left = 3
+    while (left := left - 1) > 0:
+        print("left", left)
+'''
+
+_NAMED_OUTPUT = '''bbb 2
+none
+half 5
+odd
+abc -
+12
+345
+6
+a
+c
+C
+1 0 0
+yes no yes!
+23
+12
+b none
+text
+9
+4
+6
+2 3
+4
+8 2 6
+4.0
+hi hi
+left 2
+left 1
+'''
+
+_FIELDS = '''from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+
+@dataclass
+class Point:
+    x: int
+    y: int | None = None
+    label: str | None = None
+    scale: float | None = 1.5
+    big: bool | None = None
+
+
+class Line:
+    start: Point
+    points: list[Point]
+
+    def __init__(self, start: Point) -> None:
+        self.start = start
+        self.points = [start, Point(7, 8, "end", None, True)]
+
+    def first_x(self) -> int:
+        return self.start.x
+
+    def last_label(self) -> str | None:
+        return self.points[1].label
+
+
+class Page:
+    line: Line
+
+    def __init__(self, line: Line) -> None:
+        self.line = line
+
+    def deep(self) -> int:
+        return self.line.start.x + self.line.points[1].x
+
+    def later(self) -> int:
+        got: Callable[[], int] = lambda: self.line.start.x
+        return got()
+
+
+def made(x: int) -> Point:
+    print("made", x)
+    return Point(x)
+
+
+def main(args: list[str]) -> None:
+    p = Point(1)
+    if p.y is None and p.label is None and p.big is None:
+        print("empty", p.scale)
+    q = Point(2, 3, label="q", scale=None)
+    if q.y is not None and q.scale is None:
+        print(q.y + 1, q.label)
+    line = Line(p)
+    print(line.first_x(), line.last_label(), line.start.x, line.points[1].y)
+    page = Page(line)
+    print(page.deep(), page.later(), page.line.points[0].x)
+    pair = [p, q]
+    print(pair[1].label, len([p.x for p in pair]))
+    x = made(4).x
+    print(x, re.compile("a(b)").groups)
+'''
+
+_FIELDS_OUTPUT = '''empty 1.5
+4 q
+1 end 1 8
+8 1 1
+q 2
+made 4
+4 1
+'''
+
+_ASSIGNED_AWAIT = '''from collections.abc import AsyncIterator
+
+
+async def number(n: int) -> int:
+    return n
+
+
+async def named(n: int) -> str | None:
+    return "n" if n > 1 else None
+
+
+async def work(n: int) -> int:
+    if (got := await number(n)) > 1:
+        print(got)
+    if (text := await named(n)) is not None:
+        print(text)
+    return got + (more := await number(5)) + more
+
+
+def main(args: list[str]) -> None:
+    print(work(2).get())
+    print(work(1).get())
+'''
+
+_DATACLASS = "from dataclasses import dataclass\n\n@dataclass\nclass P:\n    "
+
 _REJECTED = (
     ("def f(x: str) -> bool:\n    return 1 in x\n", "in on a str needs a str"),
     ("def f(x: int) -> bool:\n    return 1 in x\n", "in needs a str, a list"),
@@ -381,6 +644,34 @@ _REJECTED = (
     ),
     ("def f() -> int:\n    return None\n", "write int | None"),
     ("def f(x: int = None) -> None:\n    pass\n", "None default"),
+    (
+        "def f() -> None:\n    n = 'a'\n    if (n := 2) > 1:\n        pass\n",
+        "cannot change local 'n'",
+    ),
+    (
+        "def g() -> None:\n    pass\ndef f() -> None:\n    print((n := g()))\n",
+        "the value of := needs a value type",
+    ),
+    (
+        "A: int = 1\ndef f() -> None:\n    if (A := 2) > 1:\n        pass\n",
+        "cannot reassign constant",
+    ),
+    (
+        "def f() -> None:\n    while (n := 3) < 3:\n        g = lambda: n\n",
+        "captured local 'n' is reassigned",
+    ),
+    (
+        "def f() -> None:\n    n = [y := x for x in [1]]\n    print(y)\n",
+        "unknown local 'y'",
+    ),
+    ("def f(p: list[str]) -> int:\n    return p[0].size\n", "unknown field 'size'"),
+    (
+        _DATACLASS + "x: int\n\ndef f(p: list[P]) -> int:\n    return p[0].y\n",
+        "unknown field 'y'",
+    ),
+    (_DATACLASS + "x: int | None = True\n", "must be a matching literal"),
+    (_DATACLASS + "x: str = None\n", "must be a matching literal"),
+    (_DATACLASS + "x: double | None\n", "unsupported dataclass field type"),
 )
 
 _JSON = '''import json
@@ -397,38 +688,42 @@ def copy(letter: Letter) -> Letter:
 '''
 
 
+def _run_program(test: unittest.TestCase, source: str) -> str:
+    """Compile against the real Android index, and run the program."""
+    tools = _find_jvm_tools()
+    if tools is None:
+        test.skipTest("jasmin or JDK not available")
+    jasmin, _javac, java = tools
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary) / "app"
+        create_template(test, "blank", root)
+        for old in (root / "src").rglob("*.py"):
+            old.unlink()
+        _ = (root / "src" / "Main.py").write_text(source, encoding="utf-8")
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            status = compile_project(root)
+        test.assertEqual(status, 0, output.getvalue())
+        classes = root / "classes"
+        files = map(str, (root / ".py2apk" / "j").rglob("*.j"))
+        _ = subprocess.run(  # noqa: S603
+            [java, "-jar", str(jasmin), "-d", str(classes), *files],
+            check=True,
+            capture_output=True,
+        )
+        ran = subprocess.run(  # noqa: S603
+            [java, "-Xverify:all", "-cp", str(classes), "Main"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    test.assertEqual(ran.returncode, 0, ran.stderr)
+    return ran.stdout
+
+
 class PythonIdiomTests(unittest.TestCase):
     def _run(self, source: str) -> str:
-        """Compile against the real Android index, and run the program."""
-        tools = _find_jvm_tools()
-        if tools is None:
-            self.skipTest("jasmin or JDK not available")
-        jasmin, _javac, java = tools
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "app"
-            create_template(self, "blank", root)
-            for old in (root / "src").rglob("*.py"):
-                old.unlink()
-            _ = (root / "src" / "Main.py").write_text(source, encoding="utf-8")
-            output = io.StringIO()
-            with redirect_stdout(output), redirect_stderr(output):
-                status = compile_project(root)
-            self.assertEqual(status, 0, output.getvalue())
-            classes = root / "classes"
-            files = map(str, (root / ".py2apk" / "j").rglob("*.j"))
-            _ = subprocess.run(  # noqa: S603
-                [java, "-jar", str(jasmin), "-d", str(classes), *files],
-                check=True,
-                capture_output=True,
-            )
-            ran = subprocess.run(  # noqa: S603
-                [java, "-Xverify:all", "-cp", str(classes), "Main"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        return ran.stdout
+        return _run_program(self, source)
 
     def test_assignment_loop_comprehension_and_membership(self) -> None:
         self.assertEqual(self._run(_STATEMENTS), _STATEMENTS_OUTPUT)
@@ -441,6 +736,15 @@ class PythonIdiomTests(unittest.TestCase):
 
     def test_a_list_field_takes_a_grown_list(self) -> None:
         self.assertEqual(self._run(_LIST_FIELD), "1\n2\n3\n")
+
+    def test_a_name_gets_its_value_in_an_expression(self) -> None:
+        self.assertEqual(self._run(_NAMED), _NAMED_OUTPUT)
+
+    def test_a_name_gets_an_awaited_value(self) -> None:
+        self.assertEqual(self._run(_ASSIGNED_AWAIT), "2\nn\n12\n11\n")
+
+    def test_a_field_of_any_value_and_an_optional_field(self) -> None:
+        self.assertEqual(self._run(_FIELDS), _FIELDS_OUTPUT)
 
     def test_the_rest_has_a_clear_error(self) -> None:
         for source, message in _REJECTED:

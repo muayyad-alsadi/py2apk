@@ -15,6 +15,7 @@ from Py2APK.compiler_j.types import (
     _BOX_METHODS,
     _BUILTIN_TYPES,
     _JAVA_ITERATOR,
+    _LINKED_HASH_MAP,
     _STRING,
     _STRING_BUILDER,
     _UNBOX_METHODS,
@@ -26,6 +27,7 @@ from Py2APK.compiler_j.types import (
     _callable_parts,
     _converts_box,
     _descriptor,
+    _dict_parts,
     _float_text,
     _function_type,
     _internal_name,
@@ -446,13 +448,16 @@ class _CompilerCore:
 
     def _name_none(self, actual: str) -> None:
         """Change a null ``int | None`` on the stack to the text ``None``."""
-        if actual not in _UNBOXED:
-            return
+        if actual in _UNBOXED:
+            self._replace_null('ldc "None"')
+
+    def _replace_null(self, push: str) -> None:
+        """Run ``push`` in place of the value on the stack, if that is null."""
         known = self._label("known")
         self._instruction("dup")
         self._instruction(f"ifnonnull {known}")
         self._instruction("pop")
-        self._instruction('ldc "None"')
+        self._instruction(push)
         self._instruction(f"{known}:", indented=False)
 
     def _number_type(self, node: ast.expr) -> str:
@@ -509,6 +514,23 @@ class _CompilerCore:
 
     def _argument_type(self, node: ast.expr) -> str:
         return self._type_of(node)
+
+    def _declare_named(self, node: ast.AST) -> None:
+        """Declare the locals that ``:=`` stores in ``node``. Does not emit.
+
+        Use it when the type of some other code is read before ``node``. A
+        lambda and a comprehension have their own names.
+        """
+        if isinstance(
+            node,
+            ast.Lambda | ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+        ):
+            return
+        if isinstance(node, ast.NamedExpr):
+            _ = self._type_of(node)
+            return
+        for child in ast.iter_child_nodes(node):
+            self._declare_named(child)
 
     def _record_promise_store(
         self,
@@ -596,6 +618,10 @@ class _CompilerCore:
         listed = _listed_element(node)
         if listed is not None:
             return _array_descriptor(self._annotation(listed))
+        pair = _dict_parts(node)
+        if pair is not None:
+            _ = [self._annotation(part) for part in pair]
+            return _LINKED_HASH_MAP
         named = self._named_subscript_annotation(node)
         if named is not None:
             return named

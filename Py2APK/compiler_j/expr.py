@@ -125,6 +125,8 @@ class _ExprMixin(_CompilerBase):
             raise self.error(node, "arithmetic needs int or float")
         if isinstance(op, ast.Div):
             return "F"
+        if type(op) in {ast.BitOr, ast.BitAnd, ast.BitXor} and left == right == "I":
+            return "I"
         promoted = left == "F" or right == "F"
         if type(op) in {ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod}:
             if left == "I" and right == "I":
@@ -189,6 +191,9 @@ class _ExprMixin(_CompilerBase):
             ast.Mult: "imul",
             ast.FloorDiv: "idiv",
             ast.Mod: "irem",
+            ast.BitOr: "ior",
+            ast.BitAnd: "iand",
+            ast.BitXor: "ixor",
         }.get(type(node.op))
         if opcode is None:
             raise self.error(node, "arithmetic needs int or float")
@@ -313,6 +318,7 @@ class _ExprMixin(_CompilerBase):
 
 
     def _conditional_type(self, node: ast.IfExp) -> str:
+        self._declare_named(node.test)
         return self._common_type(
             node, self._type_of(node.body), self._type_of(node.orelse)
         )

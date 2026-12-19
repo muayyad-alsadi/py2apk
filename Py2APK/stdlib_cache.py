@@ -74,6 +74,76 @@ _BUILDER = "Ljava/lang/StringBuilder;"
 _INPUT_STREAM = "Ljava/io/InputStream;"
 _OUTPUT_STREAM = "Ljava/io/OutputStream;"
 
+_REGEX_PATTERN = "java/util/regex/Pattern"
+_REGEX_MATCHER = "java/util/regex/Matcher"
+_MATCHER = "Ljava/util/regex/Matcher;"
+_BUFFER = "Ljava/lang/StringBuffer;"
+
+_RUNTIME_REGEX_CLASSES = (
+    ("java/lang/CharSequence", "java/lang/Object", 1),
+    ("java/lang/String", "java/lang/Object", 0),
+    ("java/lang/StringBuffer", "java/lang/Object", 0),
+    (_REGEX_PATTERN, "java/lang/Object", 0),
+    (_REGEX_MATCHER, "java/lang/Object", 0),
+    (
+        "java/util/regex/PatternSyntaxException",
+        "java/lang/IllegalArgumentException",
+        0,
+    ),
+)
+
+# Pattern.UNICODE_CHARACTER_CLASS is not here, because it needs API 24.
+_RUNTIME_REGEX_FIELDS = tuple(
+    (_REGEX_PATTERN, name, "I", 1)
+    for name in (
+        "UNIX_LINES",
+        "CASE_INSENSITIVE",
+        "MULTILINE",
+        "DOTALL",
+        "UNICODE_CASE",
+    )
+)
+
+_RUNTIME_REGEX_METHODS = (
+    (_REGEX_PATTERN, "compile", _STRING + "I", "Ljava/util/regex/Pattern;", 1, "invokestatic"),
+    (_REGEX_PATTERN, "quote", _STRING, _STRING, 1, "invokestatic"),
+    (_REGEX_PATTERN, "matcher", "Ljava/lang/CharSequence;", _MATCHER, 0, "invokevirtual"),
+    (_REGEX_PATTERN, "pattern", "", _STRING, 0, "invokevirtual"),
+    (_REGEX_PATTERN, "flags", "", "I", 0, "invokevirtual"),
+    (_REGEX_MATCHER, "quoteReplacement", _STRING, _STRING, 1, "invokestatic"),
+    *(
+        (_REGEX_MATCHER, name, params, result, 0, "invokevirtual")
+        for name, params, result in (
+            ("find", "", "Z"),
+            ("lookingAt", "", "Z"),
+            ("matches", "", "Z"),
+            ("group", "", _STRING),
+            ("group", "I", _STRING),
+            ("groupCount", "", "I"),
+            ("start", "", "I"),
+            ("start", "I", "I"),
+            ("end", "", "I"),
+            ("end", "I", "I"),
+            ("region", "II", _MATCHER),
+            ("useAnchoringBounds", "Z", _MATCHER),
+            ("useTransparentBounds", "Z", _MATCHER),
+            ("replaceAll", _STRING, _STRING),
+            ("replaceFirst", _STRING, _STRING),
+            ("appendReplacement", _BUFFER + _STRING, _MATCHER),
+            ("appendTail", _BUFFER, _BUFFER),
+        )
+    ),
+    ("java/lang/StringBuffer", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/StringBuffer", "toString", "", _STRING, 0, "invokevirtual"),
+    ("java/lang/Throwable", "getMessage", "", _STRING, 0, "invokevirtual"),
+    ("java/lang/Integer", "parseInt", _STRING + "I", "I", 1, "invokestatic"),
+    ("java/lang/Math", "min", "II", "I", 1, "invokestatic"),
+    ("java/lang/Math", "max", "II", "I", 1, "invokestatic"),
+    ("java/lang/String", "split", _STRING + "I", "[" + _STRING, 0, "invokevirtual"),
+    ("java/lang/String", "toLowerCase", "", _STRING, 0, "invokevirtual"),
+    ("java/util/ArrayList", "toArray", "[Ljava/lang/Object;", "[Ljava/lang/Object;", 0, "invokevirtual"),
+)
+
 _RUNTIME_CLASSES = (
     ("java/lang/Object", None, 0),
     ("java/lang/Throwable", "java/lang/Object", 0),
@@ -121,10 +191,12 @@ _RUNTIME_CLASSES = (
     ("java/util/concurrent/Executors", "java/lang/Object", 0),
     ("java/util/concurrent/Semaphore", "java/lang/Object", 0),
     ("java/util/concurrent/atomic/AtomicBoolean", "java/lang/Object", 0),
+    *_RUNTIME_REGEX_CLASSES,
 )
 
 _RUNTIME_INTERFACES = (
     ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
+    ("java/lang/String", "java/lang/CharSequence"),
 )
 
 _LOCALE = "Ljava/util/Locale;"
@@ -135,6 +207,7 @@ _ROUNDING_MODE = "Ljava/math/RoundingMode;"
 _RUNTIME_FIELDS = (
     ("java/util/Locale", "ROOT", _LOCALE, 1),
     ("java/math/RoundingMode", "HALF_EVEN", _ROUNDING_MODE, 1),
+    *_RUNTIME_REGEX_FIELDS,
 )
 
 _RUNTIME_DECIMAL_METHODS = (
@@ -276,6 +349,7 @@ _RUNTIME_METHODS = (
     ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
     *_RUNTIME_EXTRA_METHODS,
+    *_RUNTIME_REGEX_METHODS,
     ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
     ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     ("java/util/concurrent/ThreadFactory", "newThread", "Ljava/lang/Runnable;", "Ljava/lang/Thread;", 0, "invokeinterface"),
