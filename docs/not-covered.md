@@ -133,11 +133,9 @@ can differ from CPython.
 A module that is not in the package comes from the host CPython. It often uses
 forms that do not compile, so the error can name a file that is not yours.
 
-`asyncio` has `run`, `gather`, `create_task`, `sleep`, and
-`open_connection`. The streams have `read`, `readline`, `write`, `drain`,
-`close`, `is_closing`, and `wait_closed`. There is no `readexactly`, no
-server, and no time limit. `ssl` has `create_default_context()` only, for a
-client, and it needs Android 7.0 (API 24).
+`asyncio` is a small part of the CPython module. See [asyncio](#asyncio).
+`ssl` has `create_default_context()` only, for a client, and it needs
+Android 7.0 (API 24).
 
 `socket` has a TCP client: `with`, `connect`, `send`, `recv(size)`, `close`,
 and `settimeout(seconds: int)`. `bind`, `listen`, `accept`, UDP, and
@@ -187,9 +185,7 @@ def __anext__`, or separate iterable and iterator classes work in
 the element type. `anext(it)` and `anext(it, default)` work in and
 outside async definitions; `anext` calls `__anext__` directly and does
 not call `__aiter__` on each step. `async with`, `asynccontextmanager`,
-and `aclosing` stay rejected. There is no event loop. The packaged
-`asyncio` runs each call on a thread of the pool, so `wait_for`, `Queue`,
-`Lock`, `TaskGroup`, and a cancelled task do not exist. Awaiting a raw or unknown `Promise`, awaiting a plain
+and `aclosing` stay rejected. Awaiting a raw or unknown `Promise`, awaiting a plain
 `Callable` value, `async def __init__`, decorated async definitions,
 nested async definitions, `yield from` in an async generator, `-> None`
 with `yield`, and a return value from an async generator stay rejected.
@@ -206,6 +202,25 @@ continues. The shared executor is an unbounded cached daemon thread
 pool with no configuration or cap; a very large fan-out of blocking
 async tasks can create many native threads. There is no timeout or
 cancellation argument on `await`.
+
+### asyncio
+
+`asyncio` has `run`, `gather`, `create_task`, `sleep`, and
+`open_connection`. The streams have `read`, `readline`, `write`, `drain`,
+`close`, `is_closing`, and `wait_closed`. The rest does not exist.
+
+- Tasks run on threads. There is no event loop. A call to an `async def`
+  starts at once on a thread of the pool, and not at the `await`. Two tasks
+  can run at the same moment, so two tasks that change the same object can
+  lose a change. In CPython, only one task runs between two `await`s.
+- No cancellation. There is no `task.cancel()` and no `CancelledError`. A task
+  that started runs to its end, also after the screen closes.
+- No time limit. There is no `wait_for` and no `timeout`. If a server accepts
+  the connection and sends nothing, `read` waits with no end and keeps its
+  thread. When you need a limit, use `urllib.request.urlopen` with `timeout=`,
+  or OkHttp.
+- No `TaskGroup`, `Queue`, `Lock`, `Semaphore`, `Event`, `to_thread`,
+  `readexactly`, `readuntil`, or `start_server`.
 
 ## Classes
 
