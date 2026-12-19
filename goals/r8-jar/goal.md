@@ -13,7 +13,12 @@ flag to `py2apk build` that runs R8 with `--debug --no-tree-shaking
 --no-minification` as a fast diagnostic escape hatch while keeping release
 shrinking as the default.
 
-This delivers the requested `r8_jar` shrinker slice and depends on
+Also generate a default keep rule for custom `android.view.View`
+subclasses inflated from layouts, and stop `fetch_jars` from creating
+unused dependency `.dex` sidecars. Harden mapping and dex output cleanup
+and keep release shrinking as the default.
+
+This delivers the requested `r8_jar` shrinker slice and extends
 `r8-keep-rules`.
 
 ## Dependencies & Execution Order
@@ -27,8 +32,12 @@ This delivers the requested `r8_jar` shrinker slice and depends on
 ## Files to Touch
 - Py2APK/cli.py
 - Py2APK/cli_build.py
+- Py2APK/cli_fetch_jars.py
+- Py2APK/r8_rules.py
 - tests/test_cli.py
 - tests/test_cli_build.py
+- tests/test_jars.py
+- tests/test_r8_rules.py
 - README.md
 - docs/interals.md
 - ROADMAP.md

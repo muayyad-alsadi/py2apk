@@ -19,6 +19,11 @@ _COMPONENT_TAGS = frozenset({"activity", "service", "receiver", "provider"})
 _SEGMENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*", re.ASCII)
 # One limit for the manifest and for proguard-rules.pro. Both are small text.
 MAX_INPUT_BYTES = 1024 * 1024
+# A layout file can name a custom view. R8 does not read layout files.
+_VIEW_RULE = (
+    "-keepclasseswithmembers class * extends android.view.View "
+    "{ <init>(android.content.Context, android.util.AttributeSet); }\n"
+)
 
 
 def _read_limited(path: Path, what: str) -> bytes:
@@ -209,10 +214,8 @@ def manifest_component_classes(project_root: Path) -> tuple[str, ...]:
 
 
 def _render_keep_rules(classes: tuple[str, ...]) -> bytes:
-    if not classes:
-        return b""
     lines = [f"-keep class {name} {{ *; }}\n" for name in classes]
-    return "".join(lines).encode("utf-8")
+    return "".join([*lines, _VIEW_RULE]).encode("utf-8")
 
 
 def _read_override_bytes(project_root: Path) -> bytes:

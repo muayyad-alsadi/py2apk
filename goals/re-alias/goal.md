@@ -3,19 +3,26 @@
 ## Goal Description
 
 Ship a conservative Python `re` implementation over `java.util.regex`
-with the documented semantic corrections: Python anchors map `match` to
+with documented semantic corrections: Python anchors map `match` to
 `lookingAt`, `search` to `find`, and `fullmatch` to `matches`;
 replacement strings translate Python `\1`/`\g<name>` to Java `$1`/`${name}`;
-named groups `(?P<name>...)` (including underscores, which Java regex
-rejects) map through synthetic Java group names; Unicode `\d` uses
-`UNICODE_CHARACTER_CLASS`; `sub` supports arbitrary `count` via
-`StringBuffer` `appendReplacement`/`appendTail` (Android API 1+); `split`
-preserves captured groups; return an immutable `Match` wrapper instead of
-exposing stateful `Matcher`; provide `findall`, `finditer`, `Match.expand`,
-single-letter flag aliases (`I`/`M`/`S`/`U`/`A`/`L`/`X`), `endpos`, and
-`escape` via `Pattern.quote`. Enable `T | None` nullable reference
-annotations and `return None` for reference return types in `compiler_j`
-so `Py2APK/stdlib/re.py` and callers pass `ty` (`just check`) cleanly.
+named groups `(?P<name>...)` (ASCII identifiers including underscores,
+which Java regex rejects) map through synthetic Java group names;
+Unicode class escapes and word boundaries translate to API-1-safe Java
+regex constructs, and Java `UNIX_LINES` matches Python `\n`-only line
+terminators; `sub` supports arbitrary `count` via `StringBuffer`
+`appendReplacement`/`appendTail` (Android API 1+); `split` preserves
+captured groups, including `None` for unmatched groups; return an
+immutable `Match` wrapper instead of exposing stateful `Matcher`; provide
+`findall`, `finditer`, `Match.expand`, `Pattern.groupindex`, single-letter
+flag aliases (`I`/`M`/`S`/`U`/`A`/`X`; `L`/`LOCALE` rejected), supported
+`VERBOSE` (`X`), `endpos` with Python clamping, `Pattern.flags`, and
+`escape` via `Pattern.quote`. Validate and normalize Python regex escapes
+and reject Java-only syntax that changes meaning. Enable `T | None`
+nullable reference annotations (including type arguments such as
+`list[str | None]`) and `return None` for reference return types in
+`compiler_j` so `Py2APK/stdlib/re.py` and callers pass `ty` (`just check`)
+cleanly.
 
 This is a top-5 priority goal from `docs/not-covered.md` and `ROADMAP.md`.
 

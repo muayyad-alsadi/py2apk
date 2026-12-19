@@ -181,7 +181,19 @@ class CliTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(output, "")
         self.assertEqual(errors, "")
-        build_project.assert_called_once_with(Path())
+        build_project.assert_called_once_with(Path(), debug=False)
+
+    def test_build_forwards_debug(self) -> None:
+        for arguments in (("--debug", "app"), ("app", "--debug")):
+            with (
+                self.subTest(arguments=arguments),
+                mock.patch("Py2APK.cli.build_project", return_value=0) as build_project,
+            ):
+                status, _output, errors = self.run_cli("build", *arguments)
+
+                self.assertEqual(status, 0)
+                self.assertEqual(errors, "")
+                build_project.assert_called_once_with(Path("app"), debug=True)
 
 
 if __name__ == "__main__":

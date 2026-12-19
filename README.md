@@ -18,7 +18,8 @@ py2apk build
   `--icon` is optional. `__PACKAGE__` and `__NAME__` in a template are replaced
   with `--pkg` and `--name`.
 * `py2apk build` - from the project directory, fetch jars when `jars.db` is
-  missing, compile changed sources, assemble the APK, and sign it.
+  missing, compile changed sources, shrink them with R8, assemble the APK,
+  and sign it. `--debug` keeps every class and every name.
 
 `fetch_jars`, `fetch_platform`, and `compile` are the same stages `build`
 runs. Use them when you want that stage by itself.
@@ -39,16 +40,14 @@ runs. Use them when you want that stage by itself.
 jar under `~/.cache/py2apk/platforms/<api>/`. Each cached jar gets a sibling
 SQLite file of its public and protected members, in the same directory as the
 Maven `.pom` when the artifact has one. That scan is reused until the jar
-changes. Each dependency jar that contains class files is dexed once, with D8 `--intermediate`
-and `--min-api` set from `minSdkVersion`, into `{stem}.min<api>.dex` beside
-that cached jar. An `.aar` with no `classes.jar` is skipped, as is a jar
-whose only classes are `module-info` or `package-info`. The project `jars/` directory receives symlinks to the jar
-and to that dex. The platform stub stays in the cache and is not dexed. One
-merged `jars.db` sits at the project root. `jars.kind` is `direct`,
-`transitive`, or `platform`. Compile reads every kind. A later build passes
-`jars/*.dex` and the app classes to D8, not the dependency jars. The platform
-stub is passed to D8 with `--lib` so type lookup succeeds, and it is not
-written into the dex. The toolchain jars from `setup` are not dexed. Downloads use `aiohttp` with five concurrent
+changes. An `.aar` with no `classes.jar` is skipped. The project `jars/`
+directory receives symlinks to the dependency jars. `fetch_jars` does not dex
+them. The platform stub stays in the cache. One merged `jars.db` sits at the
+project root. `jars.kind` is `direct`, `transitive`, or `platform`. Compile
+reads every kind. A later build passes the dependency jars and the app classes
+to R8. The platform stub is passed to R8 with `--lib` so type lookup succeeds,
+and it is not written into the dex. The toolchain jars from `setup` are not
+dexed. Downloads use `aiohttp` with five concurrent
 transfers when that package is already installed, and `urllib.request`
 otherwise. `aiohttp` is not a required dependency.
 
@@ -71,7 +70,7 @@ currently supported typed Python-like subset. `build [DIRECTORY]` does the
 full project build: `fetch_jars` when `jars.db` is missing, or when the
 platform jar or a dependency symlink is not a real file. `fetch_jars` fetches
 the platform stub first and skips that download when it is already cached.
-Then compile, Jasmin, D8, and apktool, then signs that APK with
+Then compile, Jasmin, R8, and apktool, then signs that APK with
 `~/.local/share/py2apk/default.keystore`. The installable file is
 `dist/<name>.signed.apk`, for example `weather.signed.apk`. `init`
 requires a destination that does not exist and recursively copies the
@@ -113,9 +112,10 @@ differences, `java.net`, and those listener snippets are listed in
 [ROADMAP.md](ROADMAP.md).
 
 `py2apk build [DIRECTORY]` fetches jars when `jars.db` is missing, runs that
-compiler, assembles the Jasmin into JVM classes, converts those classes to
-`classes.dex` with D8, asks apktool for the unsigned APK, and signs it with
-uber-apk-signer. The file to install is `dist/<name>.signed.apk`.
+compiler, assembles the Jasmin into JVM classes, shrinks those classes and the
+dependency jars into `classes.dex` with R8, asks apktool for the unsigned APK,
+and signs it with uber-apk-signer. The file to install is
+`dist/<name>.signed.apk`.
 It selects the first existing JAR
 directory from `$PY2APK_JARS`, the project's `jars/`, and the `jars/` sibling of
 source or installed `templates/` assets. A selected directory is expected to
@@ -125,6 +125,38 @@ not, the error prints the exact `py2apk setup -d JARS_DIR` recovery command. Set
 
 See [docs/README.md](docs/README.md) for the language subset and the
 generated directory layout.
+
+## Shrinking with R8
+
+`py2apk build` runs R8 in release mode. R8 removes the classes and methods
+that the app does not use, and gives short names to the rest. The build keeps:
+
+* each class that `AndroidManifest.xml` names
+* each `android.view.View` subclass with the `(Context, AttributeSet)`
+  constructor, because a layout file can name it
+
+R8 cannot see a class that you load by name, for example with
+`Class.forName`. Add a rule for it in `proguard-rules.pro` at the project root.
+The build adds that file to the generated rules.
+
+```text
+-keep class com.example.LoadedByName { *; }
+-dontwarn com.example.optional.**
+```
+
+R8 also reads the rules that a library ships in `META-INF/proguard/*.pro`
+inside its jar. OkHttp and Gson ship such rules. A library without them can
+refer to an optional class that is not in your project. Then R8 stops with
+`Missing class`. If the app does not need that class, add a `-dontwarn` rule as
+above.
+
+`.py2apk/r8-mapping.txt` maps the short names to the original names. Keep it
+to read a stack trace from that build.
+
+`py2apk build --debug` does not remove or rename classes. It ignores
+`.py2apk/r8.pro` and `proguard-rules.pro`, and writes no mapping file. A
+missing class is only a warning. If an
+app fails only in the default build, a keep rule is probably missing.
 
 ## Signing development APKs
 

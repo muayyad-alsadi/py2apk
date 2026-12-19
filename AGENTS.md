@@ -219,7 +219,7 @@ assets. `compile` uses `cli_compile.py` for incremental discovery and
 Jasmin, including f-strings and a small set of `java.lang` aliases. API
 signatures come from the project's `jars.db`, written by
 `fetch_jars` and `fetch_platform` (`cli_fetch_jars.py`, `cli_fetch_platform.py`).
-`build` uses `cli_build.py` to run compile, Jasmin, D8, apktool, and
+`build` uses `cli_build.py` to run compile, Jasmin, R8, apktool, and
 uber-apk-signer. The unsigned APK keeps the name in `apktool.yml`'s
 `apkFileName`. The signed APK is that name with `.signed` before `.apk`.
 Build output discovery must not glob `dist/`, because both files remain
@@ -237,7 +237,7 @@ Naming conventions:
 The intended build flow is:
 
 ```text
-Python AST -> Jasmin (.j) -> jasmin.jar -> .class -> d8.jar -> .dex -> apktool -> .apk
+Python AST -> Jasmin (.j) -> jasmin.jar -> .class -> r8.jar -> .dex -> apktool -> .apk
 ```
 
 ## Validation

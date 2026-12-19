@@ -1,0 +1,93 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "r8-jar",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "87abb7f108391c0c5eb35f0428c0b65a7349d0a4adecc00d570236fa350ffec6",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "e1217fdc3f3b262ea01930765471566584a00148408ec45cb2ad51d634749865",
+    "paths": [
+      {
+        "path": "Py2APK/cli.py",
+        "kind": "file",
+        "hash": "fc1ff464feb56d80706f669408cdba4d98165bf5e746e5d78ff9d8bb363d3a6e"
+      },
+      {
+        "path": "Py2APK/cli_build.py",
+        "kind": "file",
+        "hash": "77906a009cf9da70b06f6db1a31cf34de02ba6a4660385fba183e4ead4bd9ea5"
+      },
+      {
+        "path": "Py2APK/cli_fetch_jars.py",
+        "kind": "file",
+        "hash": "4b7910a3470f048105bdd76e592a0f59d5b2eb4f1eda09e06e987a0b46d6db1b"
+      },
+      {
+        "path": "Py2APK/r8_rules.py",
+        "kind": "file",
+        "hash": "45bfe9364cd4ec512f10122cfbffb5d261d28d37a51d55acedbdef359f5389a7"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "b3b919b1d0f7f60176760d0838b15fec9dd2ebed347370600925ee1c4bc23c04"
+      },
+      {
+        "path": "docs/interals.md",
+        "kind": "file",
+        "hash": "c5127e192a5cf0e51e29d959ca1a51ab1fff2216092497eecc06d1751d77dc51"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/test_cli.py",
+        "kind": "file",
+        "hash": "0c26e9c66b9e29cbcdeb0dd23868fffaf56c1bab5b888d905b6d3de7d8e8c37b"
+      },
+      {
+        "path": "tests/test_cli_build.py",
+        "kind": "file",
+        "hash": "7d65225d7883511eec19dc0baf5c3015889bde2b10d8d6cd9638ed9d16d19e08"
+      },
+      {
+        "path": "tests/test_jars.py",
+        "kind": "file",
+        "hash": "c883d5b83cdfe1e04e64796f87470a01ddebb80cb11289733049ec9795e522b6"
+      },
+      {
+        "path": "tests/test_r8_rules.py",
+        "kind": "file",
+        "hash": "477102cf3e54229b09bcc3be068cbb0a63ab66c8026010c07934e54f460912df"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.4",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.2",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "previous": "5e3307e314f25144a1299f1c595b9a3a6d0331a56f7f3cfd97fec875a151a9eb",
+  "verified_at": "2026-12-19T11:23:14Z"
+}

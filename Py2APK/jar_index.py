@@ -384,12 +384,12 @@ class JarCatalog:
 
 
 def dex_jars(database_path: Path) -> list[Path]:
-    """Return project jars that D8 should compile into the dex."""
+    """Return project jars that R8 should compile into the dex."""
     return _jars_of_kind(database_path, ("direct", "transitive"))
 
 
 def library_jars(database_path: Path) -> list[Path]:
-    """Return platform jars D8 should read with ``--lib`` and not dex."""
+    """Return platform jars R8 should read with ``--lib`` and not dex."""
     return _jars_of_kind(database_path, ("platform",))
 
 
