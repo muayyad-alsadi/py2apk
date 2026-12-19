@@ -1,6 +1,7 @@
 import json
 import time
 from collections.abc import Callable
+from dataclasses import asdict
 
 from android.app import Activity, AlertDialog
 from android.content import Context, IntentFilter
@@ -58,7 +59,7 @@ class MainActivity(Activity):
             self.receiver, IntentFilter(MAIL_SENT), Context.RECEIVER_NOT_EXPORTED
         )
         rotation = self.getWindowManager().getDefaultDisplay().getRotation()
-        self.wide = rotation == Surface.ROTATION_90 or rotation == Surface.ROTATION_270
+        self.wide = rotation in (Surface.ROTATION_90, Surface.ROTATION_270)
 
         self.build_drawer()
         stage = FrameLayout(self)
@@ -243,7 +244,7 @@ class MainActivity(Activity):
             self.preview.setText(f"{letter.title}\n\n{letter.body}")
             return
         intent = own_intent(self, OPEN_LETTER)
-        intent.putExtra("letter", json.dumps(letter))
+        intent.putExtra("letter", json.dumps(asdict(letter)))
         self.startActivity(intent)
 
     # The drawer and the menus
@@ -284,9 +285,9 @@ class MainActivity(Activity):
 
     async def deliver(self, subject: str) -> None:
         """Pretend to send. An ``async def`` runs on a worker thread."""
-        time.sleep(1)  # noqa: ASYNC251 - not an event loop
+        time.sleep(1)
         self.handler.post_notice(f"Delivered {subject}")
-        time.sleep(1)  # noqa: ASYNC251 - not an event loop
+        time.sleep(1)
         intent = own_intent(self, MAIL_SENT)
         intent.putExtra("subject", subject)
         self.sendBroadcast(intent)

@@ -1,3 +1,5 @@
+import json
+
 from android.app import Activity
 from android.os import Bundle
 from android.widget import LinearLayout
@@ -11,7 +13,7 @@ from .widgets import MATCH, column, label
 class LetterActivity(Activity):
     def onCreate(self, state: Bundle) -> None:
         super().onCreate(state)
-        letter = Letter.from_json(self.getIntent().getStringExtra("letter"))
+        letter = Letter(**json.loads(self.getIntent().getStringExtra("letter")))
 
         text = column(self)
         text.setPadding(32, 24, 32, 32)
@@ -22,9 +24,7 @@ class LetterActivity(Activity):
         text.addView(body)
 
         page = column(self)
-        page.addView(
-            photo(self, letter.image), LinearLayout.LayoutParams(MATCH, 640)
-        )
+        page.addView(photo(self, letter.image), LinearLayout.LayoutParams(MATCH, 640))
         page.addView(text)
         self.setContentView(page)
         SystemBars(self).apply()

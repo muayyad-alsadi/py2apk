@@ -26,12 +26,10 @@ from Py2APK.compiler_j.types import (
     _STRING_ARRAY,
     _SUPER_INIT_PLACEMENT,
     LocalType,
-    _array_descriptor,
     _descriptor,
     _internal_name,
     _is_function_type,
     _java_method_name,
-    _list_element,
     _MethodSignature,
     _parameters_label,
     _parse_function_type,
@@ -1663,14 +1661,6 @@ class _CallsMixin(_CompilerBase):
             self._emit_listener(argument, wanted)
             return
         actual = self._expression_as(argument, wanted)
-        element = _list_element(actual)
-        if element is not None and wanted == _array_descriptor(element):
-            if not element.startswith(("L", "[")):
-                raise self.error(
-                    argument, "a changed number list cannot be passed as an array"
-                )
-            self._emit_to_array(element)
-            actual = wanted
         if wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS:
             self._box(actual)
             actual = wanted

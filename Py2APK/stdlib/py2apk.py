@@ -2,7 +2,9 @@
 
 ``slice_start`` and ``slice_stop`` are ``slice.indices``. ``present`` is
 ``0`` when the bound was missing. ``chr`` is a stub: the compiler replaces
-that method with the one-character ``String`` sequence. ``Error`` is the
+that method with the one-character ``String`` sequence. ``next_or`` is a
+stub too: the compiler writes a method that returns the next item, or
+``default`` at the end. ``Error`` is the
 throwable ``raise`` builds. ``cause`` starts null. ``raise Error() from other``
 is the only writer.
 """
@@ -150,6 +152,10 @@ def str_join(sep: str, parts: list[str]) -> str:
         built.append(parts[index])
         index = index + 1
     return built.toString()
+
+
+def next_or(_source: Iterator[Object], default: Object) -> Object:
+    return default
 
 
 def resolved(value: Object) -> Promise:

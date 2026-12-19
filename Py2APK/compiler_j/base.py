@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -30,10 +31,16 @@ from Py2APK.compiler_j.types import (
     _listed_element,
     _literal_int,
     _MethodSignature,
+    _optional_descriptor,
+    _optional_member,
     _package_for,
     _wide_literal,
+    _yielded_type,
 )
 from Py2APK.jar_index import API_CLASS_MEMBER, JarCatalog
+
+# The JVM types that are not a reference, so they cannot be None.
+_NUMBERS = frozenset("ZBCSIJFD")
 
 
 def _copy_node_location(parsed: ast.AST, source: ast.AST) -> None:
@@ -403,10 +410,12 @@ class _CompilerCore:
             return self._lambda_target(wanted)
         element = _list_element(actual)
         if element is not None:
-            if wanted == _array_descriptor(element) and element.startswith(("L", "[")):
+            if wanted == _array_descriptor(element):
                 return True
             actual = _ARRAY_LIST
-        if actual == wanted or actual == "null":
+        if actual == "null":
+            return wanted not in _NUMBERS
+        if actual == wanted:
             return True
         if wanted == "Ljava/lang/Object;" and actual.startswith(("L", "[")):
             return True
@@ -445,7 +454,12 @@ class _CompilerCore:
         if literal is not None:
             self._instruction(f"ldc2_w {literal}")
             return wanted
-        return self._widen(self._expression_expected(node, wanted), wanted)
+        actual = self._widen(self._expression_expected(node, wanted), wanted)
+        element = _list_element(actual)
+        if element is not None and wanted == _array_descriptor(element):
+            self._emit_to_array(element)
+            return wanted
+        return actual
 
     def _expression_expected(self, node: ast.expr, wanted: str) -> str:
         _ = wanted
@@ -535,6 +549,12 @@ class _CompilerCore:
             )
         if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
             return _BUILTIN_TYPES[node.id]
+        optional = _optional_member(node)
+        if optional is not None:
+            try:
+                return _optional_descriptor(self._annotation(optional))
+            except JasminCompilerError as exc:
+                raise self.error(node, str(exc)) from exc
         listed = _listed_element(node)
         if listed is not None:
             return _array_descriptor(self._annotation(listed))
@@ -551,9 +571,8 @@ class _CompilerCore:
             return special
         if not isinstance(node.value, ast.Name):
             return None
-        if self.imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
-            node.slice, ast.Tuple
-        ):
+        iterator = self.imports.get(node.value.id) == _JAVA_ITERATOR
+        if iterator and _yielded_type(node) is not None:
             return _descriptor(_JAVA_ITERATOR)
         return self._callable_annotation(node)
 
@@ -900,8 +919,44 @@ class _CompilerCore:
     ) -> ast.Lambda:
         raise NotImplementedError((node, parameters, result))
 
+    def _each_index(
+        self, sequence: str, descriptor: str, step: Callable[[str], None]
+    ) -> None:
+        """Run ``step`` with the name of the index, for each item."""
+        self._emit_sequence_length(sequence, descriptor)
+        length = self._hold_temp("I")
+        self._emit_int(0)
+        index = self._hold_temp("I")
+        test = self._label("seq")
+        end = self._label("seqend")
+        self._instruction(f"{test}:", indented=False)
+        self._load_local(index)
+        self._load_local(length)
+        self._instruction(f"if_icmpge {end}")
+        step(index)
+        self._load_local(index)
+        self._emit_int(1)
+        self._instruction("iadd")
+        self._keep(index, "I", ast.Pass())
+        self._instruction(f"goto {test}")
+        self._instruction(f"{end}:", indented=False)
+
     def _hold_temp(self, descriptor: str) -> str:
         raise NotImplementedError(descriptor)
+
+    def _hold_value(self, node: ast.expr) -> ast.Name:
+        raise NotImplementedError(node)
+
+    def _check_contains(self, node: ast.AST, left: str, right: str) -> None:
+        raise NotImplementedError((node, left, right))
+
+    def _emit_contains(self, node: ast.AST, left: ast.expr, right: ast.expr) -> None:
+        raise NotImplementedError((node, left, right))
+
+    def _enumerate_targets(
+        self, target: ast.expr, call: ast.Call
+    ) -> tuple[ast.Name, ast.expr]:
+        raise NotImplementedError((target, call))
 
     def _interface_bases(self, internal: str) -> set[str]:
         raise NotImplementedError(internal)

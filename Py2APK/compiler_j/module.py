@@ -40,6 +40,7 @@ from Py2APK.compiler_j.types import (
     _SUPER_INIT_PLACEMENT,
     JasminCompilerError,
     LocalType,
+    _array_descriptor,
     _constant_annotation_descriptor,
     _dataclass_default_constant,
     _dataclass_default_message,
@@ -48,6 +49,7 @@ from Py2APK.compiler_j.types import (
     _internal_name,
     _is_dataclass_def,
     _is_function_type,
+    _is_none,
     _jvm_descriptor,
     _list_element,
     _MethodSignature,
@@ -352,6 +354,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Assign: "_assign_statement",
         ast.AnnAssign: "_ann_assign",
+        ast.AugAssign: "_augmented_assign",
         ast.Return: "_emit_return",
         ast.Import: "_import_statement",
         ast.ImportFrom: "_import_statement",
@@ -366,6 +369,17 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if len(node.targets) != 1:
             raise self.error(node, "chained assignments are unsupported")
         self._assign(node.targets[0], node.value)
+
+    def _augmented_assign(self, node: ast.AugAssign) -> None:
+        """Lower ``a += b`` to ``a = a + b``. Evaluate an index one time."""
+        target: ast.expr = node.target
+        if isinstance(target, ast.Subscript) and not isinstance(
+            target.slice, ast.Slice
+        ):
+            place = (self._hold_value(target.value), self._hold_value(target.slice))
+            target = ast.copy_location(ast.Subscript(*place, ast.Store()), target)
+        value = ast.BinOp(target, node.op, node.value)
+        self._assign(target, ast.copy_location(value, node))
 
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
@@ -795,8 +809,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def _record_dataclass_import(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
+            if alias.name == "asdict":
+                continue
             if alias.name != "dataclass":
-                raise self.error(node, "only dataclasses.dataclass is supported")
+                raise self.error(
+                    node, "only dataclasses.dataclass and asdict are supported"
+                )
             self.imports[alias.asname or alias.name] = _DATACLASS_DECORATOR
 
     def _record_json_import(self, node: ast.ImportFrom) -> None:
@@ -827,7 +845,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _record_abc_import(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
             local_name = alias.asname or alias.name
-            if alias.name == "Iterator":
+            if alias.name in {"Iterator", "Generator"}:
                 self.imports[local_name] = _JAVA_ITERATOR
                 continue
             if alias.name == "AsyncIterator":
@@ -841,8 +859,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 continue
             raise self.error(
                 node,
-                "only collections.abc.Iterator, AsyncIterator, AsyncIterable, "
-                "and Callable are supported",
+                "only collections.abc.Iterator, Generator, AsyncIterator, "
+                "AsyncIterable, and Callable are supported",
             )
 
     def _bind_math_from_import(self, node: ast.ImportFrom) -> None:
@@ -1373,6 +1391,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if node.name == "executor":
             self._compile_executor_intrinsic(node)
             return True
+        if node.name == "next_or":
+            self.lines.append(_NEXT_OR_JASMIN)
+            return True
         return False
 
     def _compile_method(
@@ -1581,11 +1602,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._instruction(f"goto {self.generator_exhausted}")
 
     def _emit_plain_return(self, node: ast.Return) -> None:
-        if node.value is None or (
-            isinstance(node.value, ast.Constant) and node.value.value is None
-        ):
-            if self.method_result != "V":
-                raise self.error(node, "this return needs a value")
+        if node.value is None and self.method_result != "V":
+            raise self.error(node, "this return needs a value")
+        if node.value is None or (self.method_result == "V" and _is_none(node.value)):
             self._instruction("return")
             return
         if isinstance(node.value, ast.Lambda) and _is_function_type(self.method_result):
@@ -1716,6 +1735,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         field_type = self.fields.get(target.attr)
         if field_type is None:
             raise self.error(target, f"unknown field {target.attr!r}")
+        element = _list_element(descriptor)
+        if element is not None and field_type == _array_descriptor(element):
+            self._emit_to_array(element)
+            stored = field_type
         if stored != field_type and not self._compatible(descriptor, field_type):
             raise self.error(
                 target,
@@ -1805,7 +1828,27 @@ _EXECUTOR_HOLDER_JASMIN = """.source py2apk.py
 """
 
 
-def _async_interface_class(internal: str, method: str) -> str:
+# The next item of an iterator, or the second argument at the end.
+_NEXT_OR_JASMIN = """\
+.method public static next_or(Ljava/util/Iterator;Ljava/lang/Object;)Ljava/lang/Object;
+    .limit stack 2
+    .limit locals 2
+.catch java/util/NoSuchElementException from L_next to L_got using L_end
+L_next:
+    aload_0
+    invokeinterface java/util/Iterator/next()Ljava/lang/Object; 1
+L_got:
+    areturn
+L_end:
+    pop
+    aload_1
+    areturn
+.end method
+"""
+
+
+def _async_interface_class(
+internal: str, method: str) -> str:
     return (
         f".source py2apk.py\n"
         f".interface public abstract py2apk/{internal}\n"

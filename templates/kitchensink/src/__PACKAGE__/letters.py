@@ -16,7 +16,7 @@ class Letter:
     def matches(self, query: str) -> bool:
         """Return whether any text of the letter contains ``query``."""
         text = f"{self.title} {self.sender} {self.body}".lower()
-        return text.find(query.strip().lower()) >= 0
+        return query.strip().lower() in text
 
 
 def inbox() -> list[Letter]:

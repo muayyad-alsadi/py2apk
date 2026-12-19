@@ -11,6 +11,10 @@ This project is written in python-like syntax that compiles directly into Jasmin
 py2apk build
 ```
 
+Run `just` for the list of tasks. After each change, run `just check` and
+`just lint`, and leave both green. They need ty and ruff:
+`python3 -m pip install ty ruff`. Do not edit or commit `typings/`.
+
 This language calls Java and Android APIs. f-strings, `str`, `int`,
 `float`, `double`, `len`, `abs`, `min`, and `max` are aliases onto
 `java.lang`. A `lambda` with one expression can be a listener. For more

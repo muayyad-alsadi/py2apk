@@ -125,6 +125,9 @@ class _CompareMixin(_CompilerBase):
             if refs or mixed:
                 return
             raise self.error(node, "is compares references")
+        if isinstance(op, ast.In | ast.NotIn):
+            self._check_contains(node, left, right)
+            return
         raise self.error(node, f"unsupported comparison {type(op).__name__}")
 
     def _condition_jump_false(self, node: ast.expr, label: str) -> None:
@@ -137,6 +140,12 @@ class _CompareMixin(_CompilerBase):
                 return
             if len(node.ops) != 1 or len(node.comparators) != 1:
                 raise self.error(node, "only single comparisons are supported")
+            if isinstance(node.ops[0], ast.In | ast.NotIn):
+                _ = self._compare_type(node)
+                self._emit_contains(node, node.left, node.comparators[0])
+                absent = isinstance(node.ops[0], ast.NotIn)
+                self._instruction(f"{'ifne' if absent else 'ifeq'} {label}")
+                return
             left, right, swapped = self._comparison_operands(node)
             opcode = self._ORDERED_FALSE.get(type(node.ops[0]))
             if opcode is not None:

@@ -1,6 +1,6 @@
 """Load the pictures in ``assets/``, and draw the icons."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 
 from android.content import Context
@@ -36,7 +36,7 @@ def square(size: int) -> Bitmap:
 
 
 @contextmanager
-def drawing_on(view: ImageView, bitmap: Bitmap) -> Iterator[Canvas]:
+def drawing_on(view: ImageView, bitmap: Bitmap) -> Generator[Canvas]:
     """Give a canvas for ``bitmap``, and show the picture after the block."""
     yield Canvas(bitmap)
     view.setImageBitmap(bitmap)

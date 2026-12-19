@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import zipfile
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from tqdm.auto import tqdm
@@ -14,6 +15,7 @@ from tqdm.auto import tqdm
 from Py2APK.classfile import (
     ClassFileError,
     ParsedClass,
+    parameter_descriptors,
     parse_class,
     split_method_descriptor,
 )
@@ -228,6 +230,27 @@ def write_project_database(
     temporary.replace(database_path)
 
 
+@dataclass(frozen=True)
+class JavaMethod:
+    name: str
+    parameters: tuple[str, ...]
+    result: str
+    is_static: bool
+    parameter_names: tuple[str, ...]
+
+
+@dataclass
+class JavaClass:
+    """One class of the index, with the members that its own file declares."""
+
+    internal: str
+    super_name: str | None
+    is_interface: bool
+    interfaces: list[str] = field(default_factory=list)
+    methods: list[JavaMethod] = field(default_factory=list)
+    fields: list[tuple[str, str]] = field(default_factory=list)
+
+
 class JarCatalog:
     """Read-only view of a project ``jars.db``."""
 
@@ -321,34 +344,46 @@ class JarCatalog:
             return None
         return str(row[0]), bool(row[1])
 
-    def has_package(self, package: str) -> bool:
-        """Return whether any class lives in ``package`` (``android/widget``)."""
-        prefix = package.strip("/") + "/"
-        row = self.connection.execute(
-            "SELECT 1 FROM classes WHERE internal LIKE ? ESCAPE '\\' LIMIT 1",
-            (_like_prefix(prefix),),
-        ).fetchone()
-        return row is not None
-
-    def classes_in_package(self, package: str) -> list[tuple[str, str | None, bool]]:
-        """Return top-level classes whose internal name is ``package/Name``."""
-        prefix = package.strip("/") + "/"
-        rows = self.connection.execute(
-            """
-            SELECT internal, MIN(super_internal), MAX(is_interface)
-            FROM classes
-            WHERE internal LIKE ? ESCAPE '\\'
-              AND internal NOT LIKE ? ESCAPE '\\'
-              AND instr(internal, '$') = 0
-            GROUP BY internal
-            ORDER BY internal
-            """,
-            (_like_prefix(prefix), _like_nested(prefix)),
-        ).fetchall()
-        return [
-            (str(internal), None if super_name is None else str(super_name), bool(is_interface))
-            for internal, super_name, is_interface in rows
-        ]
+    def every_class(self) -> dict[str, JavaClass]:
+        """Read the whole index. When two jars have a class, the first one wins."""
+        classes: dict[str, JavaClass] = {}
+        jars: dict[str, int] = {}
+        for jar, internal, super_name, is_interface in self.connection.execute(
+            "SELECT jar_id, internal, super_internal, is_interface "
+            "FROM classes ORDER BY jar_id, internal"
+        ):
+            if internal in classes:
+                continue
+            jars[internal] = jar
+            classes[internal] = JavaClass(internal, super_name, bool(is_interface))
+        for jar, owner, interface in self.connection.execute(
+            "SELECT jar_id, owner, interface FROM class_interfaces ORDER BY rowid"
+        ):
+            if jars.get(owner) == jar:
+                classes[owner].interfaces.append(interface)
+        names = "param_names" if self._has_param_names else "''"
+        for jar, owner, name, params, result, is_static, parameter_names in (
+            self.connection.execute(
+                "SELECT jar_id, owner, name, params, result, is_static, "
+                f"{names} FROM methods ORDER BY owner, name, params"
+            )
+        ):
+            if jars.get(owner) == jar and name != "<clinit>":
+                classes[owner].methods.append(
+                    JavaMethod(
+                        name,
+                        parameter_descriptors(params),
+                        result,
+                        bool(is_static),
+                        _split_param_names(parameter_names),
+                    )
+                )
+        for jar, owner, name, descriptor in self.connection.execute(
+            "SELECT jar_id, owner, name, descriptor FROM fields ORDER BY owner, name"
+        ):
+            if jars.get(owner) == jar:
+                classes[owner].fields.append((name, descriptor))
+        return classes
 
     def methods_of(self, owner: str) -> list[tuple[str, str, str, bool]]:
         """Return ``(name, params, result, is_static)`` for one class."""
@@ -361,22 +396,6 @@ class JarCatalog:
                 WHERE owner = ? AND name != '<clinit>'
                 GROUP BY name, params, result, is_static
                 ORDER BY name, params
-                """,
-                (owner,),
-            )
-        ]
-
-    def fields_of(self, owner: str) -> list[tuple[str, str, bool]]:
-        """Return ``(name, descriptor, is_static)`` for one class."""
-        return [
-            (str(name), str(descriptor), bool(is_static))
-            for name, descriptor, is_static in self.connection.execute(
-                """
-                SELECT name, descriptor, is_static
-                FROM fields
-                WHERE owner = ?
-                GROUP BY name, descriptor, is_static
-                ORDER BY name
                 """,
                 (owner,),
             )
@@ -583,20 +602,6 @@ def _split_param_names(text: object) -> tuple[str, ...]:
 
 def _join_param_names(names: tuple[str, ...]) -> str:
     return ",".join(names)
-
-
-def _like_escape(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _like_prefix(prefix: str) -> str:
-    """Escape a class-name prefix and add a SQL ``LIKE`` wildcard."""
-    return _like_escape(prefix) + "%"
-
-
-def _like_nested(prefix: str) -> str:
-    """Match ``prefix`` plus one or more extra package segments."""
-    return _like_escape(prefix) + "%/%"
 
 
 def _project_filename(project_root: Path, jar_path: Path) -> str:

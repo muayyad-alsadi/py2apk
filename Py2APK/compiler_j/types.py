@@ -968,6 +968,37 @@ def _listed_element(node: ast.expr) -> ast.expr | None:
     return None
 
 
+def _optional_member(node: ast.expr | None) -> ast.expr | None:
+    """Return ``T`` from ``T | None``. A Java reference can always be null."""
+    if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.BitOr):
+        return None
+    sides = [node.left, node.right]
+    members = [side for side in sides if not _is_none(side)]
+    return members[0] if len(members) == 1 else None
+
+
+def _optional_descriptor(descriptor: str) -> str:
+    if not descriptor.startswith(("L", "[")):
+        raise JasminCompilerError(
+            "only a class, a str, or a list can be None; a number and a bool cannot"
+        )
+    return descriptor
+
+
+def _is_none(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _yielded_type(node: ast.Subscript) -> ast.expr | None:
+    """Return ``T`` from ``Iterator[T]`` or ``Generator[T, None, None]``."""
+    if not isinstance(node.slice, ast.Tuple):
+        return node.slice
+    items = node.slice.elts
+    if len(items) != 3 or not all(_is_none(item) for item in items[1:]):
+        return None
+    return items[0]
+
+
 def _static_matches(signature: _MethodSignature, static: bool) -> bool:
     return (signature.opcode == "invokestatic") == static
 

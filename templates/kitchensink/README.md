@@ -26,13 +26,16 @@ file picker. Sending mail posts a `Handler` message and a broadcast.
 
 | File | Python that it shows |
 | --- | --- |
-| `letters.py` | `@dataclass` with a default and a method, a generator |
+| `letters.py` | `@dataclass` with a default and a method, `in`, a generator |
 | `widgets.py` | Functions with defaults and keywords |
 | `pictures.py` | `with`, `closing`, and a `@contextmanager` |
 | `actions.py` | Constants, and a function that uses them |
 | `mail_handler.py`, `mail_receiver.py` | A callback in a `Callable` field |
-| `main_activity.py` | `async def`, `json.dumps`, f-strings, tuple loops |
-| `letter_activity.py` | `Letter.from_json` |
+| `main_activity.py` | `async def`, `json.dumps`, `asdict`, f-strings, tuples |
+| `letter_activity.py` | `Letter(**json.loads(text))` |
 
 An activity file holds only its class. The constants and the functions
 are in other files.
+
+`just check` finds type errors, and `just lint` finds other mistakes. Run
+`just` for the list. They need `python3 -m pip install ty ruff`.

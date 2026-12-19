@@ -646,7 +646,7 @@ class DataclassLoweringTests(unittest.TestCase):
             (
                 "field_import",
                 "from dataclasses import field\n\nclass Bad:\n    pass\n",
-                "only dataclasses.dataclass is supported",
+                "only dataclasses.dataclass and asdict are supported",
             ),
             (
                 "duplicate_field",

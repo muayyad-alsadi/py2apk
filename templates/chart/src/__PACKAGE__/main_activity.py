@@ -5,7 +5,6 @@ from android.graphics import Color
 from android.os import Bundle
 from com.github.mikephil.charting.charts import LineChart
 from com.github.mikephil.charting.data import LineData, LineDataSet
-from java.util import ArrayList
 
 from .curves import fading_wave, points, wave
 
@@ -26,11 +25,7 @@ class MainActivity(Activity):
     def line(
         self, label: str, curve: Callable[[float], float], color: int
     ) -> LineDataSet:
-        entries = ArrayList()
-        for point in points(curve):
-            entries.add(point)
-
-        line = LineDataSet(entries, label)
+        line = LineDataSet(list(points(curve)), label)
         line.setColor(color)
         line.setLineWidth(2)
         line.setDrawCircles(False)

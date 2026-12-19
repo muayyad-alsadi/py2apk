@@ -17,7 +17,5 @@ def greet(name: str = "world", excited: bool = False) -> str:
 
 def greet_all(text: str) -> str:
     """Greet every name in ``text``, one on each line."""
-    lines = ""
-    for name in split_names(text):
-        lines = f"{lines}{greet(name, excited=True)}\n"
-    return lines.strip() if lines else greet()
+    greetings = [greet(name, excited=True) for name in split_names(text)]
+    return "\n".join(greetings) if greetings else greet()

@@ -1099,7 +1099,7 @@ class FetchWithoutDexTests(unittest.TestCase):
 
 
 class StubTests(unittest.TestCase):
-    def test_writes_stubs_for_imported_packages(self) -> None:
+    def test_writes_a_stub_for_each_package(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _project(root)
@@ -1108,30 +1108,37 @@ class StubTests(unittest.TestCase):
             status = write_stubs(root)
 
             self.assertEqual(status, 0)
-            widget = (root / "typings" / "android" / "widget.pyi").read_text(encoding="utf-8")
-            view = (root / "typings" / "android" / "view.pyi").read_text(encoding="utf-8")
-            self.assertIn("from android.view import View", widget)
-            self.assertIn("class TextView(View):", widget)
-            self.assertIn("def setText(self, arg0: object) -> None: ...", widget)
-            self.assertIn("@overload", widget)
-            self.assertIn("VERTICAL: int", widget)
+            widget = _stub(root, "widget").read_text(encoding="utf-8")
+            view = _stub(root, "view").read_text(encoding="utf-8")
+            self.assertIn("import android.view as _android_view", widget)
+            self.assertIn("class TextView(_android_view.View):", widget)
+            self.assertIn("@_t.overload", widget)
+            self.assertIn("VERTICAL: _b.int", widget)
             self.assertNotIn("$", widget)
-            self.assertIn("class View(object):", view)
-            self.assertFalse((root / "typings" / "android" / "app.pyi").exists())
+            self.assertIn("class View(", view)
+            self.assertIn("    class OnClickListener(", view)
+            self.assertTrue(_stub(root, "app").is_file())
 
-    def test_leaves_a_newer_stub_alone(self) -> None:
+    def test_writes_again_only_for_a_new_database(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _project(root)
             self.assertEqual(write_stubs(root), 0)
-            stub = root / "typings" / "android" / "widget.pyi"
+            stub = _stub(root, "widget")
+            written = stub.read_text(encoding="utf-8")
             stub.write_text("sentinel\n", encoding="utf-8")
-            newer = (root / "jars.db").stat().st_mtime_ns + 1_000_000_000
-            os.utime(stub, ns=(newer, newer))
+            own = root / "typings" / "mine" / "__init__.pyi"
+            own.parent.mkdir()
+            own.write_text("x: int\n", encoding="utf-8")
 
             self.assertEqual(write_stubs(root), 0)
-
             self.assertEqual(stub.read_text(encoding="utf-8"), "sentinel\n")
+
+            newer = (root / "jars.db").stat().st_mtime_ns + 1_000_000_000
+            os.utime(root / "jars.db", ns=(newer, newer))
+            self.assertEqual(write_stubs(root), 0)
+            self.assertEqual(stub.read_text(encoding="utf-8"), written)
+            self.assertTrue(own.is_file())
 
     def test_missing_database_asks_for_fetch(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -1183,7 +1190,11 @@ class StubTests(unittest.TestCase):
 
             self.assertEqual(status, 1)
             self.assertIn("python3 -m pip install ty", errors.getvalue())
-            self.assertTrue((root / "typings" / "android" / "widget.pyi").is_file())
+            self.assertTrue(_stub(root, "widget").is_file())
+
+
+def _stub(root: Path, package: str) -> Path:
+    return root / "typings" / "android" / package / "__init__.pyi"
 
 
 def _project(root: Path) -> None:

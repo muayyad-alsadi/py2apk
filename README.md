@@ -43,8 +43,12 @@ runs. Use them when you want that stage by itself.
   command also downloads the SDK platform stub for `targetSdkVersion`.
 * `py2apk fetch_platform` - download only that platform stub.
 * `py2apk compile` - find missing or stale Jasmin outputs for Python-like sources.
-* `py2apk check` - typecheck with ty after refreshing stubs for imported
-  Java packages. ty is optional. See [docs/checking.md](docs/checking.md).
+* `py2apk check` - typecheck with ty after refreshing the stubs for the Java
+  packages. ty is optional. See [docs/checking.md](docs/checking.md).
+
+A new project has a `justfile`. `just check` finds type errors, `just lint`
+runs ruff, and `just build` and `just install` put the app on a device. Run
+`just` for the list. `just`, ty, and ruff are optional.
 
 `fetch_jars` caches Maven files under `~/.cache/py2apk/maven/` and the platform
 jar under `~/.cache/py2apk/platforms/<api>/`. Each cached jar gets a sibling

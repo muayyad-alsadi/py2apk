@@ -30,7 +30,8 @@ a module function used as a value do compile. See
 
 `try`, `raise`, and `with` compile, including an `except` tuple.
 `for` compiles for an array, an `ArrayList`, a slice of either, a
-generator, and `range`. `break`, `continue`, and `for`/`else` compile.
+generator, `range`, and `enumerate`. `break`, `continue`, and
+`for`/`else` compile.
 A tuple of names in `for` compiles on an array. Starred targets,
 nested tuples, `[a, b]`, and a scalar iterable stay rejected. `while`
 compiles, and so does `while else`, `+`, `-`, `*`, `/`, `//`, and `%`
@@ -75,8 +76,9 @@ both sides are `int` or `float`. `double`, `bool`, and unary minus on
 copies. Slice assignment, `slice()`, and a comma slice stay rejected.
 `and` and `or`
 store `0` or `1`, and so do `==`, `!=`, and `not`. An ordered compare
-still accepts only `int` and `bool`. `in` is rejected. A
-list or a
+still accepts only `int` and `bool`. `in` inside a chained comparison is
+rejected. A generator expression compiles only in `join`, `sorted`, and
+`list`, and an `async` comprehension does not compile. A list or a
 dict needs one element type. `[1, "a"]` and `{"a": 1, "b": "c"}` are
 rejected. `[1, 2.5]` is rejected too: the numbers in a literal do not
 widen, so write `[1.0, 2.5]`. After erasure an `ArrayList`, a `LinkedHashMap`, or a
@@ -89,7 +91,7 @@ attributes, `java.lang.Record` requires Android API 34+, and wrapping
 elements in union records would break direct Java collection interop.
 An empty `[]` or `{}` has no type to
 choose. A tuple value is rejected. `bytes` (`b"..."`) compiles to `byte[]` (`[B`) and supports `.decode("utf-8")` with `errors="strict"` or `errors="replace"`, but other encodings, other `errors` modes, other `bytes` methods, item assignment (`b[0] = 1`), `for` iteration, `==`/`!=`, `+`, and `bytearray` stay rejected. A set literal
-compiles to `HashSet`. Still rejected: `in`, `for x in s`, `add`,
+compiles to `HashSet`. Still rejected: `for x in s`, `add`,
 `remove`, `set()`, `frozenset`, an empty set, and `set[T]`. A set
 does not promise iteration order, and a non-hashable element is not
 diagnosed. `a, b = b, a`
@@ -154,10 +156,10 @@ positional argument, a keyword that names no parameter, and a keyword
 call whose overload has no names. `append` and `suppress` still take
 positional arguments only.
 
-* `repr`, `reversed`, `enumerate`, `zip`
+* `repr`, `reversed`, `zip`
 * `any`, `all`, `sum`, `open`, `round`
-* `list`, `dict`, `set`, `tuple`
-* `json.loads`, `pickle`, `pathlib`, `os`, `hashlib`
+* `dict`, `set`, `tuple`, and `list` without one argument
+* `json.loads` outside `Cls(**json.loads(text))`, `pickle`, `pathlib`, `os`, `hashlib`
 * `threading`, `asyncio`, `sqlite3`, `subprocess`
 * `copy`, `enum`, `dataclasses`, `random`, `heapq`, `collections.deque`
 
@@ -280,8 +282,7 @@ later binding wins. A project file of the same
 name wins. The host `.py` is used only when neither of those exists.
 `*args` and `re` do not compile, so those modules are the subset that
 does. `json.dumps` and dataclass `from_json` are lowered via
-`org.json.JSONObject`, while `json.loads`, lists, and nested
-dataclasses stay rejected. `heapq`, `difflib`, `argparse`, and
+`org.json.JSONObject`, while lists and nested dataclasses stay rejected. `heapq`, `difflib`, `argparse`, and
 `pprint` are not bundled. `aiohttp` is not bundled.
 
 `contextlib` covers `@contextmanager`, `closing`, `nullcontext`, and

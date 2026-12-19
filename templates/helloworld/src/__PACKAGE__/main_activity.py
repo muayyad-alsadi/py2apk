@@ -12,14 +12,16 @@ class MainActivity(Activity):
     def onCreate(self, state: Bundle) -> None:
         super().onCreate(state)
 
-        names = EditText(self)
-        names.setHint("Names, separated by commas")
-        names.setSingleLine(True)
-        names.addTextChangedListener(lambda text: self.update_greeting(text.toString()))
-
         self.greeting = TextView(self)
         self.greeting.setText(greet())
         self.greeting.setTextSize(24)
+
+        names = EditText(self)
+        names.setHint("Names, separated by commas")
+        names.setSingleLine(True)
+        names.addTextChangedListener(
+            lambda text: self.greeting.setText(greet_all(text.toString()))
+        )
 
         show = Button(self)
         show.setText("Show greeting")
@@ -33,9 +35,6 @@ class MainActivity(Activity):
         layout.addView(self.greeting)
         layout.addView(show)
         self.setContentView(layout)
-
-    def update_greeting(self, names: str) -> None:
-        self.greeting.setText(greet_all(names))
 
     def show_greeting(self) -> None:
         dialog = AlertDialog.Builder(self)

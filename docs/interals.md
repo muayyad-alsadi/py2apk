@@ -143,26 +143,43 @@ rules in `proguard-rules.pro`.
 ## Typecheck stubs
 
 `py2apk check` calls `cli_stubs.write_stubs`, then `ty check` when `ty`
-is on `PATH`. The writer reads `JarCatalog` and emits one
-`typings/<package>.pyi` per Java package named by an import under
-`src/`. A relative import is skipped. A name that is not a package
-prefix in `classes.internal` is skipped. Inner classes (`$`) and
-classes in a nested package are left out of that file. The rest of
-`android.jar` is not written.
+is on `PATH`. The writer reads all of `jars.db` and emits one
+`typings/<package>/__init__.pyi` per Java package. A folder and not a
+`<package>.pyi` file, because `android.content` has classes and also the
+package `android.content.pm`. A nested class such as `AlertDialog.Builder`
+is inside its outer class.
 
-A stub is replaced when it is missing or older than `jars.db`. A newer
-file is left alone. A missing index exits with a `fetch_jars` hint.
+`typings/.py2apk` holds the stub version and the time of `jars.db`. The
+writer runs again when one of them changes. It deletes only the files that
+start with its own mark, so a stub that a person adds stays. Increase
+`STUBS_VERSION` in `cli_stubs.py` when the text of the stubs changes. A
+missing index exits with a `fetch_jars` hint.
 `ty` is not a project dependency. `shutil.which` finds the binary.
 Without it, `check` still writes the stubs, then prints
 `python3 -m pip install ty`.
 
-Descriptors in the stub: `java.lang.String` is `str`,
-`java.lang.Object` is `object`, `Z` is `bool`, `B`/`S`/`I`/`J` are
-`int`, `F`/`D` are `float`, `C` is `str`, arrays are `list[...]`. A
-referenced class that this run did not generate becomes `object`, so
-the stub stays valid. `<init>` is `__init__`. Overloads are separate
-`def` lines marked `@overload`. The superclass is named when that class
-is in the same generated set. Otherwise the base is `object`.
+Descriptors in the stub: `java.lang.String` is `str`, `Z` is `bool`,
+`B`/`S`/`I`/`J` are `int`, `F`/`D` are `float`, `C` is `str`, `byte[]` is
+`bytes`, other arrays are `list[...]`. `<init>` is `__init__`. Overloads
+are separate `def` lines with `@overload`. `Throwable` is also a Python
+`Exception`, so `raise` and `except` accept it. The stubs follow what the
+compiler accepts:
+
+| Java | Stub |
+| --- | --- |
+| A parameter of a class type | Accepts `None` too |
+| A parameter of an interface type | Accepts a matching `lambda` too |
+| A `CharSequence` parameter | Accepts `str` too |
+| A `List` or `Map` parameter | Accepts a `list` or `dict` too |
+| An `Object` parameter | `object`, so any value fits |
+| An `Object` result, `findViewById` | `Any`, so a typed name can hold it |
+
+An app overrides a callback with its own parameter names. So the
+parameters of an interface method, and of a method whose name starts with
+`on`, `do`, `handle`, `dispatch`, or `should`, have no names in the stub.
+Java overrides one overload, but Python asks for all of them. So a callback
+with overloads, such as `onCreate`, accepts any override, and ty does not
+check its parameters.
 
 mypy was not picked. A plugin cannot create `android.widget` before a
 file is found. A launcher can patch `FindModuleCache` and

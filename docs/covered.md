@@ -62,6 +62,10 @@ use the recorded default). `json.dumps` (and `from json import dumps`)
 serializes a basic `@dataclass` via `org.json.JSONObject` (with
 optional `indent: int`) or a `str`/`int`/`float`/`bool` scalar.
 
+The Python spelling of these calls compiles too, and a type checker knows
+it. `json.dumps(asdict(letter))` is `json.dumps(letter)`, and
+`Letter(**json.loads(text))` is `Letter.from_json(text)`.
+
 ```python
 class RefreshClickListener(View.OnClickListener):
     activity: MainActivity
@@ -99,6 +103,14 @@ Float `//` floors toward -inf. Float `%` is `a - (a // b) * b`. Two
 `int`s still use truncating `//` and `%`. `a, b = b, a + b` compiles
 when both sides have the same length and neither side uses a star.
 The right-hand side is evaluated into temporaries first.
+
+`+=`, `-=`, `*=`, `/=`, `//=`, and `%=` compile on a local, a field, and an
+item. `a += b` follows the rules of `a = a + b`, and `+=` also joins two
+`str`. `items[next_index()] += 1` evaluates the index one time.
+
+`X | None` is a type when `X` is a class, a `str`, or a list. It is the
+same Java type as `X`, because each Java reference can be null. An `int`,
+a `float`, and a `bool` cannot be `None`.
 
 ## Constants
 
@@ -255,6 +267,41 @@ tuple such as `(1, 2, 3)` is an array. `for a, b in pairs` compiles
 when `pairs` is an array of those arrays. Each slot is stored in its
 own local.
 
+`enumerate(sequence, start=0)` compiles as the sequence of a `for` or of a
+comprehension. It needs two targets, and the item can be a tuple of names:
+
+```python
+for number, (name, city) in enumerate(people, start=1):
+    print(f"{number}. {name}, {city}")
+```
+
+## Comprehensions
+
+A list, set, or dict comprehension compiles, with many `for` and `if`
+parts. The sequence of each `for` follows the rules above. The names that
+it defines do not exist after it, as in Python.
+
+```python
+squares = [x * x for x in range(10) if x % 2 == 0]
+lengths = {name: len(name) for name in names}
+first_letters = {name[:1] for name in names}
+```
+
+A list comprehension gives an `ArrayList`, a set comprehension a
+`HashSet`, and a dict comprehension a `LinkedHashMap`. Where the program
+needs a `list[T]` array, the compiler copies the `ArrayList` to one.
+
+A generator expression compiles as the argument of `join`, `sorted`, and
+`list`. The call reads all of it, so the compiler makes a list first.
+`list(sequence)` makes a new list from a sequence or a generator.
+
+## in and not in
+
+`x in container` compiles for a `str`, an array, an `ArrayList`, a tuple, a
+set, a dict, a Java `Collection` or `Map`, and a generator. A dict looks for
+the key. A generator stops at the first equal value. A chained test such as
+`1 < x in items` is rejected.
+
 ## try, raise, and with
 
 `try` is a `.catch`. `except Error as error` catches that class and
@@ -407,7 +454,9 @@ is `float`, not `double`. `time.sleep` takes `int` seconds.
 A method or a module-level function that contains `yield` is a
 generator. `-> T` is the element
 type, for any annotation the method could already use. `-> Iterator[T]`
-is the same element. `collections.abc.Iterator` is `java.util.Iterator`.
+is the same element, and so are `-> Generator[T]` and
+`-> Generator[T, None, None]`. `collections.abc.Iterator` is
+`java.util.Iterator`.
 `-> None` is
 rejected. The call returns a synthetic class that implements
 `java.util.Iterator`, and the body runs on `next`, not at the call.

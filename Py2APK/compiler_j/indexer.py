@@ -41,8 +41,11 @@ from Py2APK.compiler_j.types import (
     _listed_element,
     _MethodSignature,
     _module_constant_literal,
+    _optional_descriptor,
+    _optional_member,
     _package_for,
     _parameter_default_map,
+    _yielded_type,
 )
 
 
@@ -662,6 +665,13 @@ def _collect_import(statement: ast.Import, imports: dict[str, str]) -> None:
             imports[f"__mod__:{alias.name}"] = internal
 
 
+def _parsed_annotation(text: str) -> ast.expr:
+    try:
+        return ast.parse(text, mode="eval").body
+    except SyntaxError as exc:
+        raise JasminCompilerError(f"invalid string annotation {text!r}") from exc
+
+
 def _type_from_expr(
     node: ast.expr | None,
     imports: dict[str, str],
@@ -673,14 +683,7 @@ def _type_from_expr(
     if isinstance(node, ast.Constant) and node.value is None:
         return "V"
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            parsed = ast.parse(node.value, mode="eval").body
-        except SyntaxError as exc:
-            raise JasminCompilerError(
-                f"invalid string annotation {node.value!r}"
-            ) from exc
-        if not isinstance(parsed, ast.expr):
-            raise JasminCompilerError(f"invalid string annotation {node.value!r}")
+        parsed = _parsed_annotation(node.value)
         return _type_from_expr(parsed, imports, class_internal, class_name)
     if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
         return _BUILTIN_TYPES[node.id]
@@ -690,6 +693,11 @@ def _type_from_expr(
     }:
         raise JasminCompilerError(
             "AsyncIterator and AsyncIterable require a type argument"
+        )
+    optional = _optional_member(node)
+    if optional is not None:
+        return _optional_descriptor(
+            _type_from_expr(optional, imports, class_internal, class_name)
         )
     listed = _listed_element(node) if node is not None else None
     if listed is not None:
@@ -732,7 +740,7 @@ def _collect_type_alias(statement: ast.ImportFrom, imports: dict[str, str]) -> N
 
 
 def _type_alias_target(module: str | None, name: str) -> str | None:
-    if module == "collections.abc" and name == "Iterator":
+    if module == "collections.abc" and name in {"Iterator", "Generator"}:
         return _JAVA_ITERATOR
     if module == "collections.abc" and name == "AsyncIterator":
         return _PY2APK_ASYNC_ITERATOR
@@ -766,9 +774,8 @@ def _named_subscript_type(
         return _descriptor(interface)
     if not isinstance(node.value, ast.Name):
         return None
-    if imports.get(node.value.id) == _JAVA_ITERATOR and not isinstance(
-        node.slice, ast.Tuple
-    ):
+    iterator = imports.get(node.value.id) == _JAVA_ITERATOR
+    if iterator and _yielded_type(node) is not None:
         return _descriptor(_JAVA_ITERATOR)
     return _callable_type_from_expr(node, imports, class_internal, class_name)
 
