@@ -15,8 +15,38 @@ def numbers(lines: list[str]) -> Iterator[int]:
 ```
 
 This is normal Python, with no `asyncio`. After this goal, it prints the
-same text on the JVM and on CPython. The same repair is for async
+same text on the JVM and on CPython. The same repair applies to async
 generators.
+
+In addition to fixing the `KeyError` and `VerifyError`, this goal closes
+closely related low-risk generator exception and state bugs:
+
+- Anonymous handlers (`except:` or `except ValueError:`) that leave a
+  synthetic caught name in generator spill state, and named handlers
+  (`except ... as e`) that do the same.
+- Reuse of the same `except ... as e` name with different exception
+  types, or shadowing an earlier local or parameter of another type,
+  which currently fails with `cannot change local ...`.
+- Exhausting a generator (`$state = -1`) when an uncaught exception
+  escapes `next()` or `anext()`, matching CPython.
+- Saving, resetting, and restoring generator-body compiler state
+  (`regions`, `loops`, `handlers`, `non_final_locals`, list
+  classification, and local hints). The observable current fault is a
+  stale `non_final_locals` set: after a method that reassigns a name, a
+  generator method with an effectively-final captured name is wrongly
+  rejected; after a method without it, an invalid reassigned capture is
+  wrongly accepted. The same stale state affects `@contextmanager`
+  bodies. Nested `def`, nested `class`, and generator expressions as
+  values are not supported, so no current source nests a generator in
+  an outer `try` or loop; the save/reset/restore work is defensive
+  isolation for future lowering.
+- Explicitly rejecting `yield` inside `finally` with a clear source
+  error in ordinary generators, async generators, and `@contextmanager`
+  functions. A `yield` in the `try` body of a context manager stays
+  valid and its `finally` runs in `__exit__`.
+- Verifying the JVM verifier with `-Xverify:all` on every test program.
+  A D8 check is optional and runs only when a cached R8/D8 JAR exists;
+  the test suite does not download or add a build dependency.
 
 This goal is small, and it needs no other goal. It is **not** a part of
 `async-suspend`. That goal is very challenging and may never be done.

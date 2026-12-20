@@ -104,8 +104,8 @@ What this means for the work here:
       - Each row of the exception table, and `except
         asyncio.TimeoutError` for a slow server and for a server that
         sends one byte at a time.
-      - `raise_for_status()`, the session option, `ContentTypeError`, and
-        `json(content_type=None)`.
+      - `raise_for_status()`, the session option, the content-type error
+        class, and `json(content_type=None)`.
       - An error in the body of `async with` goes out, and the session is
         closed.
 - [ ] Count the threads of the JVM when 1, 10, and 100

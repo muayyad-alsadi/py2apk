@@ -22,7 +22,7 @@ headers are set with `session.headers.update({...})`.
 `requests.exceptions`: `RequestException`, `HTTPError`,
 `ConnectionError`, `SSLError`, `Timeout`, `ConnectTimeout`,
 `ReadTimeout`, `TooManyRedirects`, `InvalidURL`, `MissingSchema`,
-`InvalidSchema`, and `JSONDecodeError`.
+InvalidSchema, and `JSONDecodeError`.
 
 **Same result on both platforms.** OpenJDK and Android follow redirects
 in different ways, and neither one goes from `http` to `https`. So

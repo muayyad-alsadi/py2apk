@@ -19,7 +19,7 @@ async with aiohttp.ClientSession() as session:
 ```
 
 Ship `Py2APK/stdlib/aiohttp.py` with `request`, `ClientSession`,
-`ClientTimeout`, `ClientResponse`, and the exceptions. Every name in the
+`ClientTimeout`, the client response class, and the exceptions. Every name in the
 module exists in CPython `aiohttp` 3. So there is no module-level `get`
 or `post`: use `aiohttp.request`, or a `ClientSession`.
 
