@@ -138,6 +138,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(int(parts[2]), b"", [("Location", location)])
             return
         sent_type = ctype if ctype == "application/json" else "-"
+        if path == "/badgzip":
+            self._send(
+                200,
+                b"not gzip data",
+                [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")],
+            )
+            return
         line = f"{self.command}|{self.path}|{sent_type}|{auth}|{body_text}"
         self._send(200, line.encode("utf-8"), [("Content-Type", "text/plain; charset=utf-8")])
 

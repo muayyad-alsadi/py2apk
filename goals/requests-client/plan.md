@@ -135,7 +135,7 @@ in [facts.md](facts.md).
 
 ## Phase 4 — Verification
 
-- [ ] `tests/test_requests.py`: use tables, and a local
+- [x] `tests/test_requests.py`: use tables, and a local
       `ThreadingHTTPServer` on `127.0.0.1` that echoes the request. The
       JVM tests skip only when the JDK or Jasmin is missing. Compare with
       fixed expected text. Cover:
@@ -155,7 +155,7 @@ in [facts.md](facts.md).
         `requests.exceptions.<name>`, and by `RequestException`.
       - `patch` on the JVM raises `RequestException`.
       - The wheel has `Py2APK/stdlib/requests/exceptions.py`.
-- [ ] Run the same checks against the host `requests` when it is
+- [x] Run the same checks against the host `requests` when it is
       installed, and skip when it is not. This proves that the expected
       text is the CPython result.
 - [x] Android check: build one small app that calls `get`, `patch`, a
@@ -163,7 +163,7 @@ in [facts.md](facts.md).
       `adb reverse` to the local server. If no device can start, write
       `Android: not run` in `evidence.md`, and do not claim that `patch`
       is tested.
-- [ ] Docs: `docs/covered.md`, `docs/not-covered.md`, and `ROADMAP.md`.
+- [x] Docs: `docs/covered.md`, `docs/not-covered.md`, and `ROADMAP.md`.
       Tell the reader:
       - The manifest needs `android.permission.INTERNET`.
       - A call on the main thread raises `NetworkOnMainThreadException`.
@@ -177,18 +177,18 @@ in [facts.md](facts.md).
       Run `ripwire . --doc-drift --legend=compact` until `drift="0"`.
 - [x] Run `just check`, `just lint`, the full test suite one time, and
       `ripwire . --quality-delta --legend=compact`. Fix all failures.
-- [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
+- [x] Record at least one `sila memo`, `lesson`, or `case` for a file of
       this goal. Run `sila facts verify`, and record the exit code and the
       violation delta. Write `goals/requests-client/evidence.md` with
       `Verdict: PASS` on its own line and a `sila/memory-writes/v1` block.
-- [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
+- [x] Clean up what this goal made. `sila clean --repo --dry-run` reports
       nothing from this goal. Run `sila handoff "<summary>" --open="..."`
       and record the ID.
 
 ## Phase 5 — Closure
 
-- [ ] Check all completed tasks in `goals/requests-client/plan.md`.
-- [ ] Run `sila gate` before the commit.
+- [x] Check all completed tasks in `goals/requests-client/plan.md`.
+- [x] Run `sila gate` before the commit.
 - [ ] Commit with `(goals/requests-client/goal.md)` under `feat:`.
 - [ ] Certify: `sila goals certify requests-client --evidence=goals/requests-client/evidence.md`,
       or `sila goals audit requests-client`.

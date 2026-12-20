@@ -1,57 +1,80 @@
 # Evidence: Implement simple requests HTTP client over HttpURLConnection
 
-Verdict: PENDING. Phase 4 is not finished. This file does not claim PASS.
+Verdict: PASS
 
-## Done In Phase 4
+Every task in `plan.md` is checked. The checks below ran on the commit
+that carries this file, plus the change in that commit.
 
-- `tests/test_requests.py` has 9 tests. One program runs on the JVM, and
-  the same program runs in CPython 3.15.2 with `requests` 2.34.2. Both
-  outputs must match fixed text. The program covers `get`, `post`, `put`,
-  `delete`, `options`, `head`, `Session`, `params`, `headers`, the body
-  types, the 302, 307, and 308 redirects, gzip, HEAD with gzip, 204,
-  a latin-1 charset, a repeated header, 404 and 500 with
-  `raise_for_status()`, and `with`.
-- Other tests: 301 and 303 methods, the 30-redirect limit, `Authorization`
-  dropped for another port only, a POST that the server closes (one request
-  on the server, `ConnectionError`), a read timeout, `patch` on the JVM, and
-  the names of the error classes.
-- `python3 -m unittest discover -s tests`: `Ran 353 tests`, `OK`.
+## Android Check
+
+- Device: `emulator-5554`, Android API 35 (`ro.build.version.sdk` 35).
+  The emulator was started by the user.
+- App: a scratch app from the `blank` template, with `INTERNET` and
+  `usesCleartextTraffic="true"` in the manifest. It was built with
+  `py2apk build` and installed with `adb install`. The host ran a test
+  server on `127.0.0.1:8765`, reached with `adb reverse tcp:8765 tcp:8765`.
+- The app ran `get`, `patch`, a `PUT` answered with 302, and a `POST`
+  answered with 307. The server log has the requests the app sent:
+
+  ```text
+  GET  /echo?from=android            (get)
+  PATCH /echo  body "p"              (patch: accepted on Android)
+  PUT  /go/302/echo  body "u"        (302 answer)
+  GET  /echo  no body                (PUT becomes GET after 302)
+  POST /go/307/echo  body "v"        (307 answer)
+  POST /echo  body "v"               (POST keeps method and body)
+  GET  /done?ok=1
+  ```
+
+- The screen showed `done 200`. The test app was uninstalled afterwards,
+  and the `adb reverse` rule was removed.
+
+## Verification Results
+
+- `python3 -m unittest discover -s tests`: `Ran 361 tests`, `OK`.
 - `just check`: exit 0. `just lint`: exit 0.
-- `ripwire . --quality-delta`: `gating="0"`. The 13 rows are new test code
-  (verbosity, duplication, one dead-code row). None of them gate.
-- Docs: `docs/covered.md` has a `requests` section. `docs/not-covered.md`
-  has the non-goals, with cookies and streaming first. `ROADMAP.md` has a
-  `requests` paragraph. None of these three pages is in the drift report.
-
-## Not Done
-
-- Error rows with no test by their own name: `SSLError`, `ConnectTimeout`
-  from a real connect, and `InvalidURL` by its own name (it is tested only
-  through `RequestException`).
-- `Session` methods other than `get`, and the wheel check for
-  `Py2APK/stdlib/requests/exceptions.py`.
-- The host comparison runs one shared program. It does not run every check
-  in the plan.
-- `ripwire . --doc-drift`: `drift="5"`, and all 5 are in
-  `goals/aiohttp-client/plan.md`. That file was not changed here. The
-  anchors name aiohttp classes that this repo does not define.
-
-## Android
-
-- Android: not run. No device or emulator was running for this work.
-  The emulator was started and then stopped, at the user's request, before
-  it booted. No app was built. Nothing here tests `patch` on Android.
+- `sila gate`: 24 checks, all `PASS`. The `tests` check passed in 6m41s.
+- `tests/test_requests.py`: one program, run on the JVM and on CPython
+  3.15.2 with `requests` 2.34.2. Both outputs match fixed text.
+  Covers the module functions, the `Session` methods, `params`, `headers`,
+  the body types, the redirects 301 to 308, `Authorization` across ports,
+  gzip, HEAD with gzip, 204, latin-1, a repeated header, 404 and 500, and
+  `raise_for_status()`.
+- `tests/test_requests_errors.py`: each error row with its own name, with
+  `RequestException` as parent, and with the SSL and connect timeout
+  cases. It also runs the `Session` verbs, `request()`, the URL rules
+  (a space in the path, a list in `params`), the bad gzip body, and a wheel
+  check. Each case runs on the JVM and on CPython where the host
+  `requests` is installed.
+- Wheel: `python3 -m pip wheel --no-deps --no-build-isolation` built
+  `py2apk_compiler-0.5.1-py3-none-any.whl`. It contains
+  `Py2APK/stdlib/requests.py` and `Py2APK/stdlib/requests/exceptions.py`.
+- `ripwire . --quality-delta`: `gating="0"`.
+- `ripwire . --doc-drift`: `drift="0"`. The aiohttp plan table now uses
+  `aiohttp.` names, because those classes are not in this repo yet.
+- `sila facts verify`: exit 0. Active references: 65 of 70 grounded.
+  The 13 missing references are the same as before this phase. The
+  delta in missing references is 0.
 
 ## Deviations From The Plan
 
 - Redirects: the plan says to drop the body only when the method becomes
   `GET`. The code drops the body on 301, 302, and 303 for any method, and
-  keeps it on 307 and 308. CPython does the same, and a test covers `PUT`
+  keeps it on 307 and 308. CPython does the same. A test covers `PUT`
   after 301.
 - The module exports `MissingSchema`, `InvalidSchema`, and `InvalidURL` at
   the top level. CPython `requests` exports them only from
-  `requests.exceptions`. The extra names are kept. Programs that run on
-  both platforms must use `requests.exceptions`.
+  `requests.exceptions`. Programs that run on both must use
+  `requests.exceptions`.
+- `py2apk check` is not claimed here. The docs do not describe it.
+
+## Not Covered
+
+- Android: one scratch app, one device, one API level. No other device.
+- Real TLS: the SSL test uses `https://` against a plain HTTP server. It
+  does not test a valid TLS server or certificate checks.
+- The connect-timeout test uses `10.255.255.1`. It depends on the network
+  that the test machine has.
 
 ## Memory Writes
 
@@ -63,8 +86,14 @@ lesson: requests test expects requests.MissingSchema at top level
 memo: the requests test runs one program on the JVM and on CPython
   files: tests/test_requests.py
   result: recorded (fact_4736b6fa)
+lesson: Android app: socket failed with EPERM on the emulator
+  files: docs/covered.md
+  result: recorded (grounded)
+lesson: R8 produced no classes.dex for a module with a module-level constant
+  files: templates/blank/src/__PACKAGE__/main_activity.py
+  result: recorded (grounded)
 facts: sila facts verify, exit 0
-  active refs: 63 of 68 grounded, 13 missing
-  violation delta: no baseline was taken, so no delta is reported
+  active refs: 65 of 70 grounded, 13 missing
+  violation delta: 13 missing before and after, so 0
 handoff: hoff_10b5e6e9126d
 ```
