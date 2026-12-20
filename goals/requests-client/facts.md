@@ -159,4 +159,5 @@ download to a file.
 
 ## Git Pin Points
 - goal created: `77101cb`
-- plan revised: `a84d388`
+- goal first verification passed: `856736e`
+- goal last verification passed: `856736e`

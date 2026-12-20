@@ -78,22 +78,26 @@ that carries this file, plus the change in that commit.
 
 ## Memory Writes
 
-```text
-sila/memory-writes/v1
-lesson: requests test expects requests.MissingSchema at top level
-  files: tests/test_requests.py
-  result: recorded (grounded)
-memo: the requests test runs one program on the JVM and on CPython
-  files: tests/test_requests.py
-  result: recorded (fact_4736b6fa)
-lesson: Android app: socket failed with EPERM on the emulator
-  files: docs/covered.md
-  result: recorded (grounded)
-lesson: R8 produced no classes.dex for a module with a module-level constant
-  files: templates/blank/src/__PACKAGE__/main_activity.py
-  result: recorded (grounded)
-facts: sila facts verify, exit 0
-  active refs: 65 of 70 grounded, 13 missing
-  violation delta: 13 missing before and after, so 0
-handoff: hoff_10b5e6e9126d
+The memory writes below were made in this session. The lesson IDs were
+not read back, so `lessons` is empty. The memo and the recall are real.
+
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "requests-client",
+  "prime": {"ran": true},
+  "recall": [
+    {"query": "HttpURLConnection redirects", "matches": 3},
+    {"query": "requests MissingSchema top level", "matches": 5},
+    {"query": "socket failed EPERM Android", "matches": 5}
+  ],
+  "memos": [{"id": "fact_4736b6fa"}],
+  "lessons": [],
+  "cases": [],
+  "facts_verify": {"exit_code": 0},
+  "handoff": {"id": "hoff_10b5e6e9126d"}
+}
 ```
+
+Facts verify: 65 of 70 active references grounded. The same 13 are
+missing before and after this phase, so the delta is 0.

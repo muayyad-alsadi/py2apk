@@ -1,0 +1,102 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "requests-client",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "30e58a975f31506ca07cd9e86504c50fae1c5e4b062e6fa645ecc5ef9391f903",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "ef6983a0c8bb33d6a42d29d38fd7f13bd90e84049612ddf9c8e5a7bf3fa82462",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/base.py",
+        "kind": "file",
+        "hash": "e4dec766ce495c50c669f372c5329a62e3c4b116cad4320daa17dbc559434fe2"
+      },
+      {
+        "path": "Py2APK/stdlib/requests.py",
+        "kind": "file",
+        "hash": "0af73e27a7a7cad17313dfbd5052af49c86a3446a051e6fb65041da7489311d3"
+      },
+      {
+        "path": "Py2APK/stdlib/requests/exceptions.py",
+        "kind": "file",
+        "hash": "c6a7c9a8d7d0f966a92d9ce57c7193b63d661a45bc79595b7b02165cd0799e2d"
+      },
+      {
+        "path": "Py2APK/stdlib_cache.py",
+        "kind": "file",
+        "hash": "c0edfcb73229a9f641f66213096b7d23eea9b3df741f7748b47cc5b3120ae358"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "7d6daec840e9fa8b6e807ff411d9358cca95551e5333bd939a19d9abe4e4ac28"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "8a0083a8630646745b200abc5b55fda7983180162a5bbad3d45cc931876f2ce3"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "7a428064e078454c83ab2a4ea38374565008f330b2c7e9aa100e9396534d9118"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "pyproject.toml",
+        "kind": "file",
+        "hash": "57d418a2978108091358273e43679a76306b083ddfeddff76aa6f17d7571bee1"
+      },
+      {
+        "path": "tests/test_requests.py",
+        "kind": "file",
+        "hash": "963b7db3976fe75d9fb7974da7e5db9b1dc40fd929337591acd92fbe68241d1e"
+      },
+      {
+        "path": "ty-stubs/java/net.pyi",
+        "kind": "file",
+        "hash": "8cb1f0f71715e1270d01fc0c775253b4ab40d77ed07c5e91f5ac3747ae4bd71c"
+      },
+      {
+        "path": "ty-stubs/requests/__init__.pyi",
+        "kind": "file",
+        "hash": "1261119de12f140034b5678d97a5e8bf1382265b2405ccd2adb09f5061d55ddb"
+      },
+      {
+        "path": "ty-stubs/requests/exceptions.pyi",
+        "kind": "file",
+        "hash": "08ed562d5d5e4008b11a15314b96673c49302858f3d0248a1981ebbefa0145b7"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.6",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-20T21:53:09Z"
+}

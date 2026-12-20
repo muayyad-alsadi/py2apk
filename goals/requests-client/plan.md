@@ -189,10 +189,10 @@ in [facts.md](facts.md).
 
 - [x] Check all completed tasks in `goals/requests-client/plan.md`.
 - [x] Run `sila gate` before the commit.
-- [ ] Commit with `(goals/requests-client/goal.md)` under `feat:`.
-- [ ] Certify: `sila goals certify requests-client --evidence=goals/requests-client/evidence.md`,
+- [x] Commit with `(goals/requests-client/goal.md)` under `feat:`.
+- [x] Certify: `sila goals certify requests-client --evidence=goals/requests-client/evidence.md`,
       or `sila goals audit requests-client`.
-- [ ] Run `sila goals`, commit the receipts, and check that
+- [x] Run `sila goals`, commit the receipts, and check that
       `sila goals --json` reports `status: "implemented"`,
       `verification_status: "verified"`, `unverified_count: 0`, and that
       `git status` is clean.
