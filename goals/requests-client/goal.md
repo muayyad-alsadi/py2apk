@@ -2,22 +2,40 @@
 
 ## Goal Description
 
-Ship a packaged `Py2APK/stdlib/requests.py` module backed by
-`java.net.HttpURLConnection` so simple `import requests` calls compile
-and run on the JVM and Android without third-party JARs.
+Ship a packaged `requests` module backed by `java.net.HttpURLConnection`.
+After this goal, a normal `import requests` program compiles, and runs on
+the JVM and on Android, with no third-party JAR.
 
-Support module-level `request`, `get`, `post`, `put`, `delete`, `head`,
-`patch`, and `options` with `params`, `data`, `json`, `headers`,
-`timeout`, and `allow_redirects`. Return a `Response` with
-`status_code`, `reason`, `ok`, `url`, `headers`, `content`, `text`,
-`json()`, `raise_for_status()`, `close()`, and sync context manager
-support (`__enter__`/`__exit__`).
-Provide `RequestException`, `HTTPError`, `ConnectionError`, and
-`Timeout` exceptions.
+**Calls.** `request`, `get`, `post`, `put`, `patch`, `delete`, `head`,
+and `options`, with `params`, `data`, `json`, `headers`, `timeout`, and
+`allow_redirects`. `head` does not follow redirects by default, as in
+CPython.
 
-Extend `Py2APK/stdlib_cache.py` and `ty-stubs/java/net.pyi` with the
-API-1-safe `URLConnection`, `HttpURLConnection`, and `OutputStream`
-methods required for non-GET methods, request bodies, and error streams.
+**`Response`.** `status_code`, `reason`, `ok`, `url`, `headers`,
+`history`, `content`, `encoding`, `text`, `json()`,
+`raise_for_status()`, `close()`, and `with`.
+
+**`Session`.** `Session()` takes no argument, as in CPython. Default
+headers are set with `session.headers.update({...})`.
+
+**Exceptions.** The usual names work from `requests` and from
+`requests.exceptions`: `RequestException`, `HTTPError`,
+`ConnectionError`, `SSLError`, `Timeout`, `ConnectTimeout`,
+`ReadTimeout`, `TooManyRedirects`, `InvalidURL`, `MissingSchema`,
+`InvalidSchema`, and `JSONDecodeError`.
+
+**Same result on both platforms.** OpenJDK and Android follow redirects
+in different ways, and neither one goes from `http` to `https`. So
+`requests` follows redirects itself. OpenJDK can also send one `POST`
+two times. `requests` prevents that.
+
+`patch` works on Android. OpenJDK refuses the method, so on the JVM
+`patch` raises `RequestException`.
+
+**It blocks.** A call keeps its thread until the answer is there, as in
+CPython `requests`. `HttpURLConnection` has no non-blocking mode. We do
+not use `java.nio` here, and we do not write HTTP on sockets, as the
+weather template does. [facts.md](facts.md) gives the reasons.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
@@ -29,8 +47,13 @@ methods required for non-GET methods, request bodies, and error streams.
 
 ## Files to Touch
 - Py2APK/stdlib/requests.py
+- Py2APK/stdlib/requests/exceptions.py
 - Py2APK/stdlib_cache.py
+- Py2APK/compiler_j/base.py
+- pyproject.toml
 - ty-stubs/java/net.pyi
+- ty-stubs/requests/__init__.pyi
+- ty-stubs/requests/exceptions.pyi
 - tests/test_requests.py
 - docs/covered.md
 - docs/not-covered.md

@@ -59,6 +59,8 @@ possible optimizer for that Smali, not part of the current pipeline.
   * `TaskGroup`, `Queue`, `Lock`, and `Semaphore`.
 
   [The asyncio limits](docs/not-covered.md#asyncio) has the details.
+  [Why our asyncio uses threads](docs/asyncio-threads.md) has the study of
+  `java.nio`, virtual threads, and the plan.
 * API availability beyond invokes, static fields, and class references:
   extension SDK levels and `deprecated` and `removed` diagnostics.
   Invokes, catalog static field reads (`getstatic`), and platform class

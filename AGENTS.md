@@ -280,6 +280,17 @@ appropriate ignore rules before tools begin producing these artifacts.
 Run `./clean.sh` to remove the setuptools-generated `build/` and
 `py2apk.egg-info/` directories and all `__pycache__/` directories.
 
+## UI thread and thread pool
+
+Android shows "App Not Responding" (ANR) when the UI thread is blocked.
+
+- You SHOULD NOT implement a feature or a template that can lead to an ANR.
+- Work that takes time SHOULD go to a pre-allocated thread pool with ready
+  threads. The pool SHOULD NOT start with zero threads.
+- The pool MAY grow, but it MUST NOT grow without limit. It SHOULD have a
+  ceiling, and more work waits in a queue.
+- The ceiling MUST NOT lead to a deadlock.
+
 ## Do
 
 - After each build, run `just check` and `just lint` and leave both green.

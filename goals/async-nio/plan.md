@@ -1,0 +1,65 @@
+# Plan: Non-blocking network with one `select` thread
+
+Read [facts.md](facts.md) first. Start when `async-suspend` and
+`aiohttp-client` are done.
+
+## Phase 1 — Decide
+
+- [ ] Run `sila prime` and record the time. Run `sila recall` for
+      `Selector`, `SSLEngine`, and `HttpEngine`. Record each query and its
+      match count.
+- [ ] Measure if it is worth it: 16, 30, and 100 requests with
+      `async-suspend` and the blocking `requests`, on a phone if possible.
+      Write the numbers in `evidence.md`. If apps do not need more than 16
+      open requests, stop here, and say so in `docs/asyncio-threads.md`.
+- [ ] Try `HttpEngine` in one small app. Write down what it saves, and
+      what old devices need.
+
+## Phase 2 — Streams
+
+- [ ] One `select` thread for the app. It starts with the first
+      connection. A result goes to the queue of the pool.
+- [ ] `open_connection`, `read`, `readline`, `write`, `drain`, and `close`
+      on it, with TLS, DNS on the pool, and time limits. The public names
+      and types stay.
+- [ ] `templates/weather_builtin` works with no change.
+
+## Phase 3 — HTTP for `aiohttp`
+
+- [ ] Replace the private function in `aiohttp.py`. All tests of
+      `aiohttp-client` still pass.
+- [ ] Add what facts lists: chunked, no length, gzip, redirects, a cut
+      reply, connections that are used again, and a limit of connections.
+
+## Phase 4 — Verification
+
+- [ ] 100 HTTPS requests to a server that answers only when all are open.
+      Not more than 16 pool threads and one `select` thread. Run it on the
+      JVM and on an emulator. If no device can start, write
+      `Android: not run`.
+- [ ] Tests for a server that sends one byte at a time, stops in the
+      middle, sends nothing, or has a wrong certificate.
+- [ ] Update `docs/asyncio-threads.md`, `docs/covered.md`,
+      `docs/not-covered.md`, and `ROADMAP.md`. Run
+      `ripwire . --doc-drift --legend=compact` until `drift="0"`.
+- [ ] Run `just check`, `just lint`, the full test suite one time, and
+      `ripwire . --quality-delta --legend=compact`. Fix all failures.
+- [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
+      this goal. Run `sila facts verify`, and record the exit code and the
+      violation delta. Write `goals/async-nio/evidence.md` with
+      `Verdict: PASS` on its own line and a `sila/memory-writes/v1` block.
+- [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
+      nothing from this goal. Run `sila handoff "<summary>" --open="..."`
+      and record the ID.
+
+## Phase 5 — Closure
+
+- [ ] Check all completed tasks in `goals/async-nio/plan.md`.
+- [ ] Run `sila gate` before the commit.
+- [ ] Commit with `(goals/async-nio/goal.md)` under `feat:`.
+- [ ] Certify: `sila goals certify async-nio --evidence=goals/async-nio/evidence.md`,
+      or `sila goals audit async-nio`.
+- [ ] Run `sila goals`, commit the receipts, and check that
+      `sila goals --json` reports `status: "implemented"`,
+      `verification_status: "verified"`, `unverified_count: 0`, and that
+      `git status` is clean.

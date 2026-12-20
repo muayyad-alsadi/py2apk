@@ -1,56 +1,90 @@
-# Goal: Implement trivial aiohttp client requests and async with
+# Goal: Implement an aiohttp client on top of requests
 
 ## Goal Description
 
-Enable trivial `aiohttp` client usage (`aiohttp.request`, `aiohttp.get`,
-and `aiohttp.post`) in Py2APK so patterns like:
+Make normal `aiohttp` client code compile, and run on the JVM and on
+Android. The same file runs on CPython with the same result:
 
 ```python
-async with aiohttp.request("GET", "https://httpbin.org", params={"q": "test"}) as resp:
+async with aiohttp.request("GET", "https://httpbin.org/get", params={"q": "test"}) as resp:
     data = await resp.json()
     print("GET:", data["args"])
 
-async with aiohttp.request("POST", "https://httpbin.org", json={"key": "value"}) as resp:
-    result = await resp.json()
-    print("POST:", result["json"])
+async with aiohttp.ClientSession() as session:
+    async with session.post("https://httpbin.org/post", json={"key": "value"}) as resp:
+        result = await resp.json()
+        print("POST:", result["json"])
+    resp = await session.get("https://httpbin.org/get")
+    print(resp.status)
 ```
 
-compile and run on the JVM and Android with matching output on CPython.
+Ship `Py2APK/stdlib/aiohttp.py` with `request`, `ClientSession`,
+`ClientTimeout`, `ClientResponse`, and the exceptions. Every name in the
+module exists in CPython `aiohttp` 3. So there is no module-level `get`
+or `post`: use `aiohttp.request`, or a `ClientSession`.
 
-To support this cleanly, implement two parts:
+Also make `asyncio.TimeoutError` a name for `TimeoutError`, because
+`aiohttp` programs catch it.
 
-1. Lower `async with` (`ast.AsyncWith`) in `Py2APK/compiler_j` using
-   `__aenter__` and `__aexit__` awaited inside `async def` (with proper
-   cleanup on normal exit, exceptions, and early exits, and rejection
-   outside `async def`).
-2. Ship a packaged `Py2APK/stdlib/aiohttp.py` module providing
-   `request`, `get`, `post`, and `ClientResponse` (`status`, `reason`,
-   `url`, `headers`, `await resp.read()`, `await resp.text()`,
-   `await resp.json()`, `await resp.release()`, `close()`,
-   `raise_for_status()`), running on Py2APK's thread-backed `asyncio`
-   runtime over the `HttpURLConnection` transport established by
-   `requests-client`.
+### This is not a real asyncio, and we know it
+
+Our `asyncio` has no event loop. Each `async def` call takes a real
+thread, and `await` blocks it. Real threads are expensive: 100 requests
+at one time used 428 threads in a test. We choose this for now:
+
+- **Why not `java.nio.channels.Selector`?** Android has it. But Android
+  cannot pause a method at an `await` and continue it later. It has no
+  coroutines, and Dalvik bytecode has no instruction for it.
+  Three of the four threads of a request wait in `await`, not in the
+  socket, so `Selector` alone removes only one of four. A real event loop
+  needs `await` as a state machine in the compiler, as Kotlin has for
+  `suspend`. It also needs non-blocking TLS, DNS, and HTTP, because
+  `HttpURLConnection` always blocks. That is its own goal. It is possible
+  on Android, and the facts have a tested example in smali.
+- **Why not virtual threads?** They fit best: the same test used 33
+  threads, with only the pool replaced. But Android does not have them,
+  up to API 36.
+- **Why is it good enough?** An app sends a few requests at one time.
+  The names are those of CPython, so programs do not change when we
+  change the inside.
+
+The goal `async-pool` repairs the cost: four ready threads, a ceiling of
+16, and a queue. This goal needs it, so requests cannot make threads
+without a limit.
+
+[facts.md](facts.md#why-our-asyncio-uses-real-threads) has the numbers,
+the options, and when to decide again.
+
+### Other goals
+
+This goal needs three other goals:
+
+- `async-pool` gives the ready threads. The user decided on 2026-12-20
+  that it is required: a request must not make its own thread.
+- `requests-client` gives the HTTP code.
+- `async-with` gives the `async with` statement and `asyncio.Semaphore`.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
-- **Depends On**: requests-client
-- **Sequence**: 23
+- **Depends On**: async-pool, requests-client, async-with
+- **Sequence**: 24
 - **Shape**: ship
 - **Tier**: roadmap
 - **Memory Protocol**: required
 
 ## Files to Touch
 - Py2APK/compiler_j/async_await.py
-- Py2APK/compiler_j/exceptions.py
-- Py2APK/compiler_j/generators.py
-- Py2APK/compiler_j/lambdas.py
-- Py2APK/cli_compile.py
+- Py2APK/stdlib/asyncio.py
+- Py2APK/stdlib/requests.py
 - Py2APK/stdlib/aiohttp.py
+- ty-stubs/aiohttp.pyi
+- tests/_compile_helpers.py
 - tests/test_async_await.py
-- tests/test_async_generators.py
+- tests/test_requests.py
 - tests/test_aiohttp.py
 - docs/covered.md
 - docs/not-covered.md
+- docs/asyncio-threads.md
 - ROADMAP.md
 
 ## References

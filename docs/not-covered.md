@@ -209,7 +209,9 @@ cancellation argument on `await`.
 `open_connection`. The streams have `read`, `readline`, `write`, `drain`,
 `close`, `is_closing`, and `wait_closed`. The rest does not exist.
 
-- Tasks run on threads. There is no event loop. A call to an `async def`
+- Tasks run on threads. There is no event loop.
+  [Why our asyncio uses threads](asyncio-threads.md) says why we do not use
+  `java.nio` or virtual threads. A call to an `async def`
   starts at once on a thread of the pool, and not at the `await`. Two tasks
   can run at the same moment, so two tasks that change the same object can
   lose a change. In CPython, only one task runs between two `await`s.
