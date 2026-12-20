@@ -30,7 +30,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 - **Total Goals**: 8
 - 🟡 **Ready to Execute (Pending)**: 3 (3 independent ⚡, 0 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 3
-- 🟢 **Implemented**: 2 (0 verified 📜, 2 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 2 (1 verified 📜, 1 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 1 immediate (Tier 1), 6 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
 - 📋 **Execution Tasks Progress**: 60/197 completed (30%)
 
@@ -54,4 +54,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `72bb133` |
-| [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
+| [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `856736e` |
