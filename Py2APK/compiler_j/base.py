@@ -726,15 +726,49 @@ class _CompilerCore:
         return _function_type(decoded, self._annotation(result))
 
     def _reexported_type(self, owner: str, name: str) -> str | None:
-        local = self.project.get(owner)
-        if local is None:
-            return None
-        target = local.reexports.get(name)
-        return target if target in self.project else None
+        seen: set[tuple[str, str]] = set()
+        current_owner, current_name = owner, name
+        while (current_owner, current_name) not in seen:
+            seen.add((current_owner, current_name))
+            local = self.project.get(current_owner)
+            if local is None:
+                return None
+            target = local.reexports.get(current_name)
+            if target is None:
+                return None
+            if target in self.project:
+                return target
+            if "/" not in target:
+                return None
+            current_owner, current_name = target.rsplit("/", 1)
+        return None
+
+    def _is_project_module(self, internal: str) -> bool:
+        if internal in self.project:
+            return True
+        prefix = f"{internal}/"
+        return any(name.startswith(prefix) for name in self.project)
 
     def _reject_newer_class(self, node: ast.AST, internal: str) -> None:
         """Fail when a platform class reference is newer than ``self.min_api``."""
         reject_newer_member(self, node, internal, API_CLASS_MEMBER)
+
+    def _resolve_attribute_type(self, node: ast.Attribute) -> str:
+        module = self.dotted_modules.get(ast.unparse(node))
+        if module is not None:
+            return module
+        parent = self._resolve_type_name_raw(node.value)
+        candidate = f"{parent}/{node.attr}"
+        if candidate in self.project:
+            return candidate
+        reexported = self._reexported_type(parent, node.attr)
+        if reexported is not None:
+            return reexported
+        if self._is_project_module(candidate):
+            return candidate
+        if self._is_project_module(parent):
+            raise self.error(node, f"unknown type {ast.unparse(node)!r}")
+        return f"{parent}${node.attr}"
 
     def _resolve_type_name_raw(self, node: ast.expr) -> str:
         if isinstance(node, ast.Name):
@@ -746,17 +780,7 @@ class _CompilerCore:
                 return found
             raise self.error(node, f"unknown type {node.id!r}")
         if isinstance(node, ast.Attribute):
-            module = self.dotted_modules.get(ast.unparse(node))
-            if module is not None:
-                return module
-            parent = self._resolve_type_name_raw(node.value)
-            candidate = f"{parent}/{node.attr}"
-            if candidate in self.project:
-                return candidate
-            reexported = self._reexported_type(parent, node.attr)
-            if reexported is not None:
-                return reexported
-            return f"{parent}${node.attr}"
+            return self._resolve_attribute_type(node)
         raise self.error(node, f"expected a type name, got {type(node).__name__}")
 
     def _resolve_type_name(self, node: ast.expr) -> str:

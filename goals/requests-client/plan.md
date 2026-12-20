@@ -9,10 +9,10 @@ in [facts.md](facts.md).
 
 ## Phase 1 — Catalog, stubs, and the name fix
 
-- [ ] Run `sila prime` and record the time. Run `sila recall` for
+- [x] Run `sila prime` and record the time. Run `sila recall` for
       `HttpURLConnection` redirects, timeouts, and a request sent two times. Record
       each query and its match count.
-- [ ] Add these rows to `Py2APK/stdlib_cache.py`, and the same members to
+- [x] Add these rows to `Py2APK/stdlib_cache.py`, and the same members to
       `ty-stubs/java/net.pyi`. Mark the results that can be null.
       - Classes `java/net/SocketTimeoutException`,
         `java/net/ProtocolException`, and
@@ -27,7 +27,7 @@ in [facts.md](facts.md).
         `setInstanceFollowRedirects(Z)`,
         `setFixedLengthStreamingMode(I)`, `getErrorStream()`,
         `getResponseMessage()`.
-- [ ] Fix `_resolve_type_name_raw` in `Py2APK/compiler_j/base.py`. Run
+- [x] Fix `_resolve_type_name_raw` in `Py2APK/compiler_j/base.py`. Run
       `ripwire . --impact=_resolve_type_name_raw` first.
       - `requests.exceptions.Timeout` finds the class when
         `requests/exceptions` is a known module, also with only
@@ -39,7 +39,7 @@ in [facts.md](facts.md).
 
 ## Phase 2 — The module
 
-- [ ] `Py2APK/stdlib/requests/exceptions.py`: the exception classes.
+- [x] `Py2APK/stdlib/requests/exceptions.py`: the exception classes.
       `RequestException` extends `IOException`, so `except OSError`
       works. `HTTPError` has `response`. Re-export `JSONDecodeError`
       from `json`. Import each name in `requests.py`. Add
@@ -54,15 +54,15 @@ in [facts.md](facts.md).
       If `HTTPError.response` makes an import cycle that does not
       compile, define `HTTPError` in `requests.py` and re-export it.
       All import forms must still work.
-- [ ] `CaseInsensitiveDict`: keeps the case of the names, and ignores it
+- [x] `CaseInsensitiveDict`: keeps the case of the names, and ignores it
       in a lookup. It has `[]`, `in`, `get`, `update`, `keys`, `items`,
       `len`, and `for`.
-- [ ] URL: no scheme is `MissingSchema`, a scheme other than `http` and
+- [x] URL: no scheme is `MissingSchema`, a scheme other than `http` and
       `https` is `InvalidSchema`, and no host is `InvalidURL`. Add
       `params` before the `#` part, after a `?` or `&`. Skip a `None`
       value. Repeat the key for a list value. Then apply `quote` with
       the safe set from facts.
-- [ ] Body:
+- [x] Body:
       - `data` that is not empty wins over `json`. `dict` is form text,
         `str` is UTF-8, and `bytes` goes as it is. Any other type is a
         `RequestException`.
@@ -70,7 +70,7 @@ in [facts.md](facts.md).
         replace the header of the caller.
       - A body with `GET` or `HEAD` is a `RequestException`. Without this
         check, Java changes the method to `POST`.
-- [ ] One exchange, with `setInstanceFollowRedirects(False)`:
+- [x] One exchange, with `setInstanceFollowRedirects(False)`:
       - `timeout` is `float | None`, in seconds. Zero and negative are
         `ValueError`. Round up to at least 1 ms.
       - Send `Accept-Encoding: gzip` when the caller sets none. This also
@@ -96,7 +96,7 @@ in [facts.md](facts.md).
         | other `IOException` | `ConnectionError` |
         | bad gzip data | `RequestException` |
 
-- [ ] `Response`: the attributes in goal.md.
+- [x] `Response`: the attributes in goal.md.
       - `encoding` comes from the `charset` in `Content-Type`, or is
         `utf-8`. A change to `encoding` changes `text`. A wrong byte in
         `text` becomes the replacement character, and is not an error.
@@ -106,10 +106,10 @@ in [facts.md](facts.md).
         400 to 599.
       - `close()` can be called two times. `__exit__` does not stop an
         error.
-- [ ] Add `ty-stubs/requests/__init__.pyi` and
+- [x] Add `ty-stubs/requests/__init__.pyi` and
       `ty-stubs/requests/exceptions.pyi`, so that `just check` does not
       need a host `requests`.
-- [ ] Run `touch Py2APK/stdlib`.
+- [x] Run `touch Py2APK/stdlib`.
 
 ## Phase 3 — Redirects and the public API
 

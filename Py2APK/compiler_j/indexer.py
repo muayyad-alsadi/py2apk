@@ -135,14 +135,18 @@ def _index_source(source: Path, found: dict[str, LocalType]) -> None:
         imports.setdefault(
             node.name, "/".join(filter(None, (class_package, node.name)))
         )
-    if has_module:
+    reexports = _module_reexports(tree)
+    has_reexports = _in_stdlib(source) and len(classes) > 1 and any(
+        not target.startswith(("java/", "javax/")) for target in reexports.values()
+    )
+    if has_module or has_reexports:
         _index_functions(
             functions,
             _indexed_module_name(source),
             imports,
             found,
             static_fields=constants,
-            reexports=_module_reexports(tree),
+            reexports=reexports,
         )
     if len(classes) == 1 and not has_module:
         _index_class(classes[0], package, imports, found)
@@ -174,7 +178,7 @@ def _indexed_module_name(source: Path) -> str:
 
 def _module_reexports(tree: ast.Module) -> dict[str, str]:
     reexports: dict[str, str] = {}
-    skip = {"__future__", "typing", "collections.abc", "dataclasses", "json", "math"}
+    skip = {"__future__", "typing", "collections.abc", "dataclasses", "math"}
     for statement in tree.body:
         if not isinstance(statement, ast.ImportFrom):
             continue

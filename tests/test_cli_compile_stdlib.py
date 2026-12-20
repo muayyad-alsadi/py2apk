@@ -1634,3 +1634,55 @@ class SocketLoweringTests(unittest.TestCase):
             )
             run = _run_verified_class(java_bin, classes, "Driver")
             self.assertEqual(run.stdout.strip(), "JVM_SOCKET_OK")
+
+
+class TypeNameResolutionTests(unittest.TestCase):
+    def test_dotted_module_exception_and_nested_java_class(self) -> None:
+        source = (
+            "import requests\n"
+            "from java.util import Map\n\n"
+            "def catch_timeout() -> str:\n"
+            "    try:\n"
+            "        return 'ok'\n"
+            "    except requests.exceptions.Timeout:\n"
+            "        return 'timeout'\n"
+            "    except requests.exceptions.JSONDecodeError:\n"
+            "        return 'json'\n\n"
+            "def entry_type(item: Map.Entry) -> Map.Entry:\n"
+            "    return item\n"
+        )
+        jasmin = _compiled_with_stdlib(source)
+        self.assertIn(".catch requests/exceptions/Timeout", jasmin)
+        self.assertIn(".catch json/JSONDecodeError", jasmin)
+        self.assertIn("Ljava/util/Map$Entry;", jasmin)
+
+    def test_unknown_type_in_known_python_module_fails_with_location(self) -> None:
+        cases = {
+            "asyncio_nope": (
+                "import asyncio\n\n"
+                "def check() -> int:\n"
+                "    try:\n"
+                "        return 1\n"
+                "    except asyncio.Nope:\n"
+                "        return 0\n",
+                ":6:",
+                "asyncio.Nope",
+            ),
+            "requests_exceptions_nope": (
+                "import requests\n\n"
+                "def check() -> int:\n"
+                "    try:\n"
+                "        return 1\n"
+                "    except requests.exceptions.Nope:\n"
+                "        return 0\n",
+                ":6:",
+                "requests.exceptions.Nope",
+            ),
+        }
+        for label, (source, line_marker, name) in cases.items():
+            with self.subTest(case=label):
+                with self.assertRaises(JasminCompilerError) as context:
+                    _ = _compiled_with_stdlib(source)
+                message = str(context.exception)
+                self.assertIn(line_marker, message)
+                self.assertIn(name, message)
