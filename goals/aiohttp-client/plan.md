@@ -47,11 +47,11 @@ What this means for the work here:
       | `requests` | `aiohttp` | Base |
       |---|---|---|
       | `Timeout` | `TimeoutError` | not a `ClientError` |
-      | `ConnectionError` | `ClientConnectionError` | `ClientError` |
-      | `SSLError` | `ClientSSLError` | `ClientConnectionError` |
-      | `InvalidURL`, `MissingSchema` | `InvalidURL` | `ClientError` |
-      | `TooManyRedirects` | `TooManyRedirects` | `ClientResponseError` |
-      | other `RequestException` | `ClientError` | `Exception` |
+      | `ConnectionError` | `aiohttp.ClientConnectionError` | `aiohttp.ClientError` |
+      | `SSLError` | `aiohttp.ClientSSLError` | `aiohttp.ClientConnectionError` |
+      | `InvalidURL`, `MissingSchema` | `aiohttp.InvalidURL` | `aiohttp.ClientError` |
+      | `TooManyRedirects` | `TooManyRedirects` | `aiohttp.ClientResponseError` |
+      | other `RequestException` | `aiohttp.ClientError` | `Exception` |
 
       `ClientResponseError` has `status`, `message`, and `headers`.
       `ContentTypeError` extends it.
