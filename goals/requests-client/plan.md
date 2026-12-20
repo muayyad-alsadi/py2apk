@@ -113,7 +113,7 @@ in [facts.md](facts.md).
 
 ## Phase 3 — Redirects and the public API
 
-- [ ] Redirects, in `requests` itself: for 301, 302, 303, 307, and 308
+- [x] Redirects, in `requests` itself: for 301, 302, 303, 307, and 308
       with a `Location`.
       - 302 and 303 change each method to `GET`, but `HEAD` stays. 301
         changes only `POST` to `GET`. 307 and 308 keep the method and the
@@ -126,12 +126,12 @@ in [facts.md](facts.md).
       - Check the new URL with the same URL rules. `file:` must fail.
       - After 30 redirects, raise `TooManyRedirects`. Put the earlier
         answers in `history`.
-- [ ] The module functions and `Session`. Follow the positional order of
+- [x] The module functions and `Session`. Follow the positional order of
       CPython: `request(method, url, params, data, headers, ...)`,
       `get(url, params, ...)`, and `post(url, data, json, ...)`. `head`
       has `allow_redirects=False`. A header of the call wins over a
       header of the session. `session()` returns `Session()`.
-- [ ] Run `touch Py2APK/stdlib`.
+- [x] Run `touch Py2APK/stdlib`.
 
 ## Phase 4 — Verification
 

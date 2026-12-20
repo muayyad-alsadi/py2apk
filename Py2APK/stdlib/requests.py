@@ -442,3 +442,408 @@ def _send_once(
         raise
     content = _unpack_gzip(raw_body, resp_headers)
     return Response(status, reason, url, resp_headers, content)
+
+
+def _is_redirect(response: Response) -> bool:
+    status = response.status_code
+    if (
+        status != 301
+        and status != 302
+        and status != 303
+        and status != 307
+        and status != 308
+    ):
+        return False
+    return "Location" in response.headers
+
+
+def _rebuild_method(method: str, status_code: int) -> str:
+    if status_code == 303 and method != "HEAD":
+        return "GET"
+    if status_code == 302 and method != "HEAD":
+        return "GET"
+    if status_code == 301 and method == "POST":
+        return "GET"
+    return method
+
+
+def _remove_dot_segments(path: str) -> str:
+    leading = path.startswith("/")
+    output: list[str] = []
+    for segment in path.split("/"):
+        if segment == ".":
+            continue
+        if segment == "..":
+            if len(output) > 0 and output[len(output) - 1] != "":
+                output.pop()
+            continue
+        output.append(segment)
+    joined = "/".join(output)
+    if leading and not joined.startswith("/"):
+        joined = "/" + joined
+    if leading and joined == "":
+        return "/"
+    return joined
+
+
+def _merge_path(base_path: str, relative_path: str) -> str:
+    if base_path == "":
+        merged = "/" + relative_path
+    else:
+        slash = base_path.rfind("/")
+        if slash < 0:
+            merged = "/" + relative_path
+        else:
+            merged = base_path[: slash + 1] + relative_path
+    return _remove_dot_segments(merged)
+
+
+def _resolve_location(base_url: str, location: str) -> str:
+    target_parts = urlsplit(location)
+    base_parts = urlsplit(base_url)
+    if target_parts.scheme:
+        return location
+    if location.startswith("//"):
+        return base_parts.scheme + ":" + location
+    base_prefix = base_parts.scheme + "://" + base_parts.netloc
+    if location.startswith("#"):
+        resolved = base_prefix + base_parts.path
+        if base_parts.query != "":
+            resolved = resolved + "?" + base_parts.query
+        return resolved + location
+    if location.startswith("?"):
+        return base_prefix + base_parts.path + location
+    suffix = ""
+    if target_parts.query != "":
+        suffix = suffix + "?" + target_parts.query
+    if target_parts.fragment != "":
+        suffix = suffix + "#" + target_parts.fragment
+    if location.startswith("/"):
+        return base_prefix + _remove_dot_segments(target_parts.path) + suffix
+    if target_parts.path == "":
+        return base_prefix + base_parts.path + suffix
+    return base_prefix + _merge_path(base_parts.path, target_parts.path) + suffix
+
+
+def _should_strip_auth(old_url: str, new_url: str) -> bool:
+    old_parts = urlsplit(old_url)
+    new_parts = urlsplit(new_url)
+    if old_parts.hostname != new_parts.hostname:
+        return True
+    old_scheme = old_parts.scheme.lower()
+    new_scheme = new_parts.scheme.lower()
+    old_port = old_parts.port
+    new_port = new_parts.port
+    if (
+        old_scheme == "http"
+        and (old_port is None or old_port == 80)
+        and new_scheme == "https"
+        and (new_port is None or new_port == 443)
+    ):
+        return False
+    if old_scheme == new_scheme:
+        default_port = 80 if old_scheme == "http" else 443
+        old_default = old_port is None or old_port == default_port
+        new_default = new_port is None or new_port == default_port
+        if old_default and new_default:
+            return False
+    return old_scheme != new_scheme or old_port != new_port
+
+
+def _send_with_redirects(
+    method: str,
+    url: str,
+    headers: CaseInsensitiveDict,
+    body: bytes | None,
+    timeout: float | None,
+    allow_redirects: bool,
+) -> Response:
+    history: list[Response] = []
+    current_method = method
+    current_url = url
+    current_headers = headers
+    current_body = body
+    previous_fragment = urlsplit(current_url).fragment
+    while True:
+        response = _send_once(
+            current_method, current_url, current_headers, current_body, timeout
+        )
+        if not allow_redirects or not _is_redirect(response):
+            response.history = history.copy()
+            return response
+        location = response.headers.get("Location")
+        if location is None:
+            response.history = history.copy()
+            return response
+        location = location.strip()
+        if location == "":
+            response.history = history.copy()
+            return response
+        response.history = history.copy()
+        if len(history) >= 30:
+            raise TooManyRedirects("Exceeded 30 redirects.")
+        history.append(response)
+        response.close()
+        next_url = _resolve_location(current_url, location)
+        next_parts = urlsplit(next_url)
+        if next_parts.fragment == "":
+            if previous_fragment != "":
+                next_url = next_url + "#" + previous_fragment
+        else:
+            previous_fragment = next_parts.fragment
+        next_url = _prepare_url(next_url)
+        next_method = _rebuild_method(current_method, response.status_code)
+        if response.status_code != 307 and response.status_code != 308:
+            current_body = None
+            current_headers.pop("Content-Type")
+            current_headers.pop("Content-Length")
+        if "Authorization" in current_headers and _should_strip_auth(
+            current_url, next_url
+        ):
+            current_headers.pop("Authorization")
+        current_method = next_method
+        current_url = next_url
+
+
+class Session:
+    headers: CaseInsensitiveDict
+
+    def __init__(self) -> None:
+        self.headers = CaseInsensitiveDict()
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        params: Map | None = None,
+        data: object = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = True,
+        json: object = None,
+    ) -> Response:
+        verb = method.upper()
+        prepared_url = _prepare_url(url, params)
+        request_headers = self.headers.copy()
+        if headers is not None:
+            request_headers.update(headers)
+        body = _prepare_body(verb, data, json, request_headers)
+        return _send_with_redirects(
+            verb,
+            prepared_url,
+            request_headers,
+            body,
+            timeout,
+            allow_redirects,
+        )
+
+    def get(
+        self,
+        url: str,
+        params: Map | None = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = True,
+    ) -> Response:
+        return self.request(
+            "GET", url, params, None, headers, timeout, allow_redirects, None
+        )
+
+    def post(
+        self,
+        url: str,
+        data: object = None,
+        json: object = None,
+        params: Map | None = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = True,
+    ) -> Response:
+        return self.request(
+            "POST", url, params, data, headers, timeout, allow_redirects, json
+        )
+
+    def put(
+        self,
+        url: str,
+        data: object = None,
+        json: object = None,
+        params: Map | None = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = True,
+    ) -> Response:
+        return self.request(
+            "PUT", url, params, data, headers, timeout, allow_redirects, json
+        )
+
+    def patch(
+        self,
+        url: str,
+        data: object = None,
+        json: object = None,
+        params: Map | None = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = True,
+    ) -> Response:
+        return self.request(
+            "PATCH", url, params, data, headers, timeout, allow_redirects, json
+        )
+
+    def delete(
+        self,
+        url: str,
+        params: Map | None = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = True,
+    ) -> Response:
+        return self.request(
+            "DELETE", url, params, None, headers, timeout, allow_redirects, None
+        )
+
+    def head(
+        self,
+        url: str,
+        params: Map | None = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = False,
+    ) -> Response:
+        return self.request(
+            "HEAD", url, params, None, headers, timeout, allow_redirects, None
+        )
+
+    def options(
+        self,
+        url: str,
+        params: Map | None = None,
+        headers: object = None,
+        timeout: float | None = None,
+        allow_redirects: bool = True,
+    ) -> Response:
+        return self.request(
+            "OPTIONS", url, params, None, headers, timeout, allow_redirects, None
+        )
+
+    def close(self) -> None:
+        return
+
+    def __enter__(self) -> Session:
+        return self
+
+    def __exit__(
+        self, exc_type: Throwable, exc_value: Throwable, traceback: Throwable
+    ) -> bool:
+        self.close()
+        return False
+
+
+def session() -> Session:
+    return Session()
+
+
+def request(
+    method: str,
+    url: str,
+    params: Map | None = None,
+    data: object = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = True,
+    json: object = None,
+) -> Response:
+    client = session()
+    return client.request(
+        method, url, params, data, headers, timeout, allow_redirects, json
+    )
+
+
+def get(
+    url: str,
+    params: Map | None = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = True,
+) -> Response:
+    client = session()
+    return client.get(url, params, headers, timeout, allow_redirects)
+
+
+def post(
+    url: str,
+    data: object = None,
+    json: object = None,
+    params: Map | None = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = True,
+) -> Response:
+    client = session()
+    return client.request(
+        "POST", url, params, data, headers, timeout, allow_redirects, json
+    )
+
+
+def put(
+    url: str,
+    data: object = None,
+    json: object = None,
+    params: Map | None = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = True,
+) -> Response:
+    client = session()
+    return client.request(
+        "PUT", url, params, data, headers, timeout, allow_redirects, json
+    )
+
+
+def patch(
+    url: str,
+    data: object = None,
+    json: object = None,
+    params: Map | None = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = True,
+) -> Response:
+    client = session()
+    return client.request(
+        "PATCH", url, params, data, headers, timeout, allow_redirects, json
+    )
+
+
+def delete(
+    url: str,
+    params: Map | None = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = True,
+) -> Response:
+    client = session()
+    return client.delete(url, params, headers, timeout, allow_redirects)
+
+
+def head(
+    url: str,
+    params: Map | None = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = False,
+) -> Response:
+    client = session()
+    return client.head(url, params, headers, timeout, allow_redirects)
+
+
+def options(
+    url: str,
+    params: Map | None = None,
+    headers: object = None,
+    timeout: float | None = None,
+    allow_redirects: bool = True,
+) -> Response:
+    client = session()
+    return client.options(url, params, headers, timeout, allow_redirects)
