@@ -96,6 +96,23 @@ in [facts.md](facts.md).
         | other `IOException` | `ConnectionError` |
         | bad gzip data | `RequestException` |
 
+- [ ] `Response`: the attributes in goal.md.
+      - `encoding` comes from the `charset` in `Content-Type`, or is
+        `utf-8`. A change to `encoding` changes `text`. A wrong byte in
+        `text` becomes the replacement character, and is not an error.
+      - `json()` reads `content` as UTF-8, with no look at `encoding`.
+      - `ok` is `status_code < 400`. `repr` is `<Response [200]>`.
+      - `raise_for_status()` raises `HTTPError` with `response` set for
+        400 to 599.
+      - `close()` can be called two times. `__exit__` does not stop an
+        error.
+- [ ] Add `ty-stubs/requests/__init__.pyi` and
+      `ty-stubs/requests/exceptions.pyi`, so that `just check` does not
+      need a host `requests`.
+- [ ] Run `touch Py2APK/stdlib`.
+
+## Phase 3 — Redirects and the public API
+
 - [ ] Redirects, in `requests` itself: for 301, 302, 303, 307, and 308
       with a `Location`.
       - 302 and 303 change each method to `GET`, but `HEAD` stays. 301
@@ -109,27 +126,14 @@ in [facts.md](facts.md).
       - Check the new URL with the same URL rules. `file:` must fail.
       - After 30 redirects, raise `TooManyRedirects`. Put the earlier
         answers in `history`.
-- [ ] `Response`: the attributes in goal.md.
-      - `encoding` comes from the `charset` in `Content-Type`, or is
-        `utf-8`. A change to `encoding` changes `text`. A wrong byte in
-        `text` becomes the replacement character, and is not an error.
-      - `json()` reads `content` as UTF-8, with no look at `encoding`.
-      - `ok` is `status_code < 400`. `repr` is `<Response [200]>`.
-      - `raise_for_status()` raises `HTTPError` with `response` set for
-        400 to 599.
-      - `close()` can be called two times. `__exit__` does not stop an
-        error.
 - [ ] The module functions and `Session`. Follow the positional order of
       CPython: `request(method, url, params, data, headers, ...)`,
       `get(url, params, ...)`, and `post(url, data, json, ...)`. `head`
       has `allow_redirects=False`. A header of the call wins over a
       header of the session. `session()` returns `Session()`.
-- [ ] Add `ty-stubs/requests/__init__.pyi` and
-      `ty-stubs/requests/exceptions.pyi`, so that `just check` does not
-      need a host `requests`.
 - [ ] Run `touch Py2APK/stdlib`.
 
-## Phase 3 — Verification
+## Phase 4 — Verification
 
 - [ ] `tests/test_requests.py`: use tables, and a local
       `ThreadingHTTPServer` on `127.0.0.1` that echoes the request. The
@@ -181,7 +185,7 @@ in [facts.md](facts.md).
       nothing from this goal. Run `sila handoff "<summary>" --open="..."`
       and record the ID.
 
-## Phase 4 — Closure
+## Phase 5 — Closure
 
 - [ ] Check all completed tasks in `goals/requests-client/plan.md`.
 - [ ] Run `sila gate` before the commit.
