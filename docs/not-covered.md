@@ -4,6 +4,28 @@ The compiler reads Python and finds the types. It stops with the file, the
 line, and the reason when a type is not clear, or when a form is not
 supported. [Python that compiles](covered.md) shows what works.
 
+## requests
+
+These fail with no error message. Read them first:
+
+- Cookies. A `Session` does not keep the cookie of a login.
+- `stream=True` and `iter_content`. The full body is in memory.
+
+These are not in the module:
+
+- `auth=`, `files=`, `cookies=`, `proxies=`, `verify=`, `cert=`, `hooks`,
+  adapters, `PreparedRequest`, and a `(connect, read)` timeout.
+- `deflate` and `br`. The body stays packed.
+- `elapsed`, `apparent_encoding`, `links`, and `Response.request`.
+- The exact text of CPython errors, and a Python traceback object.
+- HTTP methods that the platform does not know.
+- A second base class. `ConnectTimeout` is a `Timeout`, and it is not
+  also a `ConnectionError`. `JSONDecodeError` is a `ValueError`, and it is
+  not also a `RequestException`.
+
+The next goals, in this order: cookies in `Session`, `auth=(user,
+password)`, and a streamed download to a file.
+
 ## Results that differ from CPython
 
 These forms compile, but the result is not the same. Read this list first.

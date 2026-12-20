@@ -234,6 +234,12 @@ backed by `function-defaults`), `read`, `headers.get`,
 `status`/`getcode`, `url`/`geturl`, `close`, and `with`. The remaining
 follow-up slice is `urllib-errors` (`URLError` / `HTTPError`).
 
+The `requests` module is shipped too. It is a blocking client over
+`HttpURLConnection`, with redirects, sessions, and the CPython exception
+names. It has no cookies, no streaming, and no `auth=`. See
+[covered](docs/covered.md#requests) and
+[not covered](docs/not-covered.md#requests).
+
 The `weather_okhttp_gson` template keeps OkHttp and Gson, because it shows
 how to add a Java library. That is an authored dependency, not
 the compiler's translation of `urllib` or `socket`.

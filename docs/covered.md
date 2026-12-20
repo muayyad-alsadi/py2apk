@@ -654,6 +654,44 @@ needs, and rebuilds `jars.db`, which lists the jars whose methods the
 compiler can call. `py2apk build` does this download when `jars.db` is missing.
 It does not repeat it only because `deps.txt` changed.
 
+## requests
+
+`import requests` compiles and runs on the JVM and on Android. The
+module is packaged. It uses `java.net.HttpURLConnection`, so it needs no
+JAR. It blocks the thread until the answer comes, as CPython does.
+
+```python
+import requests
+
+def main(args: list[str]) -> None:
+    session = requests.Session()
+    session.headers.update({"Accept": "application/json"})
+    response = session.get("https://example.com/items", params={"page": 2}, timeout=10)
+    if response.ok:
+        print(response.json()["count"])
+```
+
+- Calls: `request`, `get`, `post`, `put`, `patch`, `delete`, `head`,
+  `options`, and `session()`. `Session` has the same methods.
+- Arguments: `params`, `data`, `json`, `headers`, `timeout` (seconds, with
+  no value for no limit), and `allow_redirects`.
+- `Response`: `status_code`, `reason`, `ok`, `url`, `headers`, `history`,
+  `content`, `encoding`, `text`, `json()`, `raise_for_status()`,
+  `close()`, and `with`.
+- Redirects are followed by `requests`, up to 30. The codes are 301,
+  302, 303, 307, and 308.
+- Exceptions work from `requests` and from `requests.exceptions`. Use
+  `requests.exceptions.MissingSchema` in code that also runs on CPython.
+- `patch` works on Android. On the JVM it raises `RequestException`.
+
+On Android:
+
+- The manifest needs `android.permission.INTERNET`.
+- A call on the main thread raises `NetworkOnMainThreadException`. It is
+  not a `RequestException`. Call `requests` in an `async def` instead.
+- Android 9 and later block `http://` by default. Use `https://`.
+- With no `timeout`, a call can wait with no end.
+
 ## Imports
 
 ```python

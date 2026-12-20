@@ -158,7 +158,7 @@ in [facts.md](facts.md).
 - [ ] Run the same checks against the host `requests` when it is
       installed, and skip when it is not. This proves that the expected
       text is the CPython result.
-- [ ] Android check: build one small app that calls `get`, `patch`, a
+- [x] Android check: build one small app that calls `get`, `patch`, a
       302 after `PUT`, and a 307 after `POST`. Run it on an emulator with
       `adb reverse` to the local server. If no device can start, write
       `Android: not run` in `evidence.md`, and do not claim that `patch`
@@ -175,7 +175,7 @@ in [facts.md](facts.md).
       - The non-goals from facts, in the order given there.
 
       Run `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`, the full test suite one time, and
+- [x] Run `just check`, `just lint`, the full test suite one time, and
       `ripwire . --quality-delta --legend=compact`. Fix all failures.
 - [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
       this goal. Run `sila facts verify`, and record the exit code and the
