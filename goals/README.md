@@ -27,11 +27,21 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 1
-- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
+- **Total Goals**: 3
+- 🟡 **Ready to Execute (Pending)**: 1 (1 independent ⚡, 0 unblocked 🔗)
+- ⛔ **Blocked on Prerequisites**: 1
 - 🟢 **Implemented**: 1 (1 verified 📜, 0 unverified)
-- 🎯 **By Tier**: 0 immediate (Tier 1), 1 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 34/34 completed (100%)
+- 🎯 **By Tier**: 0 immediate (Tier 1), 3 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 34/66 completed (51%)
+
+---
+
+## 🟡 Ready to Execute (Pending Goals)
+
+| Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| [`requests-client`](requests-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#22)` | - | Implement simple requests HTTP client over HttpURLConnection — Ship a packaged `Py2APK/stdlib/requests.py` module backed by `java.net.HttpURLCo... | `/goal goals/requests-client/goal.md` |
+| [`aiohttp-client`](aiohttp-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#23)` | Prereqs: requests-client | Implement trivial aiohttp client requests and async with — Enable trivial `aiohttp` client usage (`aiohttp.request`, `aiohttp.get`, and `ai... | `/goal goals/aiohttp-client/goal.md` |
 
 ---
 
