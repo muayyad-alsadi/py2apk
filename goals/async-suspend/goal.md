@@ -1,9 +1,11 @@
-# Goal: `await` gives its thread back (very challenging)
+# Goal: `await` gives its thread back (challenging)
 
-> **Difficulty: very challenging.** This is one of the hardest changes in
-> the compiler. The method is known, and Kotlin uses it. But it changes how
-> each `async def` is compiled, and a fault can show itself only sometimes,
-> when two threads meet. Do Phase 1 first. Stop there if it does not work.
+> **Difficulty: challenging.** It was "very challenging". Now a processor
+> of `ast-passes` writes each `async def` with `await` as a generator, so
+> the compiler uses the state machine of the generators and needs no
+> second one. A form written by hand ran on the JVM. Two parts stay hard:
+> a task that continues on another thread at the wrong moment, and
+> `await` in `finally`. Do Phase 1 first. Stop there if it does not work.
 > `async-pool` is useful without this goal.
 > See [What is hard](facts.md#what-is-hard).
 
@@ -24,6 +26,10 @@ compiler cuts each `async def` into pieces. It saves the locals in fields
 and returns. When the result is there, it jumps to the next piece. Kotlin
 does the same for `suspend`, and our compiler does it for `yield`.
 
+Here a processor of `ast-passes` writes each `await` as a `yield` of its
+`Promise`, before the compiler runs. So the code of the generators makes
+the pieces.
+
 What we get:
 
 - The ceiling of the pool cannot lead to a deadlock, also when tasks wait
@@ -40,17 +46,20 @@ tasks a turn after 10 ms. This is Phase 3 of the plan. The goal can close
 without it, if the reason is written down.
 
 This goal needs `async-pool`. The pool, the queue, and the ceiling stay.
-It also needs `generator-try-except`, because it uses the same code.
+It also needs `ast-passes`, and `generator-try-except`, which makes
+`yield` work in `try` and `except`.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
-- **Depends On**: async-pool, generator-try-except
+- **Depends On**: async-pool, ast-passes, generator-try-except
 - **Sequence**: 25
 - **Shape**: ship
 - **Tier**: roadmap
 - **Memory Protocol**: required
 
 ## Files to Touch
+- Py2APK/compiler_j/passes/__init__.py
+- Py2APK/compiler_j/passes/await_suspend.py
 - Py2APK/compiler_j/async_await.py
 - Py2APK/compiler_j/generators.py
 - Py2APK/compiler_j/comprehensions.py

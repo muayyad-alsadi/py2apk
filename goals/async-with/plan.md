@@ -40,26 +40,27 @@ The reasons and the numbers are in
       use, and write the reason in `evidence.md`.
 - [ ] Commit this phase by itself under `fix:` with `[goal: async-with]`.
 
-## Phase 2 — `async with`
+## Phase 2 — `async with`, as a processor
 
-- [ ] Register `ast.AsyncWith` in the four places that facts names.
-- [ ] Lower `async with`. Share one function with the sync form. The only
-      difference is the `await` on the enter result and on the exit
-      result.
-      - Use the existing `await` code for types. Do not write
-        `Promise.get` by hand.
-      - Outside an `async def`, the error is `async with is only
-        supported inside async def`.
-      - Give a clear error with the method name for a missing
-        `__aenter__` or `__aexit__`, a method that is not async, a wrong
-        number of parameters, a number type such as `int` for a parameter
-        of `__aexit__`, and a `Promise` with no known result type. A class
-        with only `__enter__` gets the hint `use with`. An `as` target
-        that is not a name is also an error.
-      - Without an error, ignore the result of `__aexit__`.
+- [ ] Add a processor for `ast.AsyncWith` in
+      `Py2APK/compiler_j/passes/async_with.py`, and register it in
+      `passes/__init__.py`. It writes the form of
+      [facts](facts.md#the-new-form-decided-2026-12-21). Each new node
+      gets the line of the `async with`.
+      - Outside an `async def` (`ctx.function`), the error is `async with
+        is only supported inside async def`.
       - Many items: enter from left to right, exit from right to left. If
         a later enter fails, the earlier exits run with that error.
+      - The class of the error goes to the first argument, as Phase 1
+        decides for the sync `with`. The result of `__aexit__` goes
+        through `py2apk.truth`. Without an error, it is ignored.
       - An error in `__aexit__` replaces the first error.
+      - A missing `__aenter__` or `__aexit__`, a method that is not async,
+        and a wrong number of parameters give the error of the normal
+        call check. Test that each error names the method and the line
+        of the `async with`. If the class has `__enter__`, add the hint
+        `use with` when the processor can see it.
+      - The `as` target is any target that an assignment accepts.
 - [ ] Add `tests/idioms/async_with.py`. It prints the same text on the JVM
       and on CPython: order, no `as`, many items, nested, an error that
       goes out, an error that is stopped, an error in `__aexit__`, a

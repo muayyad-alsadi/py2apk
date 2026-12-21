@@ -1,26 +1,34 @@
 # Plan: `await` gives its thread back
 
-**Very challenging.** Read [facts.md](facts.md) first, and "What is hard"
-in it. Start when `async-pool` and `generator-try-except` are done. Commit
-each phase by itself.
+**Challenging.** Read [facts.md](facts.md) first, and "What is hard" in
+it. Start when `async-pool`, `ast-passes`, and `generator-try-except` are
+done. Commit each phase by itself.
 
 ## Phase 1 — Test the hard parts first
 
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
       `await`, `generator`, and `state machine`. Record each query and its
       match count. Run `ripwire . --impact=_emit_yield` and
-      `--impact=_await_promise`.
-- [ ] Write one Jasmin class by hand with an `await` in `try`/`finally`,
-      one in `except`, and one in `f(await a(), await b())`. Run it on the
-      JVM and on Android. If this does not work, stop, and write the reason
-      in `docs/asyncio-threads.md`.
+      `--impact=_await_promise`, and `--impact=_emit_async_wrapper`.
+- [ ] Write the output of the processor by hand, in Python: an `await` in
+      `try`/`finally`, one in `except`, one in `finally`, one in
+      `async with`, and one in `f(await a(), await b())`. Compile it with
+      the compiler of today, and run it on the JVM and on Android. Write
+      no Jasmin by hand. If `yield` in `finally` cannot work, stop, and
+      write the reason in `docs/asyncio-threads.md`.
 
 ## Phase 2 — The compiler and the runtime
 
 - [ ] `Promise.then`, and a `complete` that puts the waiters in the queue.
-- [ ] `await` as a pause. Share the code for saved locals and the jump
-      table with the generators. Cover an assignment, an expression, a
-      call with two waits, a loop, a condition, `try`, `with`, `return`,
+- [ ] Add the processor `await_to_generator` in
+      `Py2APK/compiler_j/passes/await_suspend.py`, and register it last in
+      `passes/__init__.py`. Its check: an `async def` with an `await`. It
+      writes the form of [facts](facts.md#the-ast-processor). The
+      generators make the state machine; write no second one.
+- [ ] Allow `yield` in `finally` in the generators. A pause must not run
+      the `finally`.
+- [ ] Cover an assignment, an expression, a call with two waits, `and`,
+      `or`, a loop, a condition, `try`, `finally`, `async with`, `return`,
       and `gather`.
 - [ ] `async for`, `anext`, and an `await` in an async generator.
 - [ ] `asyncio.sleep` on one timer thread. If `asyncio.Lock` and

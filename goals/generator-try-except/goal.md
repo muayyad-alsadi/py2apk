@@ -49,7 +49,7 @@ closely related low-risk generator exception and state bugs:
   the test suite does not download or add a build dependency.
 
 This goal is small, and it needs no other goal. It is **not** a part of
-`async-suspend`. That goal is very challenging and may never be done.
+`async-suspend`. That goal is challenging, and it needs this goal first.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)

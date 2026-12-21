@@ -31,6 +31,43 @@ the DEX code. The compiler part does not exist yet.
   result only returns.
 - `asyncio.sleep` uses one timer thread for the full app.
 
+## The AST processor
+
+Decided and tested by hand on 2026-12-21, at commit `294e307`, OpenJDK
+25.0.5.1. A processor of `ast-passes` writes each `async def` that has an
+`await` as a generator. The compiler of today compiled this form:
+
+```python
+p = slow(a + i)          # was: total += await slow(a + i)
+if not p.is_done():
+    yield p              # the task gives its thread back
+total += p.get()         # does not block: the result is there
+```
+
+`return v` becomes `result.complete(v)` and a bare `return`.
+
+| Program | Result |
+|---|---|
+| The form above in a loop, 40 tasks on one driver thread | the same text as CPython |
+| The same, with `try`/`finally` around the `yield` | the same text as CPython |
+| The same, with `try`/`except` around the `yield` | `VerifyError`. `generator-try-except` repairs this |
+
+Not tested: `return` in `try`/`finally` after the rewrite, an async
+generator (it needs two kinds of `yield`), and a task that starts on the
+thread of its caller.
+
+- The processor runs in pass 2, children first. So `async with` is
+  already `try`/`finally` with `await` when it runs.
+- The signature does not change: `foo(a) -> Promise[int]`.
+  `_emit_async_wrapper` still makes the `Promise`. The task calls
+  `next()` of the generator in place of the body.
+- An `async def` with no `await` keeps the code of today.
+- An `await` in an expression: the processor first saves each value to
+  its left in a new local, from left to right. `and`, `or`, and
+  `x if c else y` become `if` statements, so a side that does not run is
+  not awaited.
+- The generators make the state machine. There is no second one.
+
 ## Optional: a long loop gives others a turn
 
 Not tested yet. 16 tasks that calculate for a long time can keep all 16
@@ -63,17 +100,20 @@ async def count(n: int) -> int:
 
 ## What is hard
 
-**Difficulty: very challenging.** The generators are a smaller form of this
-work. They have faults with `try`/`except` today. The goal
-`generator-try-except` repairs them, and it does not wait for this goal.
+**Difficulty: challenging.** It was "very challenging" before the AST
+processor. Now the generators make the state machine. They have faults
+with `try`/`except` today. The goal `generator-try-except` repairs them,
+and it does not wait for this goal. These parts stay hard:
 
 - **An `await` inside an expression,** such as `f(await a(), await b())`.
-  The stack must be empty at the pause. So the compiler first saves each
-  half-done value in a local, from left to right. The generators do not
-  have this, because `yield` is a statement there.
+  The stack must be empty at the pause. So the processor first saves each
+  half-done value in a local, from left to right. Then each `yield` is a
+  statement, as the generators need.
 - **An `await` in `try`, `except`, `finally`, and `with`.** The jump must
   go back into the same `try`. The saved error of an `except` or a
-  `finally` must also survive the pause.
+  `finally` must also survive the pause. `generator-try-except` refuses
+  `yield` in `finally`. This goal must add it, because `async with` puts
+  an `await` in `finally`.
 - **Faults that show only sometimes.** The next piece can start on another
   thread before the first one has returned. A normal test can pass many
   times and still miss this.

@@ -14,9 +14,11 @@ async def save(lock: asyncio.Lock, log: Log) -> None:
 
 The goal has three parts:
 
-1. Repair three faults of the sync `with`. Both forms share that code, so
-   `async with` would copy the faults.
-2. Compile `async with`, with one or more items.
+1. Repair three faults of the sync `with`. One test table checks the sync
+   and the async form, so `async with` does not copy the faults.
+2. Compile `async with`, with one or more items, as a processor of
+   `ast-passes`. It writes the block as `try`/`finally` with `await`.
+   Then the compiler sees only forms that compile now.
 3. Add `asyncio.Lock` and `asyncio.Semaphore`. Tasks run at the same time
    on threads here, so shared data needs a lock.
 
@@ -37,17 +39,19 @@ expensive thread, and `await` blocks it. This goal keeps that design:
 [docs/asyncio-threads.md](../../docs/asyncio-threads.md) has the full
 reasons.
 
-`aiohttp-client` needs this goal. This goal needs no other goal.
+`aiohttp-client` needs this goal. This goal needs `ast-passes`.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
-- **Depends On**: none
+- **Mode**: Dependent (requires prerequisite goals)
+- **Depends On**: ast-passes
 - **Sequence**: 23
 - **Shape**: ship
 - **Tier**: roadmap
 - **Memory Protocol**: required
 
 ## Files to Touch
+- Py2APK/compiler_j/passes/__init__.py
+- Py2APK/compiler_j/passes/async_with.py
 - Py2APK/compiler_j/async_await.py
 - Py2APK/compiler_j/exceptions.py
 - Py2APK/compiler_j/generators.py

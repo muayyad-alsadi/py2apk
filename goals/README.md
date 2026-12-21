@@ -27,12 +27,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 8
+- **Total Goals**: 13
 - 🟡 **Ready to Execute (Pending)**: 3 (3 independent ⚡, 0 unblocked 🔗)
-- ⛔ **Blocked on Prerequisites**: 3
+- ⛔ **Blocked on Prerequisites**: 8
 - 🟢 **Implemented**: 2 (1 verified 📜, 1 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 1 immediate (Tier 1), 6 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 60/197 completed (30%)
+- 🎯 **By Tier**: 2 immediate (Tier 1), 10 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 60/288 completed (20%)
 
 ---
 
@@ -42,9 +42,14 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | [`generator-try-except`](generator-try-except/goal.md) | `🎯 Immediate` | `🚢 SHIP ⚡ Independent (#20)` | - | Repair `try`/`except` in a generator — A generator with `try`/`except` does not work today. The compiler stops with a `... | `/goal goals/generator-try-except/goal.md` |
 | [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#21)` | - | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
-| [`async-with`](async-with/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#23)` | - | Compile async with, and add asyncio.Lock and Semaphore — Compile `async with` in `Py2APK/compiler_j`, for any class with an async `__aent... | `/goal goals/async-with/goal.md` |
+| [`ast-passes`](ast-passes/goal.md) | `🎯 Immediate` | `🚢 SHIP ⚡ Independent (#22)` | - | Two AST passes, with processors that anyone can add — Many forms of Python do not compile today. Most of them can be written as a simp... | `/goal goals/ast-passes/goal.md` |
+| [`async-with`](async-with/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#23)` | Prereqs: ast-passes | Compile async with, and add asyncio.Lock and Semaphore — Compile `async with` in `Py2APK/compiler_j`, for any class with an async `__aent... | `/goal goals/async-with/goal.md` |
+| [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool, ast-passes, generator-try-except | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
+| [`closures`](closures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#27)` | Prereqs: ast-passes | Functions in functions, nonlocal, global, and generator values — These forms do not compile today. Processors of `ast-passes` move each one to th... | `/goal goals/closures/goal.md` |
+| [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#28)` | Prereqs: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
+| [`text-formats`](text-formats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#29)` | Prereqs: ast-passes | `str.format`, `format()`, and more `%` forms, as f-strings — f-strings compile now, with the full format mini-language. These other forms do ... | `/goal goals/text-formats/goal.md` |
+| [`typed-rewrites`](typed-rewrites/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#30)` | Prereqs: ast-passes | Property setter, set operators, and slice assignment — These forms do not compile today. Each one becomes a method call or a helper cal... | `/goal goals/typed-rewrites/goal.md` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#24)` | Prereqs: async-pool, async-with | Implement an aiohttp client on top of requests — Make normal `aiohttp` client code compile, and run on the JVM and on Android. Th... | `/goal goals/aiohttp-client/goal.md` |
-| [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool, generator-try-except | `await` gives its thread back (very challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
 | [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP ⛔ Blocked (#26)` | Prereqs: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |
 
 ---

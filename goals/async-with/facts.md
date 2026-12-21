@@ -41,6 +41,37 @@ OpenJDK 25.0.5.1. No probe ran on an Android device.
 - `asyncio` has no `Lock` and no `Semaphore` now.
 - `Py2APK/stdlib/asyncio.py` needs no new file in `pyproject.toml`.
 
+## The new form (decided 2026-12-21)
+
+`async with` becomes a processor of `ast-passes`. The compiler never sees
+`ast.AsyncWith`, so the four places above need no change. The processor
+writes the full form of PEP 343, with `await`:
+
+```python
+mgr = EXPR
+target = await mgr.__aenter__()
+ok = True
+try:
+    BLOCK
+except BaseException as e:
+    ok = False
+    if not py2apk.truth(await mgr.__aexit__(<class of e>, e, e)):
+        raise
+finally:
+    if ok:
+        await mgr.__aexit__(None, None, None)
+```
+
+- `finally` runs the exit for `return`, `break`, and `continue`. The
+  short form in PEP 492 uses `else`, which these skip. Do not use it.
+- `mgr` and `ok` come from `ctx.new_name`.
+- Many items: one form in the other, from left to right.
+- The sync `with` does not share this code now. The three faults of
+  `_emit_exit` do not go into `async with`. The same test table checks
+  both forms.
+- `await` in `finally` blocks a thread now, which is correct. For
+  `async-suspend`, it is a `yield` in `finally`. That goal must add it.
+
 ## Why our asyncio uses real threads
 
 The full record, with the numbers and four options, is in
