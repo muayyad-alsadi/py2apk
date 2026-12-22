@@ -26,6 +26,9 @@ jasmin-snapshot out=".py2apk/jasmin-baseline.json":
     from contextlib import redirect_stderr, redirect_stdout
     from pathlib import Path
     sys.path.insert(0, "tests")
+    sys.path.insert(0, ".")
+    import Py2APK
+    print(f"Using Py2APK from {Py2APK.__file__}")
     from test_templates_compile import _template_names, create_template
     from Py2APK.cli_compile import compile_project
 
@@ -85,6 +88,9 @@ jasmin-diff baseline=".py2apk/jasmin-baseline.json" allow="":
     from contextlib import redirect_stderr, redirect_stdout
     from pathlib import Path
     sys.path.insert(0, "tests")
+    sys.path.insert(0, ".")
+    import Py2APK
+    print(f"Using Py2APK from {Py2APK.__file__}")
     from test_templates_compile import _template_names, create_template
     from Py2APK.cli_compile import compile_project
 
