@@ -25,6 +25,7 @@ py2apk = "Py2APK.cli:main"
 packages = [
     "Py2APK",
     "Py2APK.compiler_j",
+    "Py2APK.compiler_j.passes",
     "Py2APK.stdlib",
     "Py2APK.stdlib.requests",
     "Py2APK.stdlib.urllib",
