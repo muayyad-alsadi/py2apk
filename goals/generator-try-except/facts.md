@@ -171,3 +171,5 @@ Found by reading `Py2APK/compiler_j/base.py`,
 ## Git Pin Points
 - goal created: `a84d388`
 - goal claimed: `0dd1647`
+- goal first verification passed: `a982b82`
+- goal last verification passed: `a982b82`
