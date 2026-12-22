@@ -8,6 +8,7 @@ from functools import partial
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.comprehensions import _listed
 from Py2APK.compiler_j.containers import GROW_METHODS
 from Py2APK.compiler_j.generic import (
     _OBJECT,
@@ -56,9 +57,17 @@ def _captured_names(node: ast.Lambda) -> set[str]:
 
 
 def _changed_names(node: ast.AST) -> set[str]:
-    """Return the lists that ``xs += ...`` or ``del xs[i]`` changes."""
+    """Return the lists that ``xs += ...``, ``xs[i:j] = ...``, or ``del xs[i]`` changes."""
     if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
         return {node.target.id}
+    if isinstance(node, ast.Assign):
+        return {
+            target.value.id
+            for target in node.targets
+            if isinstance(target, ast.Subscript)
+            and isinstance(target.slice, ast.Slice)
+            and isinstance(target.value, ast.Name)
+        }
     if not isinstance(node, ast.Delete):
         return set()
     return {
@@ -161,7 +170,8 @@ class _CollectionsMixin(_CompilerBase):
 
     def _subscript_store(self, target: ast.Subscript, value: ast.expr) -> None:
         if isinstance(target.slice, ast.Slice):
-            raise self.error(target, "a slice is only supported as a for iterable")
+            self._slice_store(target, target.slice, value)
+            return
         if self._dict_store(target, value):
             return
         sequence = self._type_of(target.value)
@@ -191,6 +201,56 @@ class _CollectionsMixin(_CompilerBase):
             f"invokevirtual {_ARRAY_LIST_OWNER}/set(ILjava/lang/Object;)Ljava/lang/Object;"
         )
         self._instruction("pop")
+
+    def _slice_store(
+        self, target: ast.Subscript, bounds: ast.Slice, value: ast.expr
+    ) -> None:
+        sequence = self._type_of(target.value)
+        if sequence == "[B":
+            raise self.error(target, "a slice is only supported as a for iterable")
+        if _tuple_items(sequence) is not None:
+            raise self.error(target, "a tuple does not support item assignment")
+        if sequence.startswith("["):
+            raise self.error(target, "this list is an array and cannot be changed")
+        element = _list_element(sequence)
+        if element is None:
+            raise self.error(target, "slice assignment needs a list")
+        if bounds.step is not None:
+            raise self.error(bounds.step, "stepped slice assignment is unsupported")
+        if bounds.lower is not None and self._type_of(bounds.lower) != "I":
+            raise self.error(bounds.lower, "slice bound must be int")
+        if bounds.upper is not None and self._type_of(bounds.upper) != "I":
+            raise self.error(bounds.upper, "slice bound must be int")
+        if not _is_empty_container(value):
+            rhs_type = self._type_of(value)
+            rhs_element = self._sequence_element(rhs_type)
+            if rhs_element is None or rhs_type in {"[B", _STRING}:
+                raise self.error(value, "slice assignment needs a list")
+            if rhs_element != element and not self._compatible(rhs_element, element):
+                raise self.error(
+                    value, f"element type {rhs_element} does not match {element}"
+                )
+        _ = self._expression(target.value)
+        if bounds.lower is None:
+            self._instruction("iconst_0")
+            self._instruction("iconst_0")
+        else:
+            _ = self._expression(bounds.lower)
+            self._instruction("iconst_1")
+        if bounds.upper is None:
+            self._instruction("iconst_0")
+            self._instruction("iconst_0")
+        else:
+            _ = self._expression(bounds.upper)
+            self._instruction("iconst_1")
+        if _is_empty_container(value) or _list_element(self._type_of(value)) is not None:
+            self._emit_as(value, _grown_list(element))
+        else:
+            _ = self._expression(_listed(value))
+        self._instruction(
+            "invokestatic py2apk/list_slice_assign"
+            "(Ljava/util/ArrayList;IIIILjava/util/Collection;)V"
+        )
 
     def _type_of_subscript(self, node: ast.Subscript) -> str:
         if isinstance(node.slice, ast.Slice):

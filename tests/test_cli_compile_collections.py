@@ -272,12 +272,13 @@ class SliceValueTests(unittest.TestCase):
         self.assertIn("if_icmple", jasmin)
         self.assertNotIn("copyOfRange", jasmin)
 
-    def test_slice_store_stays_rejected(self) -> None:
-        with self.assertRaises(JasminCompilerError) as raised:
-            _compiled_class(_collection_source("items = [1, 2, 3]\nxs = [4, 5]\nitems[1:3] = xs"))
-        self.assertIn(
-            "a slice is only supported as a for iterable", str(raised.exception)
+    def test_slice_store_lowers_on_grown_list(self) -> None:
+        jasmin = _compiled_class(
+            _collection_source("items = [1, 2, 3]\nxs = [4, 5]\nitems[1:3] = xs"),
+            collections=True,
         )
+        self.assertIn("new java/util/ArrayList", jasmin)
+        self.assertIn("py2apk/list_slice_assign", jasmin)
 
     def test_hashset_slice_is_rejected(self) -> None:
         with self.assertRaises(JasminCompilerError) as raised:

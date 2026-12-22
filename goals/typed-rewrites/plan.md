@@ -71,15 +71,15 @@ Commit each phase by itself so every step stays reversible.
 
 ## Phase 4 — Slice assignment and slice deletion
 
-- [ ] Mark slice-assigned local lists and list fields as grown in
+- [x] Mark slice-assigned local lists and list fields as grown in
       `_changed_names` / `_classify_lists` (`collections.py:775`) and
       `_grown_fields` (`infer.py:590`), so local `items = [1, 2, 3]`
       compiles as `ArrayList`.
-- [ ] Add the in-place slice-assignment helper in
+- [x] Add the in-place slice-assignment helper in
       `Py2APK/stdlib/py2apk.py` (reusing `slice_start` and `slice_stop`,
       copying the RHS first for self-slice safety), then run
       `touch Py2APK/stdlib`.
-- [ ] Lower `del items[i:j]` to `items[i:j] = []` in
+- [x] Lower `del items[i:j]` to `items[i:j] = []` in
       `lower_del_subscript` (or the writer). Reject stepped slice
       assignment (`step != None`), `bytes`, and fixed arrays with clear
       errors at the user's line. Update

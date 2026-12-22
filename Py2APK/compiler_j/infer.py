@@ -615,6 +615,14 @@ def _grown_fields(tree: ast.Module) -> set[str]:
         elif isinstance(item, ast.Assign | ast.AnnAssign):
             empty = item.value is not None and _is_empty_container(item.value)
             first = item.targets[0] if isinstance(item, ast.Assign) else item.target
+            if isinstance(item, ast.Assign):
+                for target in item.targets:
+                    if (
+                        isinstance(target, ast.Subscript)
+                        and isinstance(target.slice, ast.Slice)
+                        and isinstance(target.value, ast.Attribute)
+                    ):
+                        found.add(target.value.attr)
             place = first if empty else None
         if isinstance(place, ast.Attribute):
             found.add(place.attr)

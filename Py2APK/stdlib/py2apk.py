@@ -214,6 +214,31 @@ def list_insert(items: ArrayList, index: int, value: Object) -> None:
     items.add(at, value)
 
 
+def list_slice_assign(
+    items: ArrayList,
+    start: int,
+    has_start: int,
+    stop: int,
+    has_stop: int,
+    values: Collection,
+) -> None:
+    copy = ArrayList(values)
+    length = items.size()
+    lo = slice_start(length, start, 1, has_start)
+    hi = slice_stop(length, stop, 1, has_stop)
+    if hi < lo:
+        hi = lo
+    tail = ArrayList()
+    index = hi
+    while index < length:
+        tail.add(items.get(index))
+        index = index + 1
+    while items.size() > lo:
+        items.remove(items.size() - 1)
+    items.addAll(copy)
+    items.addAll(tail)
+
+
 def list_index(items: ArrayList, value: Object) -> int:
     found = items.indexOf(value)
     if found < 0:

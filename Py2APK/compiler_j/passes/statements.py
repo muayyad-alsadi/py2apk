@@ -128,10 +128,7 @@ def is_del_subscript(node: ast.AST, ctx: Ctx) -> bool:
     _ = ctx
     if not isinstance(node, ast.Delete):
         return False
-    return any(
-        isinstance(target, ast.Subscript) and not isinstance(target.slice, ast.Slice)
-        for target in node.targets
-    )
+    return any(isinstance(target, ast.Subscript) for target in node.targets)
 
 
 def lower_del_subscript(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
@@ -140,9 +137,12 @@ def lower_del_subscript(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
         return node
     stmts: list[ast.stmt] = []
     for target in node.targets:
-        if isinstance(target, ast.Subscript) and not isinstance(
+        if isinstance(target, ast.Subscript) and isinstance(
             target.slice, ast.Slice
         ):
+            store_target = ast.Subscript(target.value, target.slice, ast.Store())
+            stmts.append(ast.Assign([store_target], ast.List([], ast.Load())))
+        elif isinstance(target, ast.Subscript):
             method = ast.Attribute(target.value, "pop", ast.Load())
             stmts.append(ast.Expr(ast.Call(method, [target.slice], [])))
         else:
