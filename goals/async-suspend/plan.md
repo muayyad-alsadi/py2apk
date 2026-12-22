@@ -21,10 +21,9 @@ done. Commit each phase by itself.
 
 - [ ] `Promise.then`, and a `complete` that puts the waiters in the queue.
 - [ ] Add `ctx.before(stmt)` to `Py2APK/compiler_j/passes/__init__.py`
-      (if not already added by `typed-rewrites`) with an explicit
-      unconditional-position guard (`ctx.can_hold` is `False` inside
-      `BoolOp` RHS, `IfExp`, `While.test`, comprehensions, and lambdas)
-      and deterministic insertion order.
+      with an explicit unconditional-position guard (`ctx.can_hold` is
+      `False` inside `BoolOp` RHS, `IfExp`, `While.test`,
+      comprehensions, and lambdas) and deterministic insertion order.
 - [ ] Add the processor `await_to_generator` in
       `Py2APK/compiler_j/passes/await_suspend.py`, and register it last in
       `passes/__init__.py`. Its check: an `async def` with an `await`. It

@@ -27,12 +27,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 20
-- 🟡 **Ready to Execute (Pending)**: 13 (6 independent ⚡, 7 unblocked 🔗)
+- **Total Goals**: 23
+- 🟡 **Ready to Execute (Pending)**: 16 (9 independent ⚡, 7 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 3
 - 🟢 **Implemented**: 4 (1 verified 📜, 3 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 2 immediate (Tier 1), 17 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 112/370 completed (30%)
+- 🎯 **By Tier**: 2 immediate (Tier 1), 20 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 112/394 completed (28%)
 
 ---
 
@@ -46,11 +46,14 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`try-loop-local-reset`](try-loop-local-reset/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#34)` | - | Stop _run_body from resetting try-born locals in loops — Fix silent wrong output in ordinary functions where _run_body/_define_born reset... | `/goal goals/try-loop-local-reset/goal.md` |
 | [`builtin-next`](builtin-next/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#35)` | - | Support next(it) and next(it, default) builtin — Implement Python's sync next(iterator) and next(iterator, default) builtin for i... | `/goal goals/builtin-next/goal.md` |
 | [`keyerror-message`](keyerror-message/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#36)` | - | Support KeyError(msg) with a message argument — Allow raising KeyError(msg) with a message argument (matching CPython formatting... | `/goal goals/keyerror-message/goal.md` |
+| [`list-iadd-inplace`](list-iadd-inplace/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#38)` | - | Mutate lists in place for a += b instead of rebinding — Fix silent aliasing bug where b = a; a += [2] leaves b unchanged on the JVM (pri... | `/goal goals/list-iadd-inplace/goal.md` |
+| [`set-comparisons`](set-comparisons/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#39)` | - | Support set comparison operators <=, <, >=, > — Support subset and superset comparisons (a <= b, a < b, a >= b, a > b) on sets m... | `/goal goals/set-comparisons/goal.md` |
+| [`dict-merge-op`](dict-merge-op/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#40)` | - | Support dict merge operators d1 | d2 and d1 |= d2 — Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) instead... | `/goal goals/dict-merge-op/goal.md` |
 | [`async-with`](async-with/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#23)` | Deps met: ast-passes | Compile async with, and add asyncio.Lock and Semaphore — Compile `async with` in `Py2APK/compiler_j`, for any class with an async `__aent... | `/goal goals/async-with/goal.md` |
 | [`closures`](closures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#27)` | Deps met: ast-passes | Functions in functions, nonlocal, global, and generator values — These forms do not compile today. Processors of `ast-passes` move each one to th... | `/goal goals/closures/goal.md` |
 | [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
 | [`text-formats`](text-formats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#29)` | Deps met: ast-passes | `str.format`, `format()`, and more `%` forms, as f-strings — f-strings compile now, with the full format mini-language. These other forms do ... | `/goal goals/text-formats/goal.md` |
-| [`typed-rewrites`](typed-rewrites/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#30)` | Deps met: ast-passes | Property setter, set operators, and slice assignment — These forms do not compile today. Each one becomes a method call or a helper cal... | `/goal goals/typed-rewrites/goal.md` |
+| [`typed-rewrites`](typed-rewrites/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#30)` | Deps met: ast-passes | Property setter, in-place set operators, and slice assignment — These forms either fail to compile today or compile with silent wrong output. Ea... | `/goal goals/typed-rewrites/goal.md` |
 | [`writer-scans`](writer-scans/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#31)` | Deps met: ast-passes, generator-try-except | The scans of the Jasmin writer move to pass 2 — Before the Jasmin writer writes a function, it scans the function several times.... | `/goal goals/writer-scans/goal.md` |
 | [`generator-close`](generator-close/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#37)` | Deps met: generator-try-except | Support generator close() and consumer early-break cleanup — Run a generator's active finally and with cleanup when close() is called or when... | `/goal goals/generator-close/goal.md` |
 | [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
