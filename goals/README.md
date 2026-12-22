@@ -27,12 +27,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 14
-- 🟡 **Ready to Execute (Pending)**: 3 (3 independent ⚡, 0 unblocked 🔗)
+- **Total Goals**: 16
+- 🟡 **Ready to Execute (Pending)**: 5 (5 independent ⚡, 0 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 9
 - 🟢 **Implemented**: 2 (1 verified 📜, 1 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 2 immediate (Tier 1), 11 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 60/319 completed (18%)
+- 🎯 **By Tier**: 2 immediate (Tier 1), 13 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 60/336 completed (17%)
 
 ---
 
@@ -43,6 +43,8 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`generator-try-except`](generator-try-except/goal.md) | `🎯 Immediate` | `🚢 SHIP ⚡ Independent (#20)` | - | Repair `try`/`except` in a generator — A generator with `try`/`except` does not work today. The compiler stops with a `... | `/goal goals/generator-try-except/goal.md` |
 | [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#21)` | - | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
 | [`ast-passes`](ast-passes/goal.md) | `🎯 Immediate` | `🚢 SHIP ⚡ Independent (#22)` | - | Two AST passes, with processors that anyone can add — The Jasmin writer rewrites some forms of Python into simpler Python while it wri... | `/goal goals/ast-passes/goal.md` |
+| [`math-special-floats`](math-special-floats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#32)` | - | Support math.inf, math.nan, and float('inf')/'nan' — Emit valid Jasmin bytecode for IEEE 754 infinity and NaN constants (math.inf, ma... | `/goal goals/math-special-floats/goal.md` |
+| [`print-eval-order`](print-eval-order/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#33)` | - | Evaluate all print() arguments before printing — Fix print(1, f(2)) printing earlier arguments before calling later ones so outpu... | `/goal goals/print-eval-order/goal.md` |
 | [`async-with`](async-with/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#23)` | Prereqs: ast-passes | Compile async with, and add asyncio.Lock and Semaphore — Compile `async with` in `Py2APK/compiler_j`, for any class with an async `__aent... | `/goal goals/async-with/goal.md` |
 | [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool, ast-passes, generator-try-except | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
 | [`closures`](closures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#27)` | Prereqs: ast-passes | Functions in functions, nonlocal, global, and generator values — These forms do not compile today. Processors of `ast-passes` move each one to th... | `/goal goals/closures/goal.md` |

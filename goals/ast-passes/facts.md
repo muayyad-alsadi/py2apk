@@ -155,7 +155,8 @@ grows. So it always ends. The scans of the writer are the goal
 - `async with`, `await`, and the other goals in [goal.md](goal.md). Each
   adds the parts of `Ctx` it needs (`ctx.add_top_level`, `ctx.project`,
   etc.).
-- `math.inf` and `math.nan` constants (need bytecode fixes in the writer).
+- `math.inf` and `math.nan` constants: tracked in
+  [math-special-floats](../math-special-floats/goal.md).
 - The scans of the writer: `writer-scans`.
 - `zip`, `sum` and `any` over a generator, and `-x`: `typed-rewrites`.
 

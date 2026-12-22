@@ -34,8 +34,12 @@ Required. Follow the choice of Phase 1.
 - [ ] If Phase 1 chose processors: move `zip`, then `sum` and the others
       over a generator, then `-x`, one at a time, to `passes/typed.py`.
       A loop that stops early (`any`, `all`) uses `ctx.before` and
-      `break`. After each move, the compare script shows no change, and
-      the old code leaves the writer.
+      `break`. If `async-suspend` has not yet added `ctx.before(stmt)`
+      to `Py2APK/compiler_j/passes/__init__.py`, add it here with an
+      unconditional-position guard (`ctx.can_hold` is `False` inside
+      `BoolOp` RHS, `IfExp`, `While.test`, comprehensions, and lambdas),
+      and keep lazy-position `any`/`all` safe. After each move, the
+      compare script shows no change, and the old code leaves the writer.
 - [ ] If Phase 1 chose the writer: they stay. Write the reason for each
       one in `evidence.md`.
 
