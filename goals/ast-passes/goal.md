@@ -12,41 +12,43 @@ the place for processors, and gives it real users at once.
 register_processor("chained_in", is_chained_in, lower_chained_in)
 ```
 
-- `name`: shows in error messages and in tests. A test can turn one
-  processor off.
-- `is_applicable(node) -> bool`: a quick check of one node. For most nodes
-  it returns `False`.
+- `name`: unique name. It shows in error messages and in tests. A test can
+  turn one processor off with `processor_off(name)` or `disabled`.
+- `is_applicable(node, ctx) -> bool`: a quick check of one node and the
+  current traversal context. For most nodes it returns `False`.
 - `process(node, ctx) -> node | list[stmt]`: returns the new form.
 
-**The number of walks of the tree is always 2, also with 1000
-processors.**
+**Pass 2 is always one walk of the tree, also with 1000 processors.**
 
 | Pass | What it does |
 |---|---|
 | 1 | `infer_types`, as now. It writes the types into the tree. |
 | 2 | One walk, children first. On each node, run each processor whose check is true, in the order of registration. |
 
-What this goal puts in pass 2:
+What this goal puts in pass 2 (plus one companion import fix):
 
 1. **The rewrites of `rewrite_calls`.** It is a second walk now. Its
-   rewrites become processors, so the count stays at 2.
-2. **Seven rewrites that move out of the Jasmin writer.** They already
+   rewrites become processors, so pass 2 stays one walk. This also adds
+   two one-line call expansions: `dict(gen)` and `xs.extend(gen)`.
+2. **Six rewrites that move out of the Jasmin writer.** They already
    work and have tests. Each one builds Python syntax and needs no type:
-   `match`, `assert`, `print(*items)`, `for a, b in rows`, `a[i] += v`,
-   `del d[k]`, and `divmod(a, b)`.
+   `match`, `assert`, `print(*items)`, `a[i] += v` (subscript and
+   attribute targets), `del d[k]`, and `divmod(a, b)`.
 3. **Five small forms that fail today** ([facts](facts.md#measured)):
 
 ```python
-print(1 < x in items)            # a chain with `in`
-print(0, *items)                 # a value before the starred list
-print(list(map(add, a, b)))      # map with two lists
-print(list(filter(None, items))) # filter with None
-from math import pi              # a name from math
+print(1 < x in items)              # a chain with `in` or `not in`
+print(0, *items, 9)                # any mix of plain and starred args
+print(list(map(add, a, b, c)))     # map with 2+ lists (and lambdas)
+print(list(filter(None, items)))   # filter with None
+from math import pi, e             # math constants (in _bind_math_from_import)
 ```
 
-The context of a processor has only what these users need:
-`ctx.new_name` and `ctx.before`. Each later goal adds the part that it
-needs, when it needs it.
+The context of a processor (`Ctx`) has only what these users need:
+`ctx.new_name`, `ctx.in_async_function`, and `ctx.error(node, msg)`.
+Statement-level rewrites return `list[stmt]` instead of hoisting with
+`ctx.before`; `async-suspend` will add `ctx.before` with explicit
+evaluation-order guards when it needs it.
 
 These goals add more processors, and they need this goal:
 `async-with`, `async-suspend`, `closures`, `call-forms`, `text-formats`,
@@ -69,15 +71,17 @@ These goals add more processors, and they need this goal:
 - Py2APK/compiler_j/compiler.py
 - Py2APK/compiler_j/builtins.py
 - Py2APK/compiler_j/places.py
-- Py2APK/compiler_j/loops.py
 - Py2APK/compiler_j/module.py
 - Py2APK/compiler_j/containers.py
+- justfile
 - tests/test_ast_passes.py
+- tests/test_pythonic_types.py
 - tests/idioms/ast_sugar.py
 - docs/ast-passes.md
 - docs/README.md
 - docs/covered.md
 - docs/not-covered.md
+- README.md
 - AGENTS.md
 
 ## References

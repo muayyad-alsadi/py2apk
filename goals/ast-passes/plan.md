@@ -1,85 +1,150 @@
 # Plan: Two AST passes, with processors that anyone can add
 
-Read [facts.md](facts.md) first, and the ten rules in it.
+Read [facts.md](facts.md) first, and the eleven rules in it.
 
-## Phase 1 — Tests first
+## Phase 1 — Tests and baseline first
 
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
       `NodeTransformer`, `rewrite_calls`, and `AST pass`. Record each
       query and its match count. Run `ripwire . --impact=` for
       `rewrite_calls`, `infer_types`, `compile_py2j`, `_hold_value`, and
-      each function in the table "Rewrites inside the Jasmin writer".
-- [ ] Before any change, save the Jasmin text of each file in
-      `tests/idioms` and of each template in a scratch folder. Write a
-      small script that makes the names of temporaries equal, then
-      compares. This is the check for "no change".
-- [ ] Add `tests/idioms/ast_sugar.py` with the five new forms. It fails
-      now.
-- [ ] Add `tests/test_ast_passes.py`. One table: source in, source out
-      (`ast.unparse`). Add rows that must not change: `1 < x < 3`,
-      `map(f, a)`, `filter(f, items)`, `del name`, and a `match` with a
-      pattern that the writer refuses now.
+      each function in the table "Rewrites moving out of the Jasmin
+      writer".
+- [ ] Add a `just` recipe (e.g. `just jasmin-snapshot` / `just jasmin-diff`)
+      that compiles all `tests/idioms` and templates (using helpers from
+      `tests/test_templates_compile.py`), normalizes temporary names,
+      and diffs against a saved baseline with an explicit allowlist for
+      known diffs (`assert`, etc.). Record the baseline before any code
+      change, and measure Pass 2 (`rewrite_calls`) baseline time on
+      `kitchensink` (median of 10 runs).
+- [ ] Add `tests/idioms/ast_sugar.py` with the five new forms (including
+      mixed-type `print(0, *items, 9)`, `print(*a, *b)`, chained `in`
+      and `not in` with side-effect middle operand, `map` with 2, 3, and
+      4 lists + a `lambda`, `filter(None, items)`, `from math import pi,
+      e, tau` + `as` alias + local shadowing, `dict(gen)`, and
+      `xs.extend(gen)`). It fails now.
+- [ ] Add `tests/test_ast_passes.py` with:
+      - a source-in / source-out table (`ast.dump` or normalized
+        `ast.unparse`, since `$` names cannot be re-parsed);
+      - negative rows that must not change: `1 < x < 3`, `map(f, a)`,
+        `filter(f, items)`, `del name`, `for a, b in rows`,
+        `for i, x in enumerate(rows)`, `async def` with `yield from`,
+        and an unsupported `match` pattern;
+      - an AST validator checking that every node has `lineno` and valid
+        `Load`/`Store` contexts, with no shared AST node references.
 
 ## Phase 2 — The two passes
 
-- [ ] Add `Py2APK/compiler_j/passes/__init__.py` with
-      `register_processor(name, is_applicable, process)`, a `Ctx` with
-      `new_name` and `before` (rules 8 and 9), and `lower(tree)`. `lower`
-      runs `infer_types`, then one walk. The walk visits the children
-      first. Then it runs each processor whose check is true, in order. A
-      list result ends the loop for that node. It ends with
-      `ast.fix_missing_locations`.
+- [ ] Add `Py2APK/compiler_j/passes/__init__.py` with:
+      - `register_processor(name, is_applicable, process)` rejecting
+        duplicate names;
+      - `processor_off(name)` context manager (and `disabled: Collection[str] = ()`
+        parameter on `lower`) so tests never leak global state;
+      - `Ctx` with `new_name(prefix)` (reset per `lower` call),
+        `in_async_function: bool` (maintained on the traversal stack),
+        and `error(node, msg)` (includes processor name, source path,
+        and user line);
+      - `lower(tree, *, source=None, disabled=())` running `infer_types`,
+        then one children-first walk. On each node, run applicable
+        processors in registration order. A `list[stmt]` result is valid
+        only in a statement list and ends the loop for that node. New
+        descendants are not revisited. Stamp locations on new subtrees
+        only (no whole-tree `ast.fix_missing_locations`).
 - [ ] Call `lower` in `compile_py2j`.
-- [ ] Move each rewrite of `_PythonCalls` to a processor in
-      `passes/calls.py`. Remove `rewrite_calls` when it has no caller. The
-      check of Phase 1 shows no change.
-- [ ] Test the rules: a second pass 2 changes nothing on each program of
-      `tests/idioms`. An error in a new form names the user's line. A
-      processor that is turned off in a test gives the old result again.
+- [ ] Move each rewrite of `_PythonCalls` to processors in
+      `passes/calls.py`, keeping the exact relative order (e.g.
+      `_replace_builtin_key` before container rewrites) and using
+      `ctx.in_async_function` for `yield from`. Add the two one-line
+      expansions (`dict(gen)` in `_made_container` and `xs.extend(gen)`
+      in `_reads_all_items`). Remove `rewrite_calls` when it has no
+      caller. Verify the Phase 1 Jasmin check shows no change.
+- [ ] Test the rules on day one:
+      - idempotence: a second pass 2 changes nothing (`ast.dump` equal)
+        on every file in `tests/idioms`, every template, and every table
+        row;
+      - errors include the processor name and user line;
+      - duplicate processor registration raises an error;
+      - `processor_off(name)` restores the old behavior and cleans up;
+      - order meta-test verifies registration order in
+        `passes/__init__.py`.
 
-## Phase 3 — Move seven rewrites out of the writer
+## Phase 3 — Move six rewrites out of the writer
 
-All in `passes/statements.py`. Move one rewrite at a time. After each
-one, run the check of Phase 1, then remove the old code from the writer.
+All in `passes/statements.py`. Move and register one rewrite at a time
+in `passes/__init__.py`. After each move, run the Phase 1 Jasmin diff
+and affected tests (`ripwire . --affected=<file>`), then remove the
+replaced code from the writer. Consider committing after Phase 3 under
+`refactor:`.
 
-- [ ] `match` (`_match_statement`, `_pattern_test`). A subject that is not
-      a name goes to `ctx.before`.
-- [ ] `assert` becomes `if not x: raise AssertionError(m)`. The program
-      output stays the same. Write the Jasmin change in `evidence.md`.
-- [ ] `print(*items)` (`_spread_print`).
-- [ ] `for a, b in rows` (`_for_unpacked`).
-- [ ] `a[i] += v` and `a.b.c += v` (`_augmented_assign`). `a` and `i` go
-      to `ctx.before` when they are not names.
-- [ ] `del d[k]` (`_delete_statement`). `del name` stays in the writer.
-- [ ] `divmod(a, b)` (`_divmod_call`). `a` and `b` go to `ctx.before`
-      when they are not names.
+- [ ] `match` (`_match_statement`, `_pattern_test`). Return `list[stmt]`
+      to hold a non-`Name` subject. Copy repeated nodes cleanly.
+- [ ] `del d[k]` (`_delete_statement`). Handle multi-target `del x, d[k]`
+      by returning `list[stmt]` splitting `del x` and `d.pop(k)`. Keep
+      `del name` in the writer. Verify `_classify_lists` still marks
+      `del xs[i]` as grown.
+- [ ] `assert`: lower `assert x` to `if not x: raise AssertionError()`
+      and `assert x, m` to `if not x: raise AssertionError(str(m))`.
+      Test no-message, string, int, bool, `None`, and list messages on
+      JVM vs CPython. Allowlist and record the Jasmin change in
+      `evidence.md`, then re-baseline.
+- [ ] `a[i] += v` and `a.b.c += v` (`_augmented_assign`). Return
+      `list[stmt]` to hold non-`Name` receiver/index. Use `ast.Load()`
+      on `BinOp.left` and `copy.deepcopy` where reused. Skip `ast.Slice`.
+      Keep `Name` handling in `module.py` (used by `sum()` at
+      `builtins.py:280`). Allowlist any temp-count Jasmin diff in
+      `evidence.md`.
+- [ ] `print(*items)` (`_spread_print`). Emit the final `sep.join(...)`
+      form directly.
+- [ ] `divmod(a, b)` (`_divmod_call`). Lower to
+      `(($h1 := a) // ($h2 := b), $h1 % $h2)` (omitting `:=` for plain
+      `Name`/`Constant` args). Test inside `while` tests, `and`/`or`,
+      `IfExp`, comprehensions, and lambdas to prove exact evaluation
+      count and order.
 
 ## Phase 4 — Five new forms
 
-All in `passes/sugar.py`.
+Processors in `passes/sugar.py` (registered in `passes/__init__.py`),
+plus one companion binding in `module.py`.
 
-- [ ] `a < b in c` becomes `a < b and b in c`. If `b` is not a name or a
-      constant, use `:=`, so `b` runs one time. Change only a chain that
-      has `in` or `not in`.
-- [ ] `print(a, *items)` becomes `print(*[a, *items])`. Keep `sep=` and
-      `end=`. Register it before the `print(*items)` processor.
-- [ ] `map(f, a, b)` becomes `[f(x, y) for x, y in zip(a, b)]`, with
-      names from `ctx.new_name`. Use the same form for three lists.
-- [ ] `filter(None, items)` becomes `[x for x in items if x]`.
-- [ ] `from math import pi` becomes `import math`, and each use of `pi`
-      becomes `math.pi`. Do this for each name `X` where `math.X`
-      compiles now. Other names keep their error.
+- [ ] `a < b in c` (any comparison chain containing `in` or `not in`,
+      including `not in` and chains of length 3+): lower to `and`-joined
+      comparisons. For any non-`Name`/non-`Constant` intermediate value,
+      bind `($h := expr)` inline in the left comparison so it runs once
+      and preserves short-circuiting. Leave chains without `in`/`not in`
+      unchanged.
+- [ ] `print(a, *items, ...)`: generalize the unified `print` processor
+      to handle any mix of plain and starred args (`print(0, *items)`,
+      `print(*a, *b)`, `print(a, *items, b)`), emitting
+      `print(sep.join([str(a)] + [str($x) for $x in items]), end=...)`
+      directly in final form (no unlowered starred list). Keep `sep=`
+      and `end=`, and reject unsupported keywords. Move
+      `print(1, *[2, 3])` out of `_REJECTED` in
+      `tests/test_pythonic_types.py`.
+- [ ] `map(f, a, b, ...)`: lower any `N >= 2` sequences to
+      `[f($x1, $x2, ...) for $x1, $x2, ... in zip(a, b, ...)]`. When `f`
+      is an `ast.Lambda`, inline its body using its parameter names.
+      Test 2, 3, and 4 sequences, empty and unequal lengths, side effects,
+      and lambdas.
+- [ ] `filter(None, items)`: lower to `[$x for $x in items if $x]`.
+- [ ] `from math import pi, e, tau` (and `as` aliases): bind math
+      constants in `_bind_math_from_import` (`module.py:993`) rather
+      than walking the module in pass 2, so mixed imports (`from math
+      import pi, sqrt`), function-scope imports, and local/parameter
+      shadowing all work without breaking rules 3 and 4. Keep errors for
+      unknown names and `inf`/`nan`.
 
 ## Phase 5 — Verification
 
-- [ ] Write `docs/ast-passes.md`: the two passes, the ten rules, and how
-      to add a processor. Link it from `docs/README.md`. Add one rule to
+- [ ] Write `docs/ast-passes.md`: the two passes, the eleven rules, and
+      how to add a processor. Link it from `docs/README.md`, and update
+      `README.md` if architecture wording changes. Add one rule to
       `AGENTS.md`: a new form of Python that can be written as a form
       that compiles SHOULD be a processor, not new code in the Jasmin
       writer.
-- [ ] Measure the compile time of `kitchensink` before and after, three
-      times each. Write the numbers in `evidence.md`.
-- [ ] Update `docs/covered.md` and `docs/not-covered.md`. Run
+- [ ] Measure Pass 2 compile time on `kitchensink` (median of 10 runs,
+      target < 50 ms) and write the numbers in `evidence.md`.
+- [ ] Update `docs/covered.md` (noting eager list semantics for `map`)
+      and `docs/not-covered.md`. Run
       `ripwire . --doc-drift --legend=compact` until `drift="0"`.
 - [ ] Run `just check`, `just lint`, the full test suite one time, and
       `ripwire . --quality-delta --legend=compact`. Fix all failures.
@@ -94,8 +159,9 @@ All in `passes/sugar.py`.
 ## Phase 6 — Closure
 
 - [ ] Check all completed tasks in `goals/ast-passes/plan.md`.
-- [ ] Run `sila gate` before the commit.
-- [ ] Commit with `(goals/ast-passes/goal.md)` under `refactor:`.
+- [ ] Run `sila gate` before committing.
+- [ ] Commit with `(goals/ast-passes/goal.md)` (`refactor:` for Phases
+      2–3, `feat:` for Phase 4, or one attributed commit if squashed).
 - [ ] Certify: `sila goals certify ast-passes --evidence=goals/ast-passes/evidence.md`,
       or `sila goals audit ast-passes`.
 - [ ] Run `sila goals`, commit the receipts, and check that
