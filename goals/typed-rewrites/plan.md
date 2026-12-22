@@ -7,16 +7,16 @@ Commit each phase by itself so every step stays reversible.
 
 ## Phase 1 — Baseline and failing tests
 
-- [ ] Run `sila prime` and record the time. Run `sila recall` for
+- [x] Run `sila prime` and record the time. Run `sila recall` for
       `property setter`, `set operators`, and `slice`. Record each query
       and its match count. Run `ripwire . --impact=` for `_container_binop`,
       `_augmented_assign`, `lower_aug_assign`, `_property`,
       `_field_place`, `_classify_lists`, `_grown_fields`, and
       `_sequence_pair`.
-- [ ] Run `just jasmin-snapshot` before any code edit so later phases
+- [x] Run `just jasmin-snapshot` before any code edit so later phases
       can verify with `just jasmin-diff` that existing working forms do
       not regress (allowlisting only the intentional `|=` in-place fix).
-- [ ] Add three separate idiom files (so one failing form does not mask
+- [x] Add three separate idiom files (so one failing form does not mask
       the others; never rely on set iteration order):
       - `tests/idioms/typed_setters.py`: `@property` + `@v.setter` with
         `t.v = x`, `self.v = x` (including `__init__`), `t.v += x` (with
@@ -32,7 +32,7 @@ Commit each phase by itself so every step stays reversible.
         `[:2] = []`, negative/omitted/out-of-range bounds, `items[2:1] = [9]`,
         alias visibility `alias = items`, self-slice `items[0:2] = items`,
         and `del items[1:3]`).
-- [ ] Add negative/rejection compile tests for: assigning to a read-only
+- [x] Add negative/rejection compile tests for: assigning to a read-only
       `@property` (both `t.v = 1` and `self.v = 1`), wrong setter value
       type, fixed-array slice length change (parameter array), stepped
       slice assignment (`items[::2] = [1]`), and `bytes` slice

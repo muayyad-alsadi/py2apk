@@ -296,3 +296,84 @@ class SliceValueTests(unittest.TestCase):
         )
         self.assertNotIn("copyOfRange", jasmin)
         self.assertIn("slice_start", jasmin)
+
+    def test_rejects_readonly_property_assign(self) -> None:
+        cases = (
+            (
+                "instance",
+                "\n".join(
+                    (
+                        "class Box:",
+                        "    @property",
+                        "    def v(self) -> int:",
+                        "        return 1",
+                        "def f(b: Box) -> None:",
+                        "    b.v = 2",
+                    )
+                ),
+            ),
+            (
+                "self",
+                "\n".join(
+                    (
+                        "class Box:",
+                        "    @property",
+                        "    def v(self) -> int:",
+                        "        return 1",
+                        "    def f(self) -> None:",
+                        "        self.v = 2",
+                    )
+                ),
+            ),
+        )
+        for name, source in cases:
+            with (
+                self.subTest(case=name),
+                self.assertRaises(JasminCompilerError) as raised,
+            ):
+                _compiled_class(source)
+            self.assertIn("property 'v' has no setter", str(raised.exception))
+
+    def test_rejects_wrong_setter_value_type(self) -> None:
+        source = "\n".join(
+            (
+                "class Box:",
+                "    _v: int",
+                "    def __init__(self) -> None:",
+                "        self._v = 0",
+                "    @property",
+                "    def v(self) -> int:",
+                "        return self._v",
+                "    @v.setter",
+                "    def v(self, value: int) -> None:",
+                "        self._v = value",
+                "def f(b: Box) -> None:",
+                '    b.v = "bad"',
+            )
+        )
+        with self.assertRaises(JasminCompilerError):
+            _compiled_class(source)
+
+    def test_rejects_fixed_array_and_stepped_slice_assign(self) -> None:
+        cases = (
+            (
+                "param_array",
+                "\n".join(
+                    (
+                        "class Host:",
+                        "    def run(self, xs: list[int]) -> None:",
+                        "        xs[0:2] = [9]",
+                    )
+                ),
+            ),
+            (
+                "stepped",
+                _collection_source("items = [1, 2, 3]\nitems[::2] = [1]"),
+            ),
+        )
+        for name, source in cases:
+            with (
+                self.subTest(case=name),
+                self.assertRaises(JasminCompilerError),
+            ):
+                _compiled_class(source, collections=True)
