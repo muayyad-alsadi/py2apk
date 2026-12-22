@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import math
 from collections import deque
@@ -32,6 +33,7 @@ from Py2APK.compiler_j.types import (
     _DATACLASS_DECORATOR,
     _DATACLASS_FIELD_TYPES,
     _DATACLASS_MODULE,
+    _HASH_SET,
     _JAVA_ITERATOR,
     _JSON_DUMPS,
     _JSON_MODULE,
@@ -451,9 +453,89 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._assign(node.targets[0], node.value)
 
     def _augmented_assign(self, node: ast.AugAssign) -> None:
-        """Lower ``name += b`` to ``name = name + b``."""
-        value = ast.BinOp(node.target, node.op, node.value)
-        self._assign(node.target, ast.copy_location(value, node))
+        """Lower ``target op= value`` (in place for sets, assign otherwise)."""
+        if isinstance(
+            node.op, (ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)
+        ) and self._set_augmented_assign(node):
+            return
+        if isinstance(node.target, ast.Name):
+            value = ast.BinOp(node.target, node.op, node.value)
+            self._assign(node.target, ast.copy_location(value, node))
+            return
+        self._place_augmented_assign(node)
+
+    def _set_augmented_assign(self, node: ast.AugAssign) -> bool:
+        """Mutate a ``HashSet`` in place for ``|=``, ``&=``, ``-=``, and ``^=``."""
+        read_target = copy.deepcopy(node.target)
+        read_target.ctx = ast.Load()
+        if self._type_of(read_target) != _HASH_SET:
+            return False
+        target_type = self._expression(read_target)
+        self._emit_as(node.value, target_type)
+        if isinstance(node.op, ast.BitOr):
+            self._instruction(
+                "invokevirtual java/util/HashSet/addAll(Ljava/util/Collection;)Z"
+            )
+            self._instruction("pop")
+        elif isinstance(node.op, ast.BitAnd):
+            self._instruction(
+                "invokevirtual java/util/HashSet/retainAll(Ljava/util/Collection;)Z"
+            )
+            self._instruction("pop")
+        elif isinstance(node.op, ast.Sub):
+            self._instruction(
+                "invokevirtual java/util/HashSet/removeAll(Ljava/util/Collection;)Z"
+            )
+            self._instruction("pop")
+        else:
+            self._instruction(
+                "invokestatic py2apk/set_xor_update"
+                "(Ljava/util/HashSet;Ljava/util/Collection;)V"
+            )
+        return True
+
+    def _place_augmented_assign(self, node: ast.AugAssign) -> None:
+        """Lower non-set attribute/subscript augmented assignment with single eval."""
+        target = node.target
+        if isinstance(target, ast.Attribute):
+            if isinstance(target.value, ast.Name):
+                recv_name = target.value.id
+            else:
+                recv_name = self._hold_temp(self._expression(target.value))
+            recv_store = ast.copy_location(ast.Name(recv_name, ast.Load()), target.value)
+            recv_load = ast.copy_location(ast.Name(recv_name, ast.Load()), target.value)
+            store_target: ast.expr = ast.copy_location(
+                ast.Attribute(recv_store, target.attr, ast.Store()), target
+            )
+            load_target: ast.expr = ast.copy_location(
+                ast.Attribute(recv_load, target.attr, ast.Load()), target
+            )
+        elif isinstance(target, ast.Subscript):
+            if isinstance(target.value, ast.Name):
+                recv_name = target.value.id
+            else:
+                recv_name = self._hold_temp(self._expression(target.value))
+            if isinstance(target.slice, (ast.Name, ast.Constant)):
+                idx_store: ast.expr = target.slice
+                idx_load: ast.expr = copy.deepcopy(target.slice)
+            else:
+                idx_name = self._hold_temp(self._expression(target.slice))
+                idx_store = ast.copy_location(ast.Name(idx_name, ast.Load()), target.slice)
+                idx_load = ast.copy_location(ast.Name(idx_name, ast.Load()), target.slice)
+            recv_store = ast.copy_location(ast.Name(recv_name, ast.Load()), target.value)
+            recv_load = ast.copy_location(ast.Name(recv_name, ast.Load()), target.value)
+            store_target = ast.copy_location(
+                ast.Subscript(recv_store, idx_store, ast.Store()), target
+            )
+            load_target = ast.copy_location(
+                ast.Subscript(recv_load, idx_load, ast.Load()), target
+            )
+        else:
+            value = ast.BinOp(target, node.op, node.value)
+            self._assign(target, ast.copy_location(value, node))
+            return
+        value = ast.copy_location(ast.BinOp(load_target, node.op, node.value), node)
+        self._assign(store_target, value)
 
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:

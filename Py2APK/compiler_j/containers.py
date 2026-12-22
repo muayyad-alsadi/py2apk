@@ -71,6 +71,7 @@ _LIST_METHODS = {
     ("sort", 0): _Method(_helper("list_assign", _LIST + _LIST, "V"), "l"),
 }
 _SET = _HASH_SET
+_COLLECTION = "Ljava/util/Collection;"
 _SET_METHODS = {
     ("add", 1): _Method("invokevirtual java/util/HashSet/add(Ljava/lang/Object;)Z", "x", "pop"),
     ("discard", 1): _Method("invokevirtual java/util/HashSet/remove(Ljava/lang/Object;)Z", "x", "pop"),
@@ -80,7 +81,14 @@ _SET_METHODS = {
     ("union", 1): _Method(_helper("set_union", _SET + _SET, _SET), "c", "c"),
     ("intersection", 1): _Method(_helper("set_both", _SET + _SET, _SET), "c", "c"),
     ("difference", 1): _Method(_helper("set_minus", _SET + _SET, _SET), "c", "c"),
+    ("symmetric_difference", 1): _Method(_helper("set_either", _SET + _SET, _SET), "c", "c"),
+    ("issubset", 1): _Method(_helper("set_issubset", _SET + _COLLECTION, "Z"), "l", "Z"),
+    ("issuperset", 1): _Method("invokevirtual java/util/HashSet/containsAll(Ljava/util/Collection;)Z", "l", "Z"),
+    ("isdisjoint", 1): _Method(_helper("set_isdisjoint", _SET + _COLLECTION, "Z"), "l", "Z"),
     ("update", 1): _Method("invokevirtual java/util/HashSet/addAll(Ljava/util/Collection;)Z", "l", "pop"),
+    ("intersection_update", 1): _Method("invokevirtual java/util/HashSet/retainAll(Ljava/util/Collection;)Z", "l", "pop"),
+    ("difference_update", 1): _Method("invokevirtual java/util/HashSet/removeAll(Ljava/util/Collection;)Z", "l", "pop"),
+    ("symmetric_difference_update", 1): _Method(_helper("set_xor_update", _SET + _COLLECTION, "V"), "l"),
 }
 _DICT = "Ljava/util/Map;"
 _DICT_METHODS = {
@@ -636,10 +644,15 @@ class _ContainersMixin(_CompilerBase):
                 self._instruction(_helper("bytes_concat", "[B[B", "[B"))
             return "[B"
         if left == right == _HASH_SET:
-            names = {ast.BitOr: "union", ast.BitAnd: "both", ast.Sub: "minus"}
+            names = {
+                ast.BitOr: "union",
+                ast.BitAnd: "both",
+                ast.Sub: "minus",
+                ast.BitXor: "either",
+            }
             name = names.get(type(node.op))
             if name is None:
-                raise self.error(node, "a set has the operators |, &, and -")
+                raise self.error(node, "a set has the operators |, &, -, and ^")
             if emit:
                 _ = self._expression(node.left)
                 _ = self._expression(node.right)

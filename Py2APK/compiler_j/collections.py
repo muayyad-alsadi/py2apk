@@ -12,6 +12,7 @@ from Py2APK.compiler_j.containers import GROW_METHODS
 from Py2APK.compiler_j.generic import (
     _OBJECT,
     _is_empty_container,
+    _items_of,
     _grown_list,
     _map_items,
     _map_type,
@@ -65,6 +66,17 @@ def _changed_names(node: ast.AST) -> set[str]:
         for target in node.targets
         if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
     }
+
+
+def _sortable_collection_element(descriptor: str) -> str | None:
+    items = _items_of(descriptor)
+    if not items:
+        return None
+    if descriptor == _HASH_SET and len(items) == 1:
+        return items[0]
+    if descriptor in {_LINKED_HASH_MAP, "Ljava/util/Map;"}:
+        return _map_items(descriptor)[0]
+    return None
 
 
 def _slice_step_is_one(bounds: ast.Slice) -> bool:
@@ -1011,6 +1023,8 @@ class _HigherOrderMixin(_CompilerBase):
     def _sequence_pair(self, node: ast.expr, label: str) -> tuple[str, str]:
         seq_type = self._type_of(node)
         element = self._sequence_element(seq_type)
+        if element is None and label == "sorted":
+            element = _sortable_collection_element(seq_type)
         if element is None or element.startswith("arraylist:"):
             raise self.error(node, f"{label}() needs an array or a list")
         return element, seq_type
@@ -1093,14 +1107,29 @@ class _HigherOrderMixin(_CompilerBase):
         reverse_kind: str,
     ) -> None:
         actual = self._expression(seq_expr)
-        if self._sequence_element(actual) != element:
+        actual_element = self._sequence_element(actual)
+        if actual_element is None:
+            actual_element = _sortable_collection_element(actual)
+        if actual_element != element:
             raise self.error(seq_expr, "sorted() needs an array or a list")
         seq_local = self._hold_temp(actual)
         key_local, reverse_local = self._hold_sort_args(
             node, key_expr, key, reverse_expr, reverse_kind
         )
         out = self._fresh_list(node)
-        self._copy_sequence(node, seq_local, actual, element, out)
+        if self._sequence_element(actual) is not None:
+            self._copy_sequence(node, seq_local, actual, element, out)
+        else:
+            self._load_local(out)
+            self._load_local(seq_local)
+            if actual in {_LINKED_HASH_MAP, "Ljava/util/Map;"}:
+                self._instruction(
+                    "invokeinterface java/util/Map/keySet()Ljava/util/Set; 1"
+                )
+            self._instruction(
+                "invokevirtual java/util/ArrayList/addAll(Ljava/util/Collection;)Z"
+            )
+            self._instruction("pop")
         self._load_local(out)
         if key is None and reverse_kind in {"no", "false"}:
             self._sort_natural(node)

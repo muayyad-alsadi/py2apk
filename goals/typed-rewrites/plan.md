@@ -40,17 +40,17 @@ Commit each phase by itself so every step stays reversible.
 
 ## Phase 2 — Silent bugs and in-place set operators
 
-- [ ] Guard `lower_aug_assign` (`Py2APK/compiler_j/passes/statements.py:225`)
+- [x] Guard `lower_aug_assign` (`Py2APK/compiler_j/passes/statements.py:225`)
       and update `_augmented_assign` (`Py2APK/compiler_j/module.py:453`)
       so `|=`, `&=`, `-=`, and `^=` on sets mutate the `HashSet` in
       place (via `addAll`, `retainAll`, `removeAll`, and an xor-update helper) for
       names, fields, items, and parameters — preserving aliases and
       handling `a ^= a` safely.
-- [ ] Add `a ^ b` (`set_either`) and set methods (`symmetric_difference`,
+- [x] Add `a ^ b` (`set_either`) and set methods (`symmetric_difference`,
       `issubset`, `issuperset`, `isdisjoint`, `*_update`) in
       `Py2APK/stdlib/py2apk.py` and `Py2APK/compiler_j/containers.py`,
       then run `touch Py2APK/stdlib`.
-- [ ] Update `_sequence_pair` (`Py2APK/compiler_j/collections.py:1011`)
+- [x] Update `_sequence_pair` (`Py2APK/compiler_j/collections.py:1011`)
       so `sorted(set)` (including `sorted(a | b)`, `sorted(a.union(b))`)
       and `sorted(dict)` convert to a list before sorting.
 

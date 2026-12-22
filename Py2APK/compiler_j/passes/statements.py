@@ -217,6 +217,8 @@ def is_aug_assign(node: ast.AST, ctx: Ctx) -> bool:
     _ = ctx
     if not isinstance(node, ast.AugAssign):
         return False
+    if isinstance(node.op, (ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)):
+        return False
     if isinstance(node.target, ast.Subscript):
         return not isinstance(node.target.slice, ast.Slice)
     return isinstance(node.target, ast.Attribute)

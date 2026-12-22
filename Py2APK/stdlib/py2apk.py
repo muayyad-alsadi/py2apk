@@ -285,6 +285,38 @@ def set_minus(left: HashSet, right: HashSet) -> HashSet:
     return made
 
 
+def set_either(left: HashSet, right: HashSet) -> HashSet:
+    made = HashSet(left)
+    only_right = HashSet(right)
+    only_right.removeAll(left)
+    made.removeAll(right)
+    made.addAll(only_right)
+    return made
+
+
+def set_xor_update(left: HashSet, right: Collection) -> None:
+    if left is right:
+        left.removeAll(HashSet(left))
+        return
+    other = HashSet(right)
+    only_right = HashSet(other)
+    only_right.removeAll(left)
+    left.removeAll(other)
+    left.addAll(only_right)
+
+
+def set_issubset(left: HashSet, right: Collection) -> bool:
+    missing = HashSet(left)
+    missing.removeAll(right)
+    return missing.size() == 0
+
+
+def set_isdisjoint(left: HashSet, right: Collection) -> bool:
+    common = HashSet(left)
+    common.retainAll(right)
+    return common.size() == 0
+
+
 def dict_item(items: Map, key: Object) -> Object:
     if not items.containsKey(key):
         raise NoSuchElementException(represent(key))
