@@ -42,7 +42,8 @@ Tests can disable one processor with `processor_off(name)` or with
 
 1. **One walk for Pass 2.** Pass 2 walks the tree one time, regardless
    of how many processors are registered. No processor walks the whole
-   tree again.
+   module again; a function-level processor such as `function_facts` may
+   walk its own function subtree after all child rewrites have run.
 2. **Children first.** Every child is lowered before its parent is
    visited.
 3. **Final form (no revisit).** Returned descendants are not visited
@@ -72,13 +73,43 @@ Tests can disable one processor with `processor_off(name)` or with
     placing it in two positions, and set `ast.Load()` and `ast.Store()`
     contexts accurately.
 
+## Function facts (`function_facts`)
+
+`function_facts` (`Py2APK/compiler_j/passes/facts.py`) is registered
+**last** in `Py2APK/compiler_j/passes/__init__.py`. Because Pass 2
+visits children first, every rewrite inside a function body has already
+completed when `collect_function_facts` runs on `ast.FunctionDef` or
+`ast.AsyncFunctionDef`.
+
+`collect_function_facts` attaches a frozen `FunctionFacts` dataclass to
+the function node (read via `get_function_facts`) and marks inline
+`self.x = [...]` list literals directly on the `ast.List` node (read via
+`is_field_list`). These attributes stay off the AST fields so
+`ast.unparse` output is unchanged.
+
+Attached facts:
+
+- `non_final`: locals reassigned, mutated in a loop, or reassigned from
+  a parameter (must not be captured by a nested lambda).
+- `is_async`: `True` for `ast.AsyncFunctionDef`, `False` for
+  `ast.FunctionDef`.
+- `list_origins`, `list_literals`, `list_mutated`, `list_escapes`:
+  untyped list assignment and usage facts read by `_classify_lists`.
+- `unclear_names`: locals assigned `None`, an empty container, or
+  multiple values, read by `_hint_locals`.
+
+Typed decisions (`_accepts_list_array` overload checks and `_walk_types`
+type inference) remain in the Jasmin writer, which stores per-body typed
+results in `_BodyScanState`.
+
 ## Adding a processor
 
 1. Put the predicate and lowering function in the right module under
-   `Py2APK/compiler_j/passes/` (`calls.py`, `statements.py`, or
-   `sugar.py`), importing `Ctx` under `if TYPE_CHECKING:`.
+   `Py2APK/compiler_j/passes/` (`calls.py`, `facts.py`, `statements.py`,
+   or `sugar.py`), importing `Ctx` under `if TYPE_CHECKING:`.
 2. Register the processor in `Py2APK/compiler_j/passes/__init__.py` in
-   the exact order it should run relative to other processors.
+   the exact order it should run relative to other processors (always
+   before `function_facts`, which must remain last).
 3. Add positive, negative, and idempotence tests in
    `tests/test_ast_passes.py`, and add a JVM-vs-CPython idiom in
    `tests/idioms/`.
