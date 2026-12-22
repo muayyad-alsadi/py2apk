@@ -1,72 +1,98 @@
-# Facts: The scans of the Jasmin writer move to pass 2
+# Facts: Untyped function scans move to pass 2
 
 ## Measured
 
-2026-12-22, commit `b1090ea`, OpenJDK 25.0.5.1.
+2026-12-22, commit `d15107e` (prerequisites `ast-passes`,
+`generator-try-except`, and `typed-rewrites` are all complete).
 
-This program:
+### Current bugs found during critique
 
-```python
-a = [1, 2, 3]
-ls = [1, 2, 3]
-ls.append(4)
-d1 = {"a": "b"}
-d2 = {"a": "b"}
-d2["c"] = "d"
-```
-
-gives this Jasmin, written here as Java:
-
-| Name | Java type | Why |
-|---|---|---|
-| `a` | `int[]` | never changes |
-| `ls` | `ArrayList` of `Integer` | `append` |
-| `d1`, `d2` | `LinkedHashMap` | a dict has one form only |
-
-`x = 0`, then `x = None` in an `if`: the first line already makes an
-`Integer` (`Integer.valueOf(0)`), because `hints.py` saw the `None`
-before the writer wrote the first line.
+1. **`just jasmin-snapshot` and `just jasmin-diff` import `site-packages`.**
+   Both recipes in `justfile:23` and `justfile:82` insert `"tests"` into
+   `sys.path` without inserting `"."`, so they import the installed
+   `Py2APK` instead of the working tree (failing at `typed_sets.py:15`
+   on HEAD). Adding `"."` fixes it and snapshots 218 files cleanly.
+2. **`_compile_async_method` omits `local_hints` save/restore.**
+   `Py2APK/compiler_j/async_await.py:740` saves/restores
+   `non_final_locals`, `mutable_lists`, and `field_list_ids`, but omits
+   `local_hints`.
+3. **Five valid programs are refused today because of scan gaps:**
+   - List made in `try`, then `append` -> refused.
+   - List made in `with`, then `append` -> refused.
+   - `append` in a `@contextmanager` -> refused.
+   - `items = []` in a `@contextmanager` -> refused.
+   - `x = None`, then a string, in a `@contextmanager` -> refused.
+   (A sixth case, `a = b = [1]; a.append(2)`, is tracked separately in
+   [chained-list-assign](../chained-list-assign/goal.md).)
 
 ## Current State
 
-| Scan | Where | Needs Java types? | Uses |
-|---|---|---|---|
-| `_non_final_names` | `lambdas.py:907` | No | 6, in 4 files |
-| `_classify_lists` | `collections.py:775` | Yes: `_accepts_list_array` (`collections.py:887`) checks which Java overload takes an array | `mutable_lists` 13 in 6 files, `field_list_ids` 6 in 3 files |
-| `_hint_locals` and `_walk_types` | `hints.py`, 242 lines | Yes: it calls the writer's `_read_type`, `_type_of`, and `_inner_scope` | 5, in 3 files |
+- `_classify_lists` (`Py2APK/compiler_j/collections.py:848`) has three
+  callers, all on function bodies (`module.py:1747`,
+  `async_await.py:893`, `generators.py:852`). It calls `_hint_locals`
+  at `collections.py:884`, and `hints.py` reads `mutable_lists` at
+  lines 161, 205, and 217.
+- `_accepts_list_array` (`collections.py:959`) calls
+  `_signature_for_call` (`calls.py:1474`) and `_preview_type`
+  (`collections.py:1014`), which need `preview_locals`,
+  `class_internal`, `imports`, `project`, and `_find_method`.
+- `_walk_types` (`hints.py:111`) uses `_type_of`, `_declare`,
+  `_inner_scope`, and `method_result`.
+- `_mark_grown` (`infer.py:632`) writes `$grown[T]` on list fields in
+  pass 1. For locals, `$grown[T]` cannot annotate tuple targets
+  (`a, n = [1], 2`), `:=`, or `for` targets, and `field_list_ids`
+  tracks inline `self.x = [1, 2]` literals (`collections.py:630`).
+- Save/restore sites for scan state exist in four places:
+  `module.py:1691` (`_compile_special_method`), `async_await.py:740`
+  (`_compile_async_method`), `generators.py:650` (`_context_body`), and
+  `generators.py:839` (`_compile_generator_body`).
+- `Ctx.in_async_function` (`passes/__init__.py:176`) is restored before
+  function-node processors run, so `function_facts` checks
+  `isinstance(node, ast.AsyncFunctionDef)`.
 
-- `_classify_lists` walks the function two times, then loops over the
-  list of calls that a list goes into (`collections.py:798`). Its set of
-  growing lists only grows, so the loop ends after at most one round more
-  than the number of list literals. It does not walk the tree again.
-- List fields already use a fact on the tree: `$grown[T]`, written by
-  `_mark_grown` (`infer.py:612`) in pass 1.
-- `generator-try-except` saves and restores `non_final_locals`,
-  `mutable_lists`, `field_list_ids`, and `local_hints` around each
-  generator body. When this goal is done, that code can go.
+## Decision: Untyped facts in pass 2, typed decisions in writer
 
-## Where a fact goes on the tree
+1. **Untyped scans move to pass 2 (`function_facts`):**
+   - `_non_final_names` -> frozen dataclass field on the function node.
+   - `_note_list_assignments` and `_note_list_uses` -> frozen dataclass
+     fields on the function node; field list literals marked directly on
+     their `ast.List` node (removing `field_list_ids`).
+   - `_unclear_names` -> frozen dataclass field on the function node.
+2. **Typed decisions stay in the writer:**
+   - `_accepts_list_array` and `_walk_types` need live writer state
+     (`_type_of`, `_declare`, `project`, `imports`, `class_internal`).
+   - Pack the remaining per-body typed writer state (`mutable_lists` and
+     `local_hints`) into one per-body state object, so save/restore is
+     one line at each body site and `_compile_async_method` cannot omit
+     `local_hints`.
+3. **Why not `$grown[T]` or `AnnAssign` on locals:**
+   Tuple targets (`a, n = [1], 2`), `:=`, `for` targets, `if`-only
+   assignments, and `AugAssign` cannot carry `AnnAssign` without
+   breaking or distorting the AST. Storing untyped facts in one frozen
+   dataclass avoids both problems and keeps `ast.unparse` clean.
 
-- A list that grows: `$grown[T]` as the annotation, as for fields.
-- A local that changes its type: a normal annotation, such as
-  `x: int | None = 0`.
-- A local that gets a value two times: no annotation form exists. Keep a
-  mark on the function node. `ast.unparse` does not show it.
+## Constraints
 
-## Risks
-
-- **A second writer.** Two scans decide Java types. The processor must
-  use the same type code as the writer, not a copy. If the code cannot
-  be shared without a writer object, stop for that scan.
-- **A wrong Java type.** A changed answer can stop a program that
-  compiles now. The check of `ast-passes` (the same Jasmin, with the
-  names of temporaries made equal) must show no change.
+- Phases 2–4 are pure refactors: `just jasmin-diff` must report zero
+  diff across all idioms and templates (218+ files).
+- Phase 5 (`fix:` commit) fixes only the five scan bugs above; existing
+  snapshots stay identical.
+- `function_facts` runs last on each function node (enforced by a
+  registration-order test) and is idempotent across two `run_pass2`
+  runs (checked by comparing the attached facts, since `ast.dump`
+  ignores custom attributes).
+- `just check`, `just lint`, and `ripwire --doc-drift` stay green.
+- No new dependency.
 
 ## Non-Goals
 
-- A new choice of type, such as a short form for a dict that never
-  changes.
-- Changes to the results of a scan. Only the place moves.
+- Moving typed overload/type inference (`_accepts_list_array`,
+  `_walk_types`) out of the writer or building a second type engine in
+  pass 2.
+- New type choices (such as a compact form for unchanged dicts).
+- Chained list assignment `a = b = [1]; a.append(2)`: tracked in
+  [chained-list-assign](../chained-list-assign/goal.md).
 
 ## Git Pin Points
 - goal created: `b1090ea`
+- plan refined from multi-model critique: 2026-12-22

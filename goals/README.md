@@ -27,12 +27,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 23
-- 🟡 **Ready to Execute (Pending)**: 15 (9 independent ⚡, 6 unblocked 🔗)
+- **Total Goals**: 24
+- 🟡 **Ready to Execute (Pending)**: 16 (10 independent ⚡, 6 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 3
 - 🟢 **Implemented**: 5 (1 verified 📜, 4 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 2 immediate (Tier 1), 20 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 135/394 completed (34%)
+- 🎯 **By Tier**: 2 immediate (Tier 1), 21 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 135/404 completed (33%)
 
 ---
 
@@ -49,11 +49,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`list-iadd-inplace`](list-iadd-inplace/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#38)` | - | Mutate lists in place for a += b instead of rebinding — Fix silent aliasing bug where b = a; a += [2] leaves b unchanged on the JVM (pri... | `/goal goals/list-iadd-inplace/goal.md` |
 | [`set-comparisons`](set-comparisons/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#39)` | - | Support set comparison operators <=, <, >=, > — Support subset and superset comparisons (a <= b, a < b, a >= b, a > b) on sets m... | `/goal goals/set-comparisons/goal.md` |
 | [`dict-merge-op`](dict-merge-op/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#40)` | - | Support dict merge operators d1 | d2 and d1 |= d2 — Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) instead... | `/goal goals/dict-merge-op/goal.md` |
+| [`chained-list-assign`](chained-list-assign/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#41)` | - | Support chained list assignment with mutation (a = b = [1]; a.append(2)) — Allow chained assignment of a list literal (a = b = [1]) followed by append or o... | `/goal goals/chained-list-assign/goal.md` |
 | [`async-with`](async-with/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#23)` | Deps met: ast-passes | Compile async with, and add asyncio.Lock and Semaphore — Compile `async with` in `Py2APK/compiler_j`, for any class with an async `__aent... | `/goal goals/async-with/goal.md` |
 | [`closures`](closures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#27)` | Deps met: ast-passes | Functions in functions, nonlocal, global, and generator values — These forms do not compile today. Processors of `ast-passes` move each one to th... | `/goal goals/closures/goal.md` |
 | [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
 | [`text-formats`](text-formats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#29)` | Deps met: ast-passes | `str.format`, `format()`, and more `%` forms, as f-strings — f-strings compile now, with the full format mini-language. These other forms do ... | `/goal goals/text-formats/goal.md` |
-| [`writer-scans`](writer-scans/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#31)` | Deps met: ast-passes, generator-try-except | The scans of the Jasmin writer move to pass 2 — Before the Jasmin writer writes a function, it scans the function several times.... | `/goal goals/writer-scans/goal.md` |
+| [`writer-scans`](writer-scans/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#31)` | Deps met: ast-passes, generator-try-except | Untyped function scans move to pass 2 — Before the Jasmin writer writes a function, it scans the function several times ... | `/goal goals/writer-scans/goal.md` |
 | [`generator-close`](generator-close/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#37)` | Deps met: generator-try-except | Support generator close() and consumer early-break cleanup — Run a generator's active finally and with cleanup when close() is called or when... | `/goal goals/generator-close/goal.md` |
 | [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#24)` | Prereqs: async-pool, async-with | Implement an aiohttp client on top of requests — Make normal `aiohttp` client code compile, and run on the JVM and on Android. Th... | `/goal goals/aiohttp-client/goal.md` |
@@ -69,4 +70,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `72bb133` |
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
-| [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `3b91162` |
+| [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `d15107e` |

@@ -1,36 +1,48 @@
-# Goal: The scans of the Jasmin writer move to pass 2
+# Goal: Untyped function scans move to pass 2
 
 ## Goal Description
 
 Before the Jasmin writer writes a function, it scans the function
-several times. It keeps what it finds in its own variables:
+several times and keeps the results in its own instance fields:
 
-| Scan | What it finds | Kept in |
+| Scan | Untyped part (moves to pass 2) | Typed part (stays in writer) |
 |---|---|---|
-| `_non_final_names` | a local that gets a value two times | `non_final_locals` |
-| `_classify_lists` | a list that grows: `ArrayList`, not `int[]` | `mutable_lists`, `field_list_ids` |
-| `hints.py` | the type of a local that changes, such as `int` that becomes `Integer` | `local_hints` |
+| `_non_final_names` | Locals assigned more than once | None (removed from writer) |
+| `_classify_lists` | `_note_list_assignments`, `_note_list_uses`, field list literal marks | `_accepts_list_array` overload check |
+| `hints.py` | `_unclear_names` | `_walk_types` type inference |
 
-After this goal, a processor of `ast-passes` finds these facts. It is the
-last processor on each function. Pass 2 visits children first, so the
-body of the function is in its final form when the processor runs. It
-writes the facts on the tree.
+After this goal, one pass-2 processor (`function_facts`, registered last
+on each function) collects all untyped facts of each function into a
+frozen dataclass attached to the function node (read via a typed helper
+in `passes/facts.py`). Pass 2 visits children first, so the function
+body is already in its final form when the processor runs.
+
+The writer makes its Java type decisions from those untyped facts, and
+stores the remaining per-body typed state (`mutable_lists`,
+`local_hints`) in one per-body state object instead of scattered fields.
 
 What we get:
 
-- **No stale state.** `generator-try-except` saves and restores these
-  variables around each generator. A stale `non_final_locals` refuses
-  correct code today. Facts on the tree cannot go stale.
-- **Facts that you can see.** `ast.unparse` shows `$grown[int]` on a list
-  local, as it already does on a list field.
-- **One place for the walks.**
+- **Less save/restore state.** `non_final_locals` and `field_list_ids`
+  disappear from the writer, and the remaining per-body typed state
+  lives in one object (fixing a missing `local_hints` save/restore in
+  `async_await.py`). A new kind of function body cannot forget one
+  field.
+- **Inspectable facts.** A small test helper prints the attached facts
+  of each function node.
+- **One place for untyped walks.**
+- **Five real scan bugs fixed** (in a separate final `fix:` phase, after
+  the zero-diff refactor passes): lists created in `try`/`with` then
+  mutated with `append`, plus `append`, `items = []`, and
+  `x = None; x = "a"` inside `@contextmanager` bodies.
 
-This goal adds no feature. Each move must keep the compiled output the
-same. Move the smallest scan first. `hints.py` MAY stay in the writer if
-its type code cannot be shared cleanly. Then write the reason in
-`evidence.md`, and the goal closes.
+Note on ordering with `closures` (#27): `closures` adds synthetic
+top-level functions via `ctx.add_top_level` after the walk, so whichever
+goal lands second must ensure those synthetic functions also receive
+facts.
 
-This goal needs `ast-passes` and `generator-try-except`.
+Both prerequisites (`ast-passes` and `generator-try-except`) are already
+implemented.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -41,6 +53,7 @@ This goal needs `ast-passes` and `generator-try-except`.
 - **Memory Protocol**: required
 
 ## Files to Touch
+- justfile
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/facts.py
 - Py2APK/compiler_j/lambdas.py
@@ -52,6 +65,8 @@ This goal needs `ast-passes` and `generator-try-except`.
 - Py2APK/compiler_j/async_await.py
 - Py2APK/compiler_j/generators.py
 - tests/test_ast_passes.py
+- tests/test_writer_scans.py
+- tests/idioms/
 - docs/ast-passes.md
 
 ## References
@@ -67,7 +82,7 @@ This goal needs `ast-passes` and `generator-try-except`.
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`, `.py2apk/jasmin-baseline.json`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
@@ -75,4 +90,4 @@ This goal needs `ast-passes` and `generator-try-except`.
 1. All tasks in `plan.md` are checked (`- [x]`); unchecked tasks block the `implemented` transition.
 2. Implementation is committed with `(goals/writer-scans/goal.md)` or `[goal: writer-scans]` attribution under a `feat:`, `fix:`, `refactor:`, `perf:`, or `chore:` prefix.
 3. Goal is certified (`goals/writer-scans/certification.json` with `verified: true` or a signed `audit-receipt.json`) and any markdown evidence contains an explicit standalone `Verdict: PASS` declaration.
-4. `sila goals --json` reports `status: "implemented"`, `verification_status: "verified"`, and `unverified_count: 0` for delivered goals, with a clean `git status`.
+4. `sila goals --json` reports `status: "implemented"`, `verification_status: "verified"`, `unverified_count: 0` for delivered goals, with a clean `git status`.

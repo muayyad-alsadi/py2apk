@@ -20,7 +20,8 @@ All in `passes/closures.py`. Register them in `passes/__init__.py`.
 - [ ] Add `ctx.add_top_level(stmt)` and `ctx.function` to the context of
       `ast-passes`. A statement of `add_top_level` goes at the end of the
       module after the walk. It must be in its final form, because no
-      pass runs on it.
+      pass runs on it. If `writer-scans` has already landed, also attach
+      function facts to any top-level function added via `add_top_level`.
 - [ ] A function in a function: move it to the top level with
       `ctx.add_top_level`. The locals it reads become its first
       parameters, with types from `_local_types`. A name that changes
