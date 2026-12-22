@@ -86,8 +86,7 @@ normalized `.j` files across all existing `tests/idioms` and templates).
   "schema": "sila/memory-writes/v1",
   "goal_slug": "writer-scans",
   "prime": {
-    "ran": true,
-    "timestamp": "2026-12-23T02:04:43+03:00"
+    "ran": true
   },
   "recall": [
     {"query": "mutable_lists", "matches": 5},
