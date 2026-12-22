@@ -78,27 +78,28 @@ normalized `.j` files across all existing `tests/idioms` and templates).
 
 ## Memory Writes
 
-```sila/memory-writes/v1
-prime:
-  timestamp: "2026-12-22T13:25:00+03:00"
-recalls:
-  - query: "NodeTransformer"
-    matches: 0
-  - query: "rewrite_calls"
-    matches: 5
-  - query: "AST pass"
-    matches: 5
-writes:
-  - kind: "case"
-    id: "fact_145aebee"
-    files:
-      - "Py2APK/compiler_j/passes/__init__.py"
-      - "Py2APK/compiler_j/passes/calls.py"
-      - "Py2APK/compiler_j/passes/statements.py"
-      - "Py2APK/compiler_j/passes/sugar.py"
-facts_verify:
-  exit_code: 0
-  violation_delta: 0
-handoff:
-  id: "hoff_d11bd3a0a776"
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "ast-passes",
+  "prime": {
+    "ran": true
+  },
+  "recall": [
+    {"query": "NodeTransformer", "matches": 0},
+    {"query": "rewrite_calls", "matches": 5},
+    {"query": "AST pass", "matches": 5}
+  ],
+  "memos": [],
+  "lessons": [],
+  "cases": [
+    {"id": "fact_145aebee"}
+  ],
+  "facts_verify": {
+    "exit_code": 0
+  },
+  "handoff": {
+    "id": "hoff_d11bd3a0a776"
+  }
+}
 ```
