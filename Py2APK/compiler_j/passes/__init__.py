@@ -221,6 +221,7 @@ def lower(
 # --- Processor registration (order here is execution order on one node) ---
 
 from Py2APK.compiler_j.passes import calls as _calls  # noqa: E402
+from Py2APK.compiler_j.passes import facts as _facts  # noqa: E402
 from Py2APK.compiler_j.passes import statements as _statements  # noqa: E402
 from Py2APK.compiler_j.passes import sugar as _sugar  # noqa: E402
 
@@ -265,4 +266,7 @@ register_processor(
 )
 register_processor(
     "reads_all_items", _calls.is_reads_all_items, _calls.lower_reads_all_items
+)
+register_processor(
+    "function_facts", _facts.is_function_facts, _facts.collect_function_facts
 )

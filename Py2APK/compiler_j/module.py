@@ -24,7 +24,7 @@ from Py2APK.compiler_j.indexer import (
     _indexed_module_name,
 )
 from Py2APK.compiler_j.infer import InferredField, method_kind
-from Py2APK.compiler_j.lambdas import _non_final_names
+from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.runtime import RUNTIME_METHODS
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERATOR_DESCRIPTOR,
@@ -1688,26 +1688,16 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if constructor:
             return False
         if isinstance(node, ast.AsyncFunctionDef):
-            saved_non_final = self.non_final_locals
-            self.non_final_locals = _non_final_names(node)
-            try:
-                if node.name in self.async_generator_names:
-                    self._compile_async_generator_method(node)
-                else:
-                    self._compile_async_method(node)
-            finally:
-                self.non_final_locals = saved_non_final
+            if node.name in self.async_generator_names:
+                self._compile_async_generator_method(node)
+            else:
+                self._compile_async_method(node)
             return True
         if node.name in self.context_names or node.name in self.generator_names:
-            saved_non_final = self.non_final_locals
-            self.non_final_locals = _non_final_names(node)
-            try:
-                if node.name in self.context_names:
-                    self._compile_context_method(node)
-                else:
-                    self._compile_generator_method(node)
-            finally:
-                self.non_final_locals = saved_non_final
+            if node.name in self.context_names:
+                self._compile_context_method(node)
+            else:
+                self._compile_generator_method(node)
             return True
         if self.class_internal != "py2apk":
             return False
@@ -1729,31 +1719,36 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         misplaced = _super_init_error(node, super_init)
         if misplaced is not None:
             raise self.error(*misplaced)
-        if self._compile_special_method(node, constructor=constructor):
-            return
-        self.non_final_locals = _non_final_names(node)
-        method_key = (
-            f"$set${node.name}" if method_kind(node) == "setter" else node.name
-        )
-        signature = (
-            self._constructor_signature(node)
-            if constructor
-            else self.methods[method_key]
-        )
-        self.method_result = signature.result
-        self._bind_parameters(
-            node, signature, static=signature.opcode == "invokestatic"
-        )
-        self._classify_lists(node.body)
-
-        if constructor and super_init is None:
-            self.instructions.extend(self._implicit_super_init(node))
-        previous = self._pending_super_init
-        self._pending_super_init = super_init
+        get_function_facts(node)
+        previous_function = self._current_function
+        self._current_function = node
         try:
-            self._statements(node.body)
+            if self._compile_special_method(node, constructor=constructor):
+                return
+            method_key = (
+                f"$set${node.name}" if method_kind(node) == "setter" else node.name
+            )
+            signature = (
+                self._constructor_signature(node)
+                if constructor
+                else self.methods[method_key]
+            )
+            self.method_result = signature.result
+            self._bind_parameters(
+                node, signature, static=signature.opcode == "invokestatic"
+            )
+            self._classify_lists(node.body)
+
+            if constructor and super_init is None:
+                self.instructions.extend(self._implicit_super_init(node))
+            previous = self._pending_super_init
+            self._pending_super_init = super_init
+            try:
+                self._statements(node.body)
+            finally:
+                self._pending_super_init = previous
         finally:
-            self._pending_super_init = previous
+            self._current_function = previous_function
         if signature.result == "V":
             self._instruction("return")
         else:

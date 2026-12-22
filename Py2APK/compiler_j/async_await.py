@@ -10,7 +10,6 @@ from typing import Any, ClassVar
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
 from Py2APK.compiler_j.generic import _items_of
-from Py2APK.compiler_j.lambdas import _non_final_names
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERABLE_DESCRIPTOR,
     _ASYNC_ITERATOR_DESCRIPTOR,
@@ -738,7 +737,6 @@ class _AsyncMixin(_AsyncIteratorMixin):
             descriptor for _field_name, _local_name, descriptor in capture_defs
         )
         saved = (
-            self.non_final_locals,
             self.instructions,
             self.locals,
             self.next_local,
@@ -762,7 +760,6 @@ class _AsyncMixin(_AsyncIteratorMixin):
             self.resume_labels,
             self.yield_cursor,
         )
-        self.non_final_locals = _non_final_names(node)
         try:
             wrapper, wrapper_limit = self._emit_async_wrapper(
                 node, signature, capture_defs, task_internal, ctor_params, is_static
@@ -772,7 +769,6 @@ class _AsyncMixin(_AsyncIteratorMixin):
             )
         finally:
             (
-                self.non_final_locals,
                 self.instructions,
                 self.locals,
                 self.next_local,

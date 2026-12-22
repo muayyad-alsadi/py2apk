@@ -170,6 +170,8 @@ class AstPassesTests(unittest.TestCase):
                 self.assertEqual(ast.dump(before), ast.dump(after))
 
     def test_idempotence_on_idioms_and_templates(self) -> None:
+        from Py2APK.compiler_j.passes.facts import get_function_facts
+
         files = sorted(_IDIOMS.glob("*.py")) + sorted(_TEMPLATES.rglob("*.py"))
         self.assertGreater(len(files), 50)
         for path in files:
@@ -178,8 +180,19 @@ class AstPassesTests(unittest.TestCase):
                 once = lower(ast.parse(src, filename=str(path)), source=path)
                 _validate_ast(self, once)
                 dump1 = ast.dump(once)
+                facts1 = {
+                    (node.name, node.lineno): get_function_facts(node)
+                    for node in ast.walk(once)
+                    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                }
                 twice = run_pass2(once, source=path)
                 self.assertEqual(dump1, ast.dump(twice))
+                facts2 = {
+                    (node.name, node.lineno): get_function_facts(node)
+                    for node in ast.walk(twice)
+                    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                }
+                self.assertEqual(facts1, facts2)
 
     def test_duplicate_registration_raises(self) -> None:
         existing = processor_names()[0]
@@ -212,6 +225,7 @@ class AstPassesTests(unittest.TestCase):
         names = processor_names()
         self.assertLess(names.index("builtin_key"), names.index("made_container"))
         self.assertLess(names.index("made_container"), names.index("reads_all_items"))
+        self.assertEqual(names[-1], "function_facts")
 
     def test_assert_messages_match_cpython(self) -> None:
         source = """\

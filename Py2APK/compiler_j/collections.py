@@ -21,7 +21,7 @@ from Py2APK.compiler_j.generic import (
     _tuple_items,
     _tuple_type,
 )
-from Py2APK.compiler_j.lambdas import _store_names
+from Py2APK.compiler_j.passes.facts import _store_names
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,

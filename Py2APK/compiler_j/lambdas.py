@@ -12,6 +12,7 @@ from Py2APK.compiler_j.generators import (
     _loaded_names,
     _named_targets,
 )
+from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.types import (
     _STRING,
     _UNBOX_METHODS,
@@ -462,7 +463,12 @@ class _LambdasMixin(_CompilerBase):
         self, node: ast.Lambda, bound: set[str]
     ) -> list[tuple[str, str]]:
         loaded = self._captured_names(node, bound)
-        captured = [name for name in loaded if name in self.non_final_locals]
+        non_final = (
+            get_function_facts(self._current_function).non_final
+            if self._current_function is not None
+            else frozenset()
+        )
+        captured = [name for name in loaded if name in non_final]
         if captured:
             raise self.error(
                 node,
@@ -904,119 +910,3 @@ def _local_limit(parameters: tuple[str, ...]) -> int:
     return slot
 
 
-def _non_final_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """Return locals that a nested lambda must not capture."""
-    parameters = _parameter_names(node)
-    counts: dict[str, int] = {}
-    looped: set[str] = set()
-    for statement in node.body:
-        _walk_assignments(statement, in_loop=False, counts=counts, looped=looped)
-    chosen = {name for name, count in counts.items() if count > 1}
-    chosen.update(looped)
-    chosen.update(name for name in parameters if counts.get(name, 0) > 0)
-    return chosen
-
-
-def _parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    names = {arg.arg for arg in node.args.args}
-    names.update(arg.arg for arg in node.args.posonlyargs)
-    names.update(arg.arg for arg in node.args.kwonlyargs)
-    if node.args.vararg is not None:
-        names.add(node.args.vararg.arg)
-    if node.args.kwarg is not None:
-        names.add(node.args.kwarg.arg)
-    return names
-
-
-def _walk_assignments(
-    node: ast.AST,
-    *,
-    in_loop: bool,
-    counts: dict[str, int],
-    looped: set[str],
-) -> None:
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
-        return
-    if isinstance(node, ast.For | ast.AsyncFor):
-        _note_targets(node.target, in_loop=True, counts=counts, looped=looped)
-        _walk_assignments(node.iter, in_loop=in_loop, counts=counts, looped=looped)
-        for child in (*node.body, *node.orelse):
-            _walk_assignments(child, in_loop=True, counts=counts, looped=looped)
-        return
-    if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
-        in_loop = True
-    if isinstance(node, ast.While):
-        _walk_assignments(node.test, in_loop=True, counts=counts, looped=looped)
-        for child in (*node.body, *node.orelse):
-            _walk_assignments(child, in_loop=True, counts=counts, looped=looped)
-        return
-    if isinstance(node, ast.Assign):
-        for target in node.targets:
-            _note_targets(target, in_loop=in_loop, counts=counts, looped=looped)
-        _walk_assignments(node.value, in_loop=in_loop, counts=counts, looped=looped)
-        return
-    if isinstance(node, ast.AnnAssign):
-        _note_targets(node.target, in_loop=in_loop, counts=counts, looped=looped)
-        if node.value is not None:
-            _walk_assignments(node.value, in_loop=in_loop, counts=counts, looped=looped)
-        return
-    if isinstance(node, ast.AugAssign | ast.NamedExpr):
-        _note_targets(node.target, in_loop=in_loop, counts=counts, looped=looped)
-        _walk_assignments(node.value, in_loop=in_loop, counts=counts, looped=looped)
-        return
-    if isinstance(node, ast.With):
-        for item in node.items:
-            if item.optional_vars is not None:
-                _note_targets(
-                    item.optional_vars, in_loop=in_loop, counts=counts, looped=looped
-                )
-            _walk_assignments(
-                item.context_expr, in_loop=in_loop, counts=counts, looped=looped
-            )
-        for child in node.body:
-            _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
-        return
-    if isinstance(node, ast.ExceptHandler):
-        if isinstance(node.name, str):
-            _note_name(node.name, in_loop=in_loop, counts=counts, looped=looped)
-        for child in node.body:
-            _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
-        return
-    for child in ast.iter_child_nodes(node):
-        _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
-
-
-def _note_targets(
-    node: ast.AST,
-    *,
-    in_loop: bool,
-    counts: dict[str, int],
-    looped: set[str],
-) -> None:
-    for name in _store_names(node):
-        _note_name(name, in_loop=in_loop, counts=counts, looped=looped)
-
-
-def _note_name(
-    name: str,
-    *,
-    in_loop: bool,
-    counts: dict[str, int],
-    looped: set[str],
-) -> None:
-    counts[name] = counts.get(name, 0) + 1
-    if in_loop:
-        looped.add(name)
-
-
-def _store_names(node: ast.AST) -> list[str]:
-    if isinstance(node, ast.Name):
-        return [node.id]
-    if isinstance(node, ast.Tuple | ast.List):
-        names: list[str] = []
-        for element in node.elts:
-            names.extend(_store_names(element))
-        return names
-    if isinstance(node, ast.Starred):
-        return _store_names(node.value)
-    return []

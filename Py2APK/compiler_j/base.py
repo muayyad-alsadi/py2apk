@@ -224,7 +224,7 @@ class _CompilerCore:
         self.extra_classes: list[tuple[str, str]] = []
         self.colliding_class_names: set[str] = _colliding_short_names(project)
         self.emitted_function_bases: set[str] = set()
-        self.non_final_locals: set[str] = set()
+        self._current_function: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         self.list_sink: str | None = None
         self.mutable_lists: set[str] = set()
         self.local_hints: dict[str, str] = {}

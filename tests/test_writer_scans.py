@@ -8,6 +8,8 @@ import unittest
 from _compile_helpers import _compiled_with_stdlib
 
 from Py2APK.compiler_j import JasminCompilerError
+from Py2APK.compiler_j.passes import lower, processor_off, run_pass2
+from Py2APK.compiler_j.passes.facts import FunctionFacts, get_function_facts
 
 
 def format_function_facts(tree: ast.AST) -> str:
@@ -15,7 +17,7 @@ def format_function_facts(tree: ast.AST) -> str:
     lines: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            facts = getattr(node, "_py2apk_function_facts", None)
+            facts = get_function_facts(node)
             lines.append(f"{node.name}: {facts!r}")
     return "\n".join(lines)
 
@@ -58,3 +60,64 @@ class WriterScansRefusedTests(unittest.TestCase):
         with self.assertRaises(JasminCompilerError) as ctx:
             _compiled_with_stdlib(source)
         self.assertIn("reassigned", str(ctx.exception).lower())
+
+
+class FunctionFactsTests(unittest.TestCase):
+    """Direct tests for pass-2 function_facts attachment and isolation."""
+
+    def test_function_facts_attached_and_idempotent(self) -> None:
+        source = (
+            "def f(a: int) -> int:\n"
+            "    x = 1\n"
+            "    x = 2\n"
+            "    y = 3\n"
+            "    return x + y + a\n"
+            "async def g() -> int:\n"
+            "    return 1\n"
+        )
+        tree = lower(ast.parse(source))
+        funcs = {
+            n.name: n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+        f_facts = get_function_facts(funcs["f"])
+        g_facts = get_function_facts(funcs["g"])
+        self.assertEqual(
+            f_facts, FunctionFacts(non_final=frozenset({"x"}), is_async=False)
+        )
+        self.assertEqual(g_facts, FunctionFacts(non_final=frozenset(), is_async=True))
+        self.assertIn("f:", format_function_facts(tree))
+
+        run_pass2(tree)
+        self.assertEqual(get_function_facts(funcs["f"]), f_facts)
+        self.assertEqual(get_function_facts(funcs["g"]), g_facts)
+
+    def test_processor_off_function_facts_raises_internal_error(self) -> None:
+        source = "def f() -> int:\n    return 1\n"
+        with processor_off("function_facts"):
+            tree = lower(ast.parse(source))
+            fn = tree.body[0]
+            assert isinstance(fn, ast.FunctionDef)
+            with self.assertRaises(RuntimeError) as ctx:
+                get_function_facts(fn)
+            self.assertIn("function_facts", str(ctx.exception))
+            with self.assertRaises(RuntimeError) as compile_ctx:
+                _compiled_with_stdlib(source)
+            self.assertIn("function_facts", str(compile_ctx.exception))
+
+    def test_per_function_non_final_isolation(self) -> None:
+        source = (
+            "from collections.abc import Callable\n"
+            "def apply(fn: Callable[[int], int], v: int) -> int:\n"
+            "    return fn(v)\n"
+            "def first() -> int:\n"
+            "    x = 1\n"
+            "    x = 2\n"
+            "    return x\n"
+            "def second() -> int:\n"
+            "    x = 10\n"
+            "    return apply(lambda y: x + y, 5)\n"
+        )
+        jasmin = _compiled_with_stdlib(source)
+        self.assertIn(".method public static second", jasmin)
