@@ -874,8 +874,8 @@ class HigherOrderBuiltinTests(unittest.TestCase):
                         "def square(n: int) -> int:",
                         "    return n * n",
                         "",
-                        "def use(xs: list[int], ys: list[int]) -> int:",
-                        "    return len(map(square, xs, ys))",
+                        "def use(xs: list[int]) -> int:",
+                        "    return len(map(square))",
                         "",
                     )
                 ),
@@ -945,7 +945,7 @@ class HigherOrderBuiltinTests(unittest.TestCase):
                 "\n".join(
                     (
                         "def use(xs: list[int]) -> int:",
-                        "    return len(filter(None, xs))",
+                        "    return len(filter(1, xs))",
                         "",
                     )
                 ),

@@ -27,7 +27,6 @@ _MARK = "### "
 _REJECTED = (
     ("a, *b, *c = [1, 2, 3]", "only one target can have a star"),
     ("a, b = 1, 2, 3", "assignment unpack length does not match"),
-    ("print(1, *[2, 3])", "print() accepts one starred list, and nothing else"),
     ("xs = [1]\n    ys = divmod(*xs, *xs)", "how many arguments the star gives"),
 )
 

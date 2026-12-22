@@ -1261,15 +1261,23 @@ class Screen:
 
 ## map, filter, and sorted
 
-`map(fn, xs)`, `filter(fn, xs)`, and `sorted(xs)` take one array or
-`ArrayList` and return a new `ArrayList`. `fn` is a one-argument
-`Callable`, a module function, or a `lambda` whose parameter type comes
-from the sequence. `sorted` also takes `key` and `reverse`. `reverse`
-may be any `bool`. A builtin works in place of `fn`: `map(str, xs)`,
-`sorted(words, key=len)`, and `key=str.lower`. A plain ascending sort calls
-`Collections.sort(List)`. Any other sort builds `Owner$cmp$N`, which
-implements `Comparator`, and swaps the two `compare` arguments when
-`reverse` is true.
+`map(fn, xs, ...)`, `filter(fn, xs)`, and `sorted(xs)` take one or more
+arrays or `ArrayList` values and eagerly return a new `ArrayList`.
+`map` accepts two or more sequences (with a module function or a
+`lambda`), stopping at the shortest sequence. `filter(None, xs)` keeps
+truthy items. For single-sequence `map` and `filter`, `fn` is a
+one-argument `Callable`, a module function, or a `lambda` whose
+parameter type comes from the sequence. `sorted` also takes `key` and
+`reverse`. `reverse` may be any `bool`. A builtin works in place of
+`fn`: `map(str, xs)`, `sorted(words, key=len)`, and `key=str.lower`. A
+plain ascending sort calls `Collections.sort(List)`. Any other sort
+builds `Owner$cmp$N`, which implements `Comparator`, and swaps the two
+`compare` arguments when `reverse` is true.
+
+Pass 2 also lowers mixed `print(a, *items, b)` calls, chained
+comparisons with `in` or `not in` (such as `1 < x in items`),
+`dict((k, v) for ...)`, and `xs.extend(x for ...)`. `from math import
+pi, e, tau` binds those constants and respects local shadowing.
 
 ```python
 def square(n: int) -> int:

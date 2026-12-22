@@ -60,7 +60,6 @@ def outer() -> None:
   `None`, and test for it.
 - `f(*items)` when more than one number of arguments fits the function, and
   `f(**options)`.
-- `print(1, *items)`. `print(*items)` compiles.
 
 A parameter that is a list is an array, so the function cannot change it:
 
@@ -96,9 +95,9 @@ and a keyword call of a function value do not compile.
 ## Expressions and statements
 
 - A generator expression as a value, `g = (x for x in items)`. It compiles in
-  a call that reads all of it, such as `sum`, `any`, `join`, and `sorted`.
+  a call that reads all of it, such as `sum`, `any`, `join`, `sorted`,
+  `dict`, and `list.extend`.
 - `items[0:2] = [9]`, `slice()`, and `a[1, 2]`.
-- `1 < x in items`. Write two tests with `and`.
 - `a & b`, `a | b`, and `a - b` on sets, `frozenset`, and `bytearray`.
 - A `yield` that receives a sent value, `yield` in a `lambda`, and
   `yield from` in an `async def`, which CPython also rejects.
@@ -146,8 +145,7 @@ can differ from CPython.
   `getattr`, `setattr`, `type`, and `super` other than `super().name(...)`.
 - `enumerate` as a value. It compiles in a `for` and in a comprehension with
   two names.
-- `map` with two lists, and `filter(None, items)`. Use a comprehension.
-- `math.inf`, `math.nan`, and `from math import pi`. `math.pi` compiles.
+- `math.inf` and `math.nan`.
 - `enum`, `datetime`, `random`, `os`, `pathlib`, `hashlib`, `threading`,
   `sqlite3`, `subprocess`, `pickle`, `copy`, `heapq`, and `collections`
   (`Counter`, `deque`, `defaultdict`). Use the Java or Android class.

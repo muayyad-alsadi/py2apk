@@ -1,0 +1,295 @@
+"""Tests for the two-pass AST lowering framework and its processors."""
+
+from __future__ import annotations
+
+import ast
+import re
+import unittest
+from pathlib import Path
+
+from _compile_helpers import _compiled_with_stdlib
+from test_python_idioms import _run_program
+
+from Py2APK.compiler_j import JasminCompilerError
+from Py2APK.compiler_j.passes import (
+    Ctx,
+    lower,
+    processor_names,
+    processor_off,
+    register_processor,
+    run_pass2,
+)
+
+_IDIOMS = Path(__file__).parent / "idioms"
+_TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+
+
+def _norm_temps(text: str) -> str:
+    """Normalize generated temporary names to deterministic placeholders."""
+    seen: dict[str, str] = {}
+
+    def _repl(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        if raw not in seen:
+            seen[raw] = f"$t{len(seen) + 1}"
+        return seen[raw]
+
+    return re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", _repl, text)
+
+
+def _validate_ast(test: unittest.TestCase, tree: ast.AST) -> None:
+    """Check every node has lineno (if applicable), valid ctx, and no sharing."""
+    seen: set[int] = set()
+
+    def _check(node: ast.AST, expected_ctx: type[ast.expr_context] | None) -> None:
+        if not isinstance(
+            node, (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
+        ):
+            nid = id(node)
+            test.assertNotIn(nid, seen, f"Shared AST node: {ast.dump(node)}")
+            seen.add(nid)
+        if "lineno" in node._attributes:
+            test.assertTrue(
+                hasattr(node, "lineno") and isinstance(node.lineno, int),
+                f"Missing lineno on {ast.dump(node)}",
+            )
+        if expected_ctx is not None and isinstance(
+            node, (ast.Name, ast.Attribute, ast.Subscript, ast.List, ast.Tuple, ast.Starred)
+        ):
+            test.assertIsInstance(
+                node.ctx,
+                expected_ctx,
+                f"Bad ctx on {ast.dump(node)}: expected {expected_ctx.__name__}",
+            )
+        store_target = isinstance(
+            node,
+            (
+                ast.AugAssign,
+                ast.AnnAssign,
+                ast.For,
+                ast.AsyncFor,
+                ast.NamedExpr,
+                ast.comprehension,
+            ),
+        )
+        for field, value in ast.iter_fields(node):
+            if field in {"annotation", "returns"}:
+                continue
+            child_ctx: type[ast.expr_context] | None = None
+            if (
+                (isinstance(node, ast.Assign) and field == "targets")
+                or (store_target and field == "target")
+                or (isinstance(node, ast.withitem) and field == "optional_vars")
+            ):
+                child_ctx = ast.Store
+            elif isinstance(node, ast.Delete) and field == "targets":
+                child_ctx = ast.Del
+            elif isinstance(node, (ast.List, ast.Tuple, ast.Starred)) and field in {
+                "elts",
+                "value",
+            }:
+                child_ctx = type(node.ctx)
+            elif field != "ctx":
+                child_ctx = ast.Load
+            if isinstance(value, ast.AST):
+                _check(value, child_ctx)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        _check(item, child_ctx)
+
+    _check(tree, None)
+
+
+_REWRITE_CASES: list[tuple[str, str]] = [
+    (
+        "def f(d: dict[str, int], k: str) -> None:\n    del d[k]\n",
+        "def f(d: dict[str, int], k: str) -> None:\n    d.pop(k)",
+    ),
+    (
+        "def f(x: int) -> None:\n    assert x > 0\n",
+        "def f(x: int) -> None:\n    if not x > 0:\n        raise AssertionError()",
+    ),
+    (
+        "def f(x: int, m: list[int]) -> None:\n    assert x > 0, m\n",
+        "def f(x: int, m: list[int]) -> None:\n    if not x > 0:\n        raise AssertionError(str(m))",
+    ),
+    (
+        "def f(a: int, b: int) -> tuple[int, int]:\n    return divmod(a, b)\n",
+        "def f(a: int, b: int) -> tuple[int, int]:\n    return (a // b, a % b)",
+    ),
+    (
+        "def f(xs: list[int]) -> list[int]:\n    return list(filter(None, xs))\n",
+        "def f(xs: list[int]) -> list[int]:\n    return [_item for _item in [$t1 for $t1 in xs if $t1]]",
+    ),
+    (
+        "def f(x: int, items: list[int]) -> bool:\n    return 1 < x in items\n",
+        "def f(x: int, items: list[int]) -> bool:\n    return 1 < x and x in items",
+    ),
+    (
+        "def f(a: list[int], b: list[int]) -> list[int]:\n    return map(lambda x, y: x + y, a, b)\n",
+        "def f(a: list[int], b: list[int]) -> list[int]:\n    return [$t1 + $t2 for $t1, $t2 in zip(a, b)]",
+    ),
+    (
+        "def f(xs: list[int]) -> dict[int, int]:\n    return dict((x, x) for x in xs)\n",
+        "def f(xs: list[int]) -> dict[int, int]:\n    return {x: x for x in xs}",
+    ),
+    (
+        "def f(xs: list[int], ys: list[int]) -> None:\n    xs.extend(y for y in ys)\n",
+        "def f(xs: list[int], ys: list[int]) -> None:\n    xs.extend([y for y in ys])",
+    ),
+]
+
+_UNCHANGED_CASES: list[str] = [
+    "def f(x: int) -> bool:\n    return 1 < x < 3\n",
+    "def f(xs: list[int]) -> list[int]:\n    return map(g, xs)\n",
+    "def f(xs: list[int]) -> list[int]:\n    return filter(g, xs)\n",
+    "def f(x: int) -> None:\n    del x\n",
+    "def f(rows: list[tuple[int, int]]) -> None:\n    for a, b in rows:\n        print(a, b)\n",
+    "def f(rows: list[int]) -> None:\n    for i, x in enumerate(rows):\n        print(i, x)\n",
+    "async def f(xs: list[int]):\n    yield from xs\n",
+    "def f(x: list[int]) -> None:\n    match x:\n        case [a, b]:\n            print(a, b)\n",
+]
+
+
+class AstPassesTests(unittest.TestCase):
+    def test_rewrite_table(self) -> None:
+        for source, expected in _REWRITE_CASES:
+            with self.subTest(source=source):
+                tree = lower(ast.parse(source))
+                _validate_ast(self, tree)
+                self.assertEqual(_norm_temps(ast.unparse(tree)), expected)
+
+    def test_negative_cases_unchanged(self) -> None:
+        for source in _UNCHANGED_CASES:
+            with self.subTest(source=source):
+                before = ast.parse(source)
+                after = lower(ast.parse(source))
+                _validate_ast(self, after)
+                # Strip type annotations added by infer_types? None of these lack them.
+                self.assertEqual(ast.dump(before), ast.dump(after))
+
+    def test_idempotence_on_idioms_and_templates(self) -> None:
+        files = sorted(_IDIOMS.glob("*.py")) + sorted(_TEMPLATES.rglob("*.py"))
+        self.assertGreater(len(files), 50)
+        for path in files:
+            with self.subTest(path=str(path)):
+                src = path.read_text(encoding="utf-8")
+                once = lower(ast.parse(src, filename=str(path)), source=path)
+                _validate_ast(self, once)
+                dump1 = ast.dump(once)
+                twice = run_pass2(once, source=path)
+                self.assertEqual(dump1, ast.dump(twice))
+
+    def test_duplicate_registration_raises(self) -> None:
+        existing = processor_names()[0]
+        with self.assertRaises(ValueError):
+            register_processor(
+                existing,
+                lambda _n, _c: False,
+                lambda n, _c: n,
+            )
+
+    def test_error_includes_processor_name_and_line(self) -> None:
+        ctx = Ctx(source=Path("demo.py"), processor="my_proc")
+        node = ast.parse("x = 1\ny = 2\n").body[1]
+        with self.assertRaises(JasminCompilerError) as raised:
+            ctx.error(node, "bad form")
+        msg = str(raised.exception)
+        self.assertIn("my_proc", msg)
+        self.assertIn("demo.py:2", msg)
+        self.assertIn("bad form", msg)
+
+    def test_processor_off_restores_state(self) -> None:
+        src = "def f(d: dict[str, int], k: str) -> None:\n    del d[k]\n"
+        with processor_off("del_subscript"):
+            off_tree = lower(ast.parse(src))
+            self.assertIn("del d[k]", ast.unparse(off_tree))
+        on_tree = lower(ast.parse(src))
+        self.assertIn("d.pop(k)", ast.unparse(on_tree))
+
+    def test_registration_order(self) -> None:
+        names = processor_names()
+        self.assertLess(names.index("builtin_key"), names.index("made_container"))
+        self.assertLess(names.index("made_container"), names.index("reads_all_items"))
+
+    def test_assert_messages_match_cpython(self) -> None:
+        source = """\
+def check_assert(kind: int) -> str:
+    try:
+        if kind == 0:
+            assert False
+        elif kind == 1:
+            assert False, "bad"
+        elif kind == 2:
+            assert False, 42
+        elif kind == 3:
+            assert False, True
+        elif kind == 4:
+            assert False, None
+        else:
+            assert False, [1, 2]
+    except AssertionError as exc:
+        return str(exc)
+    return "ok"
+
+def main(args: list[str]) -> None:
+    for i in range(6):
+        print(i, check_assert(i))
+"""
+        out = _run_program(self, source)
+        self.assertEqual(
+            out,
+            "0 \n1 bad\n2 42\n3 True\n4 None\n5 [1, 2]\n",
+        )
+
+    def test_divmod_eval_order_in_control_flow(self) -> None:
+        source = """\
+from collections.abc import Callable
+
+class Log:
+    def __init__(self) -> None:
+        self.items: str = ""
+
+    def trace(self, v: int) -> int:
+        self.items = f"{self.items},{v}" if self.items else str(v)
+        return v
+
+def main(args: list[str]) -> None:
+    log = Log()
+    # Inside while test
+    n = 1
+    while n > 0 and divmod(log.trace(7), log.trace(3)) == (2, 1):
+        n -= 1
+    # Inside short-circuit and / or
+    _ = False and divmod(log.trace(9), log.trace(2)) == (4, 1)
+    _ = True or divmod(log.trace(9), log.trace(2)) == (4, 1)
+    # Inside IfExp
+    pair = divmod(log.trace(10), log.trace(4)) if n == 0 else divmod(log.trace(99), log.trace(5))
+    # Inside list comprehension
+    pairs = [divmod(log.trace(x), log.trace(2)) for x in [5, 6]]
+    # Inside lambda
+    fn: Callable[[int], tuple[int, int]] = lambda a: divmod(log.trace(a), log.trace(3))
+    q, r = pair
+    fq, fr = fn(8)
+    print(q, r, pairs[0][0], pairs[0][1], pairs[1][0], pairs[1][1], fq, fr, log.items)
+"""
+        out = _run_program(self, source)
+        self.assertEqual(
+            out,
+            "2 2 2 1 3 0 2 2 7,3,10,4,5,2,6,2,8,3\n",
+        )
+
+    def test_math_from_import_rejects_unknown_and_specials(self) -> None:
+        for name in ("inf", "nan", "no_such_name"):
+            source = f"from math import {name}\ndef main(args: list[str]) -> None:\n    pass\n"
+            with (
+                self.subTest(name=name),
+                self.assertRaises(JasminCompilerError) as raised,
+            ):
+                _ = _compiled_with_stdlib(source)
+            self.assertIn(f"unsupported import math.{name}", str(raised.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

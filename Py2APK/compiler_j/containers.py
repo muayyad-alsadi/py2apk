@@ -478,24 +478,14 @@ class _ContainersMixin(_CompilerBase):
         return True
 
     def _delete_statement(self, node: ast.Delete) -> None:
-        """Lower ``del``. A deleted local keeps its slot, and loses its name."""
+        """Lower ``del name``. A deleted local keeps its slot, and loses its name."""
         for target in node.targets:
             if isinstance(target, ast.Name):
                 if self.locals.pop(target.id, None) is None:
                     raise self.error(target, f"unknown local {target.id!r}")
                 self.list_elements.pop(target.id, None)
                 continue
-            if not isinstance(target, ast.Subscript) or isinstance(
-                target.slice, ast.Slice
-            ):
-                raise self.error(target, "del accepts a name or one item")
-            method = ast.Attribute(target.value, "pop", ast.Load())
-            call = ast.Call(method, [target.slice], [])
-            call = ast.fix_missing_locations(ast.copy_location(call, target))
-            result = self._container_call(call, emit=True)
-            if result is None:
-                raise self.error(target, "del needs a list or a dict")
-            self._instruction("pop2" if result in {"D", "J"} else "pop")
+            raise self.error(target, "del accepts a name or one item")
 
     # Literals for a place that has a type
 

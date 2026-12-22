@@ -63,8 +63,8 @@ needs a type:
 
 | Rewrite | Function | Notes |
 |---|---|---|
-| `match` becomes an `if` chain | `_match_statement`, `builtins.py:481`, and `_pattern_test` | Returns `list[stmt]` when subject is not a `Name`. |
-| `assert x, m` becomes `if not x: raise AssertionError(str(m))` (or `AssertionError()` when `m is None`) | `_assert_statement`, `builtins.py:465` | Known Jasmin change; runtime output stays identical. |
+| `match` becomes an `if` chain | moved to `lower_match_statement` (`passes/statements.py`) | Returns `list[stmt]` when subject is not a `Name`. |
+| `assert x, m` becomes `if not x: raise AssertionError(str(m))` (or `AssertionError()` when `m is None`) | moved to `lower_assert_statement` (`passes/statements.py`) | Known Jasmin change; runtime output stays identical. |
 | `print(*items)` becomes `print(sep.join([str(x) for x in items]))` | `_spread_print`, `places.py:345` | Unified with mixed-arg `print(a, *items, b)`. |
 | `a[i] += v` and `a.b.c += v` become `a[i] = a[i] + v` | `_augmented_assign`, `module.py:452` | Returns `list[stmt]` to hold non-`Name` receiver/index. `BinOp.left` uses `ast.Load()`. Skip `ast.Slice`. Keep `Name` handling in `module.py` because `sum()` (`builtins.py:280`) emits `ast.AugAssign`. |
 | `del d[k]` becomes `d.pop(k)` | `_delete_statement`, `containers.py:480` | Multi-target `del x, d[k]` returns `list[stmt]` splitting `del x` and `d.pop(k)`. `del name` stays in the writer. Note: `del obj[k]` on a user class with `.pop()` now calls `.pop()`. |
@@ -74,7 +74,7 @@ These stay in the writer in this goal:
 - `_for_unpacked` (`loops.py:239`): handles only nested or starred
   targets (`for a, (b, *c) in rows`), not plain `for a, b in rows`, and
   is also called for writer-generated `_InnerFor` nodes
-  (`comprehensions.py:428`, `builtins.py:251`) and `_for_enumerate`
+  (`comprehensions.py:248`, `builtins.py:220`) and `_for_enumerate`
   (`loops.py:204`).
 - `zip` (result type), `sum` and `any` over a generator (early exit),
   and `-x` as `x * -1`: deferred to `typed-rewrites`.
@@ -162,5 +162,4 @@ grows. So it always ends. The scans of the writer are the goal
 
 ## Git Pin Points
 - goal created: `903184c`
-- plan changed to real users: 2026-12-22
-- plan refined from multi-model critique: 2026-12-22
+- goal claimed: `1489776`

@@ -11,16 +11,16 @@ from Py2APK.compiler_j.builtins import _BuiltinsMixin
 from Py2APK.compiler_j.calls import _CallsMixin
 from Py2APK.compiler_j.collections import _CollectionsMixin, _HigherOrderMixin
 from Py2APK.compiler_j.compare import _CompareMixin
-from Py2APK.compiler_j.comprehensions import _ComprehensionsMixin, rewrite_calls
+from Py2APK.compiler_j.comprehensions import _ComprehensionsMixin
 from Py2APK.compiler_j.containers import _ContainersMixin
 from Py2APK.compiler_j.exceptions import _ExceptionsMixin
 from Py2APK.compiler_j.expr import _ExprMixin
 from Py2APK.compiler_j.generators import _GeneratorsMixin
 from Py2APK.compiler_j.hints import _HintsMixin
-from Py2APK.compiler_j.infer import infer_types
 from Py2APK.compiler_j.lambdas import _LambdasMixin
 from Py2APK.compiler_j.loops import _LoopsMixin
 from Py2APK.compiler_j.module import _ModuleMixin
+from Py2APK.compiler_j.passes import lower
 from Py2APK.compiler_j.places import _PlacesMixin
 from Py2APK.compiler_j.types import (
     JasminCompilerError,
@@ -72,7 +72,7 @@ def compile_py2j(
         location = f"{source}:{exc.lineno or '?'}"
         raise JasminCompilerError(f"{location}: invalid syntax: {exc.msg}") from exc
 
-    tree = rewrite_calls(infer_types(tree))
+    tree = lower(tree, source=source)
     compiler = _Compiler(source, output, tree, catalog, project, min_api)
     compiler.project_root = _project_root(source)
     try:

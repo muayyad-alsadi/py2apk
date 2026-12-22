@@ -1,0 +1,84 @@
+# Two AST Passes
+
+The Jasmin compiler lowers a Python file in two AST passes before the
+Jasmin writer runs.
+
+| Pass | Function | What it does |
+|---|---|---|
+| 1 | `infer_types` | Infers types and writes them into the tree as normal annotations. |
+| 2 | `run_pass2` | Runs one children-first walk over the tree and applies registered processors. |
+
+`lower` in `Py2APK/compiler_j/passes/__init__.py` runs Pass 1 and then
+Pass 2. `compile_py2j` calls `lower`.
+
+## How a processor works
+
+Register a processor with `register_processor`:
+
+```python
+register_processor("chained_in", is_chained_in, lower_chained_in)
+```
+
+- `name`: a unique name. It appears in error messages and in tests.
+  Duplicate names raise `ValueError`.
+- `is_applicable(node, ctx) -> bool`: a fast check on one node and the
+  current traversal context.
+- `process(node, ctx) -> ast.AST | list[ast.stmt]`: returns the lowered
+  node, or a list of statements when inside a statement list.
+
+`Ctx` gives a processor three tools:
+
+- `ctx.new_name(prefix)`: returns a fresh synthetic name with `$`
+  (for example `$held1`), reset on each `lower` call.
+- `ctx.in_async_function`: `True` inside an `async def`, `False` inside
+  a plain `def` or at module level.
+- `ctx.error(node, msg)`: raises `JasminCompilerError` with the source
+  path, user line number, and processor name.
+
+Tests can disable one processor with `processor_off(name)` or with
+`lower(tree, disabled=(name,))`.
+
+## The eleven rules
+
+1. **One walk for Pass 2.** Pass 2 walks the tree one time, regardless
+   of how many processors are registered. No processor walks the whole
+   tree again.
+2. **Children first.** Every child is lowered before its parent is
+   visited.
+3. **Final form (no revisit).** Returned descendants are not visited
+   again in Pass 2. Every returned subtree must already compile in the
+   Jasmin writer. Running `run_pass2` a second time must not change the
+   tree.
+4. **Small reads only.** A processor may read its own node, its
+   descendants, and `ctx`. It must not walk the module.
+5. **Repeat only over a list.** A processor may repeat work only over
+   items it already collected, only when each round adds to a set that
+   only grows, and only until a round adds nothing.
+6. **Types.** A new local does not need an annotation; the Jasmin
+   writer infers local types.
+7. **Lines.** Each new node gets the source location of the node it
+   replaces (`ast.copy_location`, with `ast.fix_missing_locations`
+   scoped only to the new subtree).
+8. **Names.** Use `ctx.new_name(...)` for temporary names. No user can
+   write a name with `$`.
+9. **Replacement scheduling.** On one node, processors run in
+   registration order. Later processors see a node returned by an
+   earlier one. Returning `list[stmt]` is valid only in a statement
+   list and ends the loop for that node.
+10. **One file has the order.** All `register_processor` calls live in
+    `Py2APK/compiler_j/passes/__init__.py`. Their order there is the
+    execution order on one node.
+11. **No shared AST nodes.** Copy a node (`copy.deepcopy`) before
+    placing it in two positions, and set `ast.Load()` and `ast.Store()`
+    contexts accurately.
+
+## Adding a processor
+
+1. Put the predicate and lowering function in the right module under
+   `Py2APK/compiler_j/passes/` (`calls.py`, `statements.py`, or
+   `sugar.py`), importing `Ctx` under `if TYPE_CHECKING:`.
+2. Register the processor in `Py2APK/compiler_j/passes/__init__.py` in
+   the exact order it should run relative to other processors.
+3. Add positive, negative, and idempotence tests in
+   `tests/test_ast_passes.py`, and add a JVM-vs-CPython idiom in
+   `tests/idioms/`.

@@ -31,9 +31,6 @@ _INSTANCE_CLASSES = {
     "dict": "java/util/Map",
     "set": "java/util/Set",
 }
-_ASSERTION = "java/lang/AssertionError"
-
-
 def _call_name(name: str, *arguments: ast.expr) -> ast.Call:
     return ast.Call(ast.Name(name, ast.Load()), list(arguments), [])
 
@@ -43,20 +40,8 @@ def _placed(made: ast.AST, origin: ast.AST) -> Any:
     return ast.fix_missing_locations(ast.copy_location(made, origin))
 
 
-class _Renamed(ast.NodeTransformer):
-    """Replace names with the expressions that a pattern binds."""
-
-    def __init__(self, bound: dict[str, ast.expr]) -> None:
-        self.bound = bound
-
-    def visit_Name(self, node: ast.Name) -> ast.expr:
-        return self.bound.get(node.id, node)
-
-
 class _BuiltinsMixin(_CompilerBase):
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {
-        ast.Assert: "_assert_statement",
-        ast.Match: "_match_statement",
         ast.Delete: "_delete_statement",
     }
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {_TextOf: "_text_value"}
@@ -75,7 +60,6 @@ class _BuiltinsMixin(_CompilerBase):
         "repr": "_repr_call",
         "zip": "_zip_call",
         "isinstance": "_isinstance_call",
-        "divmod": "_divmod_call",
     }
 
     def _is_shadowed(self, name: str) -> bool:
@@ -214,21 +198,6 @@ class _BuiltinsMixin(_CompilerBase):
             return
         _ = self._widen(kind, "D")
 
-    def _divmod_call(self, node: ast.Call, emit: bool) -> str:
-        if len(node.args) != 2 or node.keywords:
-            raise self.error(node, "divmod() accepts two numbers")
-        if not emit:
-            left, right = node.args
-        else:
-            left, right = (self._hold_value(item) for item in node.args)
-        pair = ast.Tuple(
-            [
-                ast.BinOp(left, ast.FloorDiv(), right),
-                ast.BinOp(left, ast.Mod(), right),
-            ],
-            ast.Load(),
-        )
-        return self._result(_placed(pair, node), emit)
 
     # Loops
 
@@ -462,80 +431,4 @@ class _BuiltinsMixin(_CompilerBase):
 
     # Statements
 
-    def _assert_statement(self, node: ast.Assert) -> None:
-        failed = self._label("assert")
-        passed = self._label("asserted")
-        self._condition_jump_false(node.test, failed)
-        self._instruction(f"goto {passed}")
-        self._instruction(f"{failed}:", indented=False)
-        self._instruction(f"new {_ASSERTION}")
-        self._instruction("dup")
-        if node.msg is None:
-            self._instruction(f"invokespecial {_ASSERTION}/<init>()V")
-        else:
-            _ = self._text_value(_TextOf(node.msg))
-            self._instruction(f"invokespecial {_ASSERTION}/<init>({_OBJECT})V")
-        self._instruction("athrow")
-        self._instruction(f"{passed}:", indented=False)
 
-    def _match_statement(self, node: ast.Match) -> None:
-        """Lower ``match`` to a chain of ``if`` statements."""
-        subject: ast.expr = node.subject
-        if not isinstance(subject, ast.Name):
-            subject = self._hold_value(subject)
-        chain: list[ast.stmt] = []
-        for case in reversed(node.cases):
-            bound: dict[str, ast.expr] = {}
-            test = self._pattern_test(case.pattern, subject, bound)
-            names: list[ast.stmt] = [
-                ast.Assign([ast.Name(name, ast.Store())], value)
-                for name, value in bound.items()
-            ]
-            body = names + case.body
-            if case.guard is not None:
-                guard = _Renamed(bound).visit(case.guard)
-                test = guard if test is None else ast.BoolOp(ast.And(), [test, guard])
-            if test is None:
-                chain = body
-                continue
-            chain = [_placed(ast.If(test, body, chain), case.pattern)]
-        for statement in chain:
-            self._statement(_placed(statement, node))
-
-    def _pattern_test(
-        self, pattern: ast.pattern, subject: ast.expr, bound: dict[str, ast.expr]
-    ) -> ast.expr | None:
-        """Return the test for ``pattern``. ``None`` means it always matches."""
-        if isinstance(pattern, ast.MatchValue):
-            return ast.Compare(subject, [ast.Eq()], [pattern.value])
-        if isinstance(pattern, ast.MatchSingleton):
-            return ast.Compare(subject, [ast.Is()], [ast.Constant(pattern.value)])
-        if isinstance(pattern, ast.MatchOr):
-            tests = [self._pattern_test(item, subject, {}) for item in pattern.patterns]
-            found = [test for test in tests if test is not None]
-            if len(found) != len(tests):
-                return None
-            return ast.BoolOp(ast.Or(), found)
-        if isinstance(pattern, ast.MatchAs):
-            test = None
-            if pattern.pattern is not None:
-                test = self._pattern_test(pattern.pattern, subject, bound)
-            if pattern.name is not None:
-                bound[pattern.name] = subject
-            return test
-        if isinstance(pattern, ast.MatchClass) and not pattern.patterns:
-            return self._class_pattern(pattern, subject, bound)
-        raise self.error(
-            pattern, "match accepts literals, names, |, and Class(field=...)"
-        )
-
-    def _class_pattern(
-        self, pattern: ast.MatchClass, subject: ast.expr, bound: dict[str, ast.expr]
-    ) -> ast.expr:
-        tests: list[ast.expr] = [_call_name("isinstance", subject, pattern.cls)]
-        for name, inner in zip(pattern.kwd_attrs, pattern.kwd_patterns, strict=True):
-            value = ast.Attribute(subject, name, ast.Load())
-            test = self._pattern_test(inner, value, bound)
-            if test is not None:
-                tests.append(test)
-        return tests[0] if len(tests) == 1 else ast.BoolOp(ast.And(), tests)

@@ -307,6 +307,9 @@ Android shows "App Not Responding" (ANR) when the UI thread is blocked.
   Correct each flagged anchor until the report shows `drift="0"`.
   That pass checks file:line refs, backticked symbols, and numeric
   anchors. Check prose claims about what compiles against `Py2APK/compiler_j`.
+- A new form of Python that can be written as a form that compiles SHOULD be
+  a processor in `Py2APK/compiler_j/passes`, not new code in the Jasmin
+  writer. See [docs/ast-passes.md](docs/ast-passes.md).
 - Preserve the staged pipeline so intermediate output can be inspected and
   failures can be diagnosed.
 - Keep the success path flat. A failing check returns early (never-nester).

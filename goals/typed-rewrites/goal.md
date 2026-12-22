@@ -18,8 +18,8 @@ does today. They work now, and they need a type too:
 
 | Rewrite | Function |
 |---|---|
-| `zip(a, b)` becomes a list built by index | `_zip_call`, `builtins.py:349` |
-| `sum`, `any`, and others over a generator become a loop | `_each_value`, `builtins.py:235` |
+| `zip(a, b)` becomes a list built by index | `_zip_call`, `builtins.py:318` |
+| `sum`, `any`, and others over a generator become a loop | `_each_value`, `builtins.py:204` |
 | `-x` becomes `x * -1` | `_times_minus_one`, `expr.py:108` |
 
 One goal, because all of them need the same new part: a processor that

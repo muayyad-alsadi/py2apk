@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 from collections import deque
 from typing import Any, ClassVar
 
@@ -450,20 +451,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._assign(node.targets[0], node.value)
 
     def _augmented_assign(self, node: ast.AugAssign) -> None:
-        """Lower ``a += b`` to ``a = a + b``. Evaluate an index one time."""
-        target: ast.expr = node.target
-        if isinstance(target, ast.Subscript) and not isinstance(
-            target.slice, ast.Slice
-        ):
-            place = (self._hold_value(target.value), self._hold_value(target.slice))
-            target = ast.copy_location(ast.Subscript(*place, ast.Store()), target)
-        if isinstance(target, ast.Attribute) and not isinstance(target.value, ast.Name):
-            receiver = self._hold_value(target.value)
-            target = ast.copy_location(
-                ast.Attribute(receiver, target.attr, ast.Store()), target
-            )
-        value = ast.BinOp(target, node.op, node.value)
-        self._assign(target, ast.copy_location(value, node))
+        """Lower ``name += b`` to ``name = name + b``."""
+        value = ast.BinOp(node.target, node.op, node.value)
+        self._assign(node.target, ast.copy_location(value, node))
 
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
@@ -526,6 +516,11 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 owner, field_name, descriptor = constant
                 self._instruction(f"getstatic {owner}/{field_name} {descriptor}")
                 return descriptor
+            math_value = self._math_constants.get(node.id)
+            if math_value is not None:
+                return self._expression(
+                    ast.copy_location(ast.Constant(math_value), node)
+                )
             return self._emit_function_ref(node)
         self._instruction(f"{self._load_opcode(local[1])} {local[0]}")
         element = self.list_elements.get(node.id)
@@ -539,6 +534,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             constant = self.imported_constants.get(node.id)
             if constant is not None:
                 return constant[2]
+            if node.id in self._math_constants:
+                return "F"
             return _descriptor_of_function_ref(self, node)
         element = self.list_elements.get(node.id)
         if element is not None:
@@ -688,6 +685,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(node, "await is only supported inside async def")
 
     def emit(self) -> str:
+        self._math_constants: dict[str, float] = {}
         classes, functions, constants = self._collect_module_members()
         has_module = bool(functions or constants)
         if len(classes) == 1 and not has_module:
@@ -991,8 +989,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             )
 
     def _bind_math_from_import(self, node: ast.ImportFrom) -> None:
+        math_constants = {"pi": math.pi, "e": math.e, "tau": math.tau}
         for alias in node.names:
             local = alias.asname or alias.name
+            if alias.name in math_constants:
+                self._math_constants[local] = math_constants[alias.name]
+                continue
             row = math_method(alias.name)
             if row is None:
                 raise self.error(node, f"unsupported import math.{alias.name}")

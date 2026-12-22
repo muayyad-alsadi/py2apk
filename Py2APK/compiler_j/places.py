@@ -294,8 +294,6 @@ class _PlacesMixin(_CompilerBase):
         """Replace each ``*pair`` in a call with the items of the tuple."""
         if not any(isinstance(item, ast.Starred) for item in node.args):
             return node
-        if isinstance(node.func, ast.Name) and node.func.id == "print":
-            return self._spread_print(node)
         place, held = next(
             (i, item.value)
             for i, item in enumerate(node.args)
@@ -342,25 +340,6 @@ class _PlacesMixin(_CompilerBase):
                 arguments = [_listed(arguments[0])]
         return ast.copy_location(ast.Call(node.func, arguments, node.keywords), node)
 
-    def _spread_print(self, node: ast.Call) -> ast.Call:
-        """Turn ``print(*items)`` into one joined text."""
-        if len(node.args) != 1 or not isinstance(node.args[0], ast.Starred):
-            raise self.error(node, "print() accepts one starred list, and nothing else")
-        named = {keyword.arg: keyword.value for keyword in node.keywords}
-        separator = named.get("sep") or ast.Constant(" ")
-        name = "$printed"
-        text = ast.Call(ast.Name("str", ast.Load()), [ast.Name(name, ast.Load())], [])
-        clause = ast.comprehension(
-            ast.Name(name, ast.Store()), node.args[0].value, [], is_async=0
-        )
-        joined = ast.Call(
-            ast.Attribute(separator, "join", ast.Load()),
-            [ast.ListComp(text, [clause])],
-            [],
-        )
-        rest = [keyword for keyword in node.keywords if keyword.arg != "sep"]
-        call = ast.copy_location(ast.Call(node.func, [joined], rest), node)
-        return ast.fix_missing_locations(call)
 
     def _unpack_item(self, target: ast.expr, item: ast.expr) -> None:
         """Assign one unpacked item. ``_`` can take items of any type."""

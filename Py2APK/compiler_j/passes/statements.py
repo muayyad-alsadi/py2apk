@@ -1,0 +1,294 @@
+"""Pass-2 statement and expression rewrites moved out of the Jasmin writer."""
+
+from __future__ import annotations
+
+import ast
+import copy
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from Py2APK.compiler_j.passes import Ctx
+
+
+def _call_name(name: str, *arguments: ast.expr) -> ast.Call:
+    return ast.Call(ast.Name(name, ast.Load()), list(arguments), [])
+
+
+class _Renamed(ast.NodeTransformer):
+    """Replace names with copies of the expressions that a pattern binds."""
+
+    def __init__(self, bound: dict[str, ast.expr]) -> None:
+        self.bound = bound
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        replacement = self.bound.get(node.id)
+        if replacement is None:
+            return node
+        return copy.deepcopy(replacement)
+
+
+def _supported_pattern(pattern: ast.pattern) -> bool:
+    if isinstance(pattern, (ast.MatchValue, ast.MatchSingleton)):
+        return True
+    if isinstance(pattern, ast.MatchOr):
+        return all(_supported_pattern(item) for item in pattern.patterns)
+    if isinstance(pattern, ast.MatchAs):
+        return pattern.pattern is None or _supported_pattern(pattern.pattern)
+    if isinstance(pattern, ast.MatchClass):
+        return not pattern.patterns and all(
+            _supported_pattern(item) for item in pattern.kwd_patterns
+        )
+    return False
+
+
+def _class_pattern(
+    pattern: ast.MatchClass,
+    subject: ast.expr,
+    bound: dict[str, ast.expr],
+) -> ast.expr:
+    tests: list[ast.expr] = [
+        _call_name("isinstance", copy.deepcopy(subject), copy.deepcopy(pattern.cls))
+    ]
+    for name, inner in zip(pattern.kwd_attrs, pattern.kwd_patterns, strict=True):
+        value = ast.Attribute(copy.deepcopy(subject), name, ast.Load())
+        test = _pattern_test(inner, value, bound)
+        if test is not None:
+            tests.append(test)
+    return tests[0] if len(tests) == 1 else ast.BoolOp(ast.And(), tests)
+
+
+def _pattern_test(
+    pattern: ast.pattern,
+    subject: ast.expr,
+    bound: dict[str, ast.expr],
+) -> ast.expr | None:
+    """Return the test for ``pattern``. ``None`` means it always matches."""
+    if isinstance(pattern, ast.MatchValue):
+        return ast.Compare(
+            copy.deepcopy(subject), [ast.Eq()], [copy.deepcopy(pattern.value)]
+        )
+    if isinstance(pattern, ast.MatchSingleton):
+        return ast.Compare(
+            copy.deepcopy(subject), [ast.Is()], [ast.Constant(pattern.value)]
+        )
+    if isinstance(pattern, ast.MatchOr):
+        tests = [_pattern_test(item, subject, {}) for item in pattern.patterns]
+        found = [test for test in tests if test is not None]
+        if len(found) != len(tests):
+            return None
+        return ast.BoolOp(ast.Or(), found)
+    if isinstance(pattern, ast.MatchAs):
+        test = None
+        if pattern.pattern is not None:
+            test = _pattern_test(pattern.pattern, subject, bound)
+        if pattern.name is not None:
+            bound[pattern.name] = copy.deepcopy(subject)
+        return test
+    if isinstance(pattern, ast.MatchClass) and not pattern.patterns:
+        return _class_pattern(pattern, subject, bound)
+    return None
+
+
+def is_match_statement(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    if not isinstance(node, ast.Match):
+        return False
+    return all(_supported_pattern(case.pattern) for case in node.cases)
+
+
+def lower_match_statement(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
+    if not isinstance(node, ast.Match):
+        return node
+    prefix: list[ast.stmt] = []
+    subject: ast.expr = node.subject
+    if not isinstance(subject, ast.Name):
+        held = ctx.new_name("match")
+        prefix.append(ast.Assign([ast.Name(held, ast.Store())], subject))
+        subject = ast.Name(held, ast.Load())
+    chain: list[ast.stmt] = []
+    for case in reversed(node.cases):
+        bound: dict[str, ast.expr] = {}
+        test = _pattern_test(case.pattern, subject, bound)
+        names: list[ast.stmt] = [
+            ast.Assign([ast.Name(name, ast.Store())], copy.deepcopy(value))
+            for name, value in bound.items()
+        ]
+        body = names + case.body
+        if case.guard is not None:
+            guard = _Renamed(bound).visit(case.guard)
+            test = guard if test is None else ast.BoolOp(ast.And(), [test, guard])
+        if test is None:
+            chain = body
+            continue
+        chain = [ast.If(test, body, chain)]
+    return prefix + chain
+
+
+def is_del_subscript(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    if not isinstance(node, ast.Delete):
+        return False
+    return any(
+        isinstance(target, ast.Subscript) and not isinstance(target.slice, ast.Slice)
+        for target in node.targets
+    )
+
+
+def lower_del_subscript(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
+    _ = ctx
+    if not isinstance(node, ast.Delete):
+        return node
+    stmts: list[ast.stmt] = []
+    for target in node.targets:
+        if isinstance(target, ast.Subscript) and not isinstance(
+            target.slice, ast.Slice
+        ):
+            method = ast.Attribute(target.value, "pop", ast.Load())
+            stmts.append(ast.Expr(ast.Call(method, [target.slice], [])))
+        else:
+            stmts.append(ast.Delete([target]))
+    return stmts
+
+
+def is_spread_print(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    if not isinstance(node, ast.Call):
+        return False
+    if not isinstance(node.func, ast.Name) or node.func.id != "print":
+        return False
+    return any(isinstance(arg, ast.Starred) for arg in node.args)
+
+
+def _str_call(expr: ast.expr) -> ast.Call:
+    return ast.Call(ast.Name("str", ast.Load()), [expr], [])
+
+
+def lower_spread_print(node: ast.AST, ctx: Ctx) -> ast.AST:
+    if not isinstance(node, ast.Call):
+        return node
+    for keyword in node.keywords:
+        if keyword.arg not in {"sep", "end"}:
+            ctx.error(node, "print() accepts the keywords sep and end")
+    named = {keyword.arg: keyword.value for keyword in node.keywords}
+    separator = named.get("sep") or ast.Constant(" ")
+    parts: list[ast.expr] = []
+    plain: list[ast.expr] = []
+    for arg in [*node.args, None]:
+        if arg is not None and not isinstance(arg, ast.Starred):
+            plain.append(_str_call(arg))
+            continue
+        if plain:
+            parts.append(ast.List(plain, ast.Load()))
+            plain = []
+        if arg is not None:
+            name = ctx.new_name("printed")
+            clause = ast.comprehension(
+                ast.Name(name, ast.Store()), arg.value, [], is_async=0
+            )
+            parts.append(ast.ListComp(_str_call(ast.Name(name, ast.Load())), [clause]))
+    combined = parts[0]
+    for part in parts[1:]:
+        combined = ast.BinOp(combined, ast.Add(), part)
+    joined = ast.Call(ast.Attribute(separator, "join", ast.Load()), [combined], [])
+    rest = [keyword for keyword in node.keywords if keyword.arg != "sep"]
+    return ast.Call(node.func, [joined], rest)
+
+
+def is_assert_statement(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    return isinstance(node, ast.Assert)
+
+
+def lower_assert_statement(node: ast.AST, ctx: Ctx) -> ast.AST:
+    _ = ctx
+    if not isinstance(node, ast.Assert):
+        return node
+    args: list[ast.expr] = []
+    if node.msg is not None:
+        args.append(ast.Call(ast.Name("str", ast.Load()), [node.msg], []))
+    raised = ast.Raise(
+        ast.Call(ast.Name("AssertionError", ast.Load()), args, []),
+        None,
+    )
+    return ast.If(ast.UnaryOp(ast.Not(), node.test), [raised], [])
+
+
+def is_aug_assign(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    if not isinstance(node, ast.AugAssign):
+        return False
+    if isinstance(node.target, ast.Subscript):
+        return not isinstance(node.target.slice, ast.Slice)
+    return isinstance(node.target, ast.Attribute)
+
+
+def lower_aug_assign(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
+    if not isinstance(node, ast.AugAssign):
+        return node
+    prefix: list[ast.stmt] = []
+    target = node.target
+    if isinstance(target, ast.Subscript):
+        if isinstance(target.value, ast.Name):
+            recv = target.value.id
+        else:
+            recv = ctx.new_name("recv")
+            prefix.append(ast.Assign([ast.Name(recv, ast.Store())], target.value))
+        if isinstance(target.slice, (ast.Name, ast.Constant)):
+            idx_store: ast.expr = target.slice
+            idx_load: ast.expr = copy.deepcopy(target.slice)
+        else:
+            idx_name = ctx.new_name("idx")
+            prefix.append(ast.Assign([ast.Name(idx_name, ast.Store())], target.slice))
+            idx_store = ast.Name(idx_name, ast.Load())
+            idx_load = ast.Name(idx_name, ast.Load())
+        store_target: ast.expr = ast.Subscript(
+            ast.Name(recv, ast.Load()), idx_store, ast.Store()
+        )
+        load_target: ast.expr = ast.Subscript(
+            ast.Name(recv, ast.Load()), idx_load, ast.Load()
+        )
+    elif isinstance(target, ast.Attribute):
+        if isinstance(target.value, ast.Name):
+            recv = target.value.id
+        else:
+            recv = ctx.new_name("recv")
+            prefix.append(ast.Assign([ast.Name(recv, ast.Store())], target.value))
+        store_target = ast.Attribute(ast.Name(recv, ast.Load()), target.attr, ast.Store())
+        load_target = ast.Attribute(ast.Name(recv, ast.Load()), target.attr, ast.Load())
+    else:
+        return node
+    assign = ast.Assign([store_target], ast.BinOp(load_target, node.op, node.value))
+    return [*prefix, assign]
+
+
+def _divmod_operand(expr: ast.expr, ctx: Ctx) -> tuple[ast.expr, ast.expr]:
+    if isinstance(expr, (ast.Name, ast.Constant)):
+        return expr, copy.deepcopy(expr)
+    held = ctx.new_name("div")
+    return ast.NamedExpr(ast.Name(held, ast.Store()), expr), ast.Name(held, ast.Load())
+
+
+def is_divmod_call(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "divmod"
+        and not any(isinstance(arg, ast.Starred) for arg in node.args)
+    )
+
+
+def lower_divmod_call(node: ast.AST, ctx: Ctx) -> ast.AST:
+    if not isinstance(node, ast.Call):
+        return node
+    if len(node.args) != 2 or node.keywords:
+        ctx.error(node, "divmod() accepts two numbers")
+    left_first, left_second = _divmod_operand(node.args[0], ctx)
+    right_first, right_second = _divmod_operand(node.args[1], ctx)
+    return ast.Tuple(
+        [
+            ast.BinOp(left_first, ast.FloorDiv(), right_first),
+            ast.BinOp(left_second, ast.Mod(), right_second),
+        ],
+        ast.Load(),
+    )

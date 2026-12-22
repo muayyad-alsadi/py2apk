@@ -22,8 +22,8 @@
   the length cannot work on it. The error must say this.
 
 - Three rewrites in the writer need a type, so `ast-passes` left them
-  there. `_zip_call` (`builtins.py:349`) needs the type of the result.
-  `_each_value` (`builtins.py:235`) needs it, and `any` and `all` stop
+  there. `_zip_call` (`builtins.py:318`) needs the type of the result.
+  `_each_value` (`builtins.py:204`) needs it, and `any` and `all` stop
   early with a jump (`_jump_node`). `_times_minus_one` (`expr.py:108`)
   is used for some types only. Each has tests now.
 
