@@ -18,6 +18,7 @@ from Py2APK.compiler_j.generic import (
     _set_type,
     _tuple_items,
 )
+from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.types import (
     _STRING,
     JasminCompilerError,
@@ -28,50 +29,28 @@ _EMPTY = ""
 _UNCLEAR = "?"
 
 
-def _names_of(target: ast.expr) -> list[ast.expr]:
-    if isinstance(target, ast.Starred):
-        return _names_of(target.value)
-    if not isinstance(target, ast.Tuple | ast.List):
-        return [target]
-    return [name for item in target.elts for name in _names_of(item)]
-
-
 class _HintsMixin(_CompilerBase):
-    def _hint_locals(self, statements: list[ast.stmt]) -> None:
+    def _hint_locals(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        statements: list[ast.stmt] | None = None,
+    ) -> None:
         """Find the types of the locals that need a later value."""
         self.local_hints = {}
-        unclear = self._unclear_names(statements)
+        unclear = get_function_facts(node).unclear_names
         if not unclear:
             return
+        body = node.body if statements is None else statements
         found: dict[str, str] = {}
         with self._inner_scope():
             fixed = set(self.locals)
             for _pass in range(2):
-                self._walk_types(statements, found, fixed)
+                self._walk_types(body, found, fixed)
         self.local_hints = {
             name: kind
             for name, kind in found.items()
             if name in unclear and kind not in {_EMPTY, _UNCLEAR, "null"}
         }
-
-    def _unclear_names(self, statements: list[ast.stmt]) -> set[str]:
-        """Return the names with ``None``, an empty value, or more values."""
-        unclear: set[str] = set()
-        seen: set[str] = set()
-        for node in ast.walk(ast.Module(statements, [])):
-            if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-                unclear.add(node.target.id)
-            if not isinstance(node, ast.Assign):
-                continue
-            none = isinstance(node.value, ast.Constant) and node.value.value is None
-            for target in node.targets:
-                for name in _names_of(target):
-                    if not isinstance(name, ast.Name):
-                        continue
-                    if none or _is_empty_container(node.value) or name.id in seen:
-                        unclear.add(name.id)
-                    seen.add(name.id)
-        return unclear
 
     def _read_type(self, node: ast.expr) -> str | None:
         """Return the type of ``node``, or ``None`` when it is not known yet."""

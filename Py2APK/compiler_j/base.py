@@ -58,6 +58,14 @@ from Py2APK.jar_index import API_CLASS_MEMBER, JarCatalog
 _NUMBERS = frozenset("ZBCSIJFD")
 
 
+@dataclass
+class _BodyScanState:
+    """Per-function typed scan results computed by the Jasmin writer."""
+
+    mutable_lists: set[str] = field(default_factory=set)
+    local_hints: dict[str, str] = field(default_factory=dict)
+
+
 def _copy_node_location(parsed: ast.AST, source: ast.AST) -> None:
     """Copy ``source`` line metadata onto every node in ``parsed``."""
     for item in ast.walk(parsed):
@@ -226,8 +234,7 @@ class _CompilerCore:
         self.emitted_function_bases: set[str] = set()
         self._current_function: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         self.list_sink: str | None = None
-        self.mutable_lists: set[str] = set()
-        self.local_hints: dict[str, str] = {}
+        self._body_scan: _BodyScanState = _BodyScanState()
         self.wanted_items: dict[int, tuple[str, ...]] = {}
         self.list_elements: dict[str, str] = {}
         self.preview_locals: dict[str, str] = {}
@@ -251,6 +258,22 @@ class _CompilerCore:
         self._keyword_failures: list[str] = []
         self.super_bridges: dict[tuple[str, tuple[str, ...], str, str], str] = {}
         self._init_async_state(project)
+
+    @property
+    def mutable_lists(self) -> set[str]:
+        return self._body_scan.mutable_lists
+
+    @mutable_lists.setter
+    def mutable_lists(self, value: set[str]) -> None:
+        self._body_scan.mutable_lists = value
+
+    @property
+    def local_hints(self) -> dict[str, str]:
+        return self._body_scan.local_hints
+
+    @local_hints.setter
+    def local_hints(self, value: dict[str, str]) -> None:
+        self._body_scan.local_hints = value
 
     def _init_async_state(self, project: dict[str, LocalType]) -> None:
         raise NotImplementedError(project)
@@ -1188,8 +1211,12 @@ class _CompilerCore:
     ) -> AbstractContextManager[None]:
         raise NotImplementedError((test, users, emit))
 
-    def _hint_locals(self, statements: list[ast.stmt]) -> None:
-        raise NotImplementedError(statements)
+    def _hint_locals(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        statements: list[ast.stmt] | None = None,
+    ) -> None:
+        raise NotImplementedError((node, statements))
 
     def _inner_scope(self) -> AbstractContextManager[None]:
         raise NotImplementedError

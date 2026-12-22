@@ -6,6 +6,7 @@ import ast
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.generic import _is_empty_container
 from Py2APK.compiler_j.types import _list_origin
 
 if TYPE_CHECKING:
@@ -30,6 +31,7 @@ class FunctionFacts:
     list_literals: tuple[tuple[str, ast.List], ...] = ()
     list_mutated: frozenset[str] = frozenset()
     list_escapes: tuple[tuple[ast.Call, str], ...] = ()
+    unclear_names: frozenset[str] = frozenset()
 
 
 def get_function_facts(
@@ -67,9 +69,28 @@ def collect_function_facts(node: ast.AST, _ctx: Ctx) -> ast.AST:
         list_literals=tuple(literals.items()),
         list_mutated=frozenset(mutated),
         list_escapes=tuple(escapes),
+        unclear_names=frozenset(_unclear_names(node.body)),
     )
     setattr(node, _FACTS_ATTR, facts)
     return node
+
+
+def _unclear_names(statements: list[ast.stmt]) -> set[str]:
+    """Return the names with ``None``, an empty value, or more values."""
+    unclear: set[str] = set()
+    seen: set[str] = set()
+    for node in ast.walk(ast.Module(statements, [])):
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            unclear.add(node.target.id)
+        if not isinstance(node, ast.Assign):
+            continue
+        none = isinstance(node.value, ast.Constant) and node.value.value is None
+        for target in node.targets:
+            for name in _store_names(target):
+                if none or _is_empty_container(node.value) or name in seen:
+                    unclear.add(name)
+                seen.add(name)
+    return unclear
 
 
 def _scan_lists(

@@ -9,7 +9,7 @@ import math
 from collections import deque
 from typing import Any, ClassVar
 
-from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.generators import (
     _async_iterator_slice,
     _context_manager_type,
@@ -1721,7 +1721,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             raise self.error(*misplaced)
         get_function_facts(node)
         previous_function = self._current_function
+        previous_scan = self._body_scan
         self._current_function = node
+        self._body_scan = _BodyScanState()
         try:
             if self._compile_special_method(node, constructor=constructor):
                 return
@@ -1749,6 +1751,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 self._pending_super_init = previous
         finally:
             self._current_function = previous_function
+            self._body_scan = previous_scan
         if signature.result == "V":
             self._instruction("return")
         else:

@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable
 from typing import Any, ClassVar
 
-from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
 from Py2APK.compiler_j.generic import _items_of
 from Py2APK.compiler_j.types import (
@@ -751,7 +751,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
             self.method_result,
             self.in_async,
             self.discard_expression,
-            self.mutable_lists,
+            self._body_scan,
             self.generator_internal,
             self.generator_element,
             self.generator_fields,
@@ -782,7 +782,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 self.method_result,
                 self.in_async,
                 self.discard_expression,
-                self.mutable_lists,
+                self._body_scan,
                 self.generator_internal,
                 self.generator_element,
                 self.generator_fields,
@@ -867,7 +867,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.method_result = element
         self.in_async = True
         self.discard_expression = False
-        self.mutable_lists = set()
+        self._body_scan = _BodyScanState()
         self.generator_internal = None
         self.generator_element = None
         self.generator_fields = None

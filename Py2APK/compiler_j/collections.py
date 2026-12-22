@@ -837,7 +837,7 @@ class _CollectionsMixin(_CompilerBase):
         self.mutable_lists = {
             name for name in origins if _list_origin(name, origins) in mutable
         }
-        self._hint_locals(node.body if statements is None else statements)
+        self._hint_locals(node, statements)
 
     def _accepts_list_array(
         self,

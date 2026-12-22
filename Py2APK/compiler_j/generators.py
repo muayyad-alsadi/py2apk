@@ -6,7 +6,7 @@ import ast
 import json
 from collections.abc import Callable
 
-from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.infer import _own_nodes
 from Py2APK.compiler_j.types import (
     _BOX_METHODS,
@@ -647,8 +647,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.loops,
             self.handlers,
             self.regions,
-            self.mutable_lists,
-            self.local_hints,
+            self._body_scan,
         )
         self.instructions = []
         self.locals = {}
@@ -657,8 +656,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.loops = []
         self.handlers = []
         self.regions = []
-        self.mutable_lists = set()
-        self.local_hints = {}
+        self._body_scan = _BodyScanState()
         slot = base_slot
         for name, descriptor in captures:
             self.locals[name] = (slot, descriptor)
@@ -696,8 +694,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.loops,
                 self.handlers,
                 self.regions,
-                self.mutable_lists,
-                self.local_hints,
+                self._body_scan,
             ) = saved
 
     def _context_class(
@@ -818,8 +815,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.regions,
             self.loops,
             self.handlers,
-            self.mutable_lists,
-            self.local_hints,
+            self._body_scan,
         )
         self.instructions, self.locals, self.next_local = [], {}, 1
         self.lambda_body, self.list_elements, self.preview_locals = False, {}, {}
@@ -832,7 +828,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.promise_elements = dict(promise_elements or {})
         self.async_elements = dict(async_elements or {})
         self.regions, self.loops, self.handlers = [], [], []
-        self.mutable_lists, self.local_hints = set(), {}
+        self._body_scan = _BodyScanState()
         start_label = self._label("genstart")
         slot = 1
         for name, descriptor in captures:
@@ -879,8 +875,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.regions,
                 self.loops,
                 self.handlers,
-                self.mutable_lists,
-                self.local_hints,
+                self._body_scan,
             ) = saved
         return body, limit, fields
 

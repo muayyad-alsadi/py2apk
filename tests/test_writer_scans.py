@@ -114,6 +114,35 @@ class FunctionFactsTests(unittest.TestCase):
         self.assertIn("xs", facts.list_mutated)
         self.assertIn("xs", dict(facts.list_origins))
 
+    def test_unclear_names_fact_and_hints(self) -> None:
+        source = (
+            "def f() -> int:\n"
+            "    items = []\n"
+            "    items.append(1)\n"
+            "    x = None\n"
+            "    x = 0\n"
+            "    return len(items) + (0 if x is None else x)\n"
+        )
+        tree = lower(ast.parse(source))
+        fn = tree.body[0]
+        assert isinstance(fn, ast.FunctionDef)
+        facts = get_function_facts(fn)
+        self.assertIn("items", facts.unclear_names)
+        self.assertIn("x", facts.unclear_names)
+
+    def test_async_local_hints_do_not_leak(self) -> None:
+        source = (
+            "async def make_text() -> str:\n"
+            "    val = None\n"
+            "    val = 'ok'\n"
+            "    return val\n"
+            "def use_int() -> int:\n"
+            "    val = 42\n"
+            "    return val\n"
+        )
+        jasmin = _compiled_with_stdlib(source, promise=True)
+        self.assertIn(".method public static use_int()I", jasmin)
+
     def test_processor_off_function_facts_raises_internal_error(self) -> None:
         source = "def f() -> int:\n    return 1\n"
         with processor_off("function_facts"):
