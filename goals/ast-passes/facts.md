@@ -163,3 +163,5 @@ grows. So it always ends. The scans of the writer are the goal
 ## Git Pin Points
 - goal created: `903184c`
 - goal claimed: `1489776`
+- goal first verification passed: `ba98199`
+- goal last verification passed: `ba98199`
