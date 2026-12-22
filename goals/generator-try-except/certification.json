@@ -1,0 +1,22 @@
+{
+  "goal_slug": "generator-try-except",
+  "certified_at": "2026-12-22T14:19:32.467743954Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/generator-try-except/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "a982b82b6036b900c0bd8159971ef8f44a6f17a7",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

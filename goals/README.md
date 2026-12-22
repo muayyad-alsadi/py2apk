@@ -28,11 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 20
-- 🟡 **Ready to Execute (Pending)**: 12 (7 independent ⚡, 5 unblocked 🔗)
-- ⛔ **Blocked on Prerequisites**: 5
-- 🟢 **Implemented**: 3 (0 verified 📜, 3 stale ⚠️, 0 unverified)
+- 🟡 **Ready to Execute (Pending)**: 13 (6 independent ⚡, 7 unblocked 🔗)
+- ⛔ **Blocked on Prerequisites**: 3
+- 🟢 **Implemented**: 4 (1 verified 📜, 3 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 17 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 90/370 completed (24%)
+- 📋 **Execution Tasks Progress**: 112/370 completed (30%)
 
 ---
 
@@ -40,7 +40,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`generator-try-except`](generator-try-except/goal.md) | `🎯 Immediate` | `🚢 SHIP ⚡ Independent (#20)` | - | Repair `try`/`except` in a generator — A generator with `try`/`except` does not work today. The compiler stops with a `... | `/goal goals/generator-try-except/goal.md` |
 | [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#21)` | - | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
 | [`math-special-floats`](math-special-floats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#32)` | - | Support math.inf, math.nan, and float('inf')/'nan' — Emit valid Jasmin bytecode for IEEE 754 infinity and NaN constants (math.inf, ma... | `/goal goals/math-special-floats/goal.md` |
 | [`print-eval-order`](print-eval-order/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#33)` | - | Evaluate all print() arguments before printing — Fix print(1, f(2)) printing earlier arguments before calling later ones so outpu... | `/goal goals/print-eval-order/goal.md` |
@@ -52,9 +51,9 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
 | [`text-formats`](text-formats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#29)` | Deps met: ast-passes | `str.format`, `format()`, and more `%` forms, as f-strings — f-strings compile now, with the full format mini-language. These other forms do ... | `/goal goals/text-formats/goal.md` |
 | [`typed-rewrites`](typed-rewrites/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#30)` | Deps met: ast-passes | Property setter, set operators, and slice assignment — These forms do not compile today. Each one becomes a method call or a helper cal... | `/goal goals/typed-rewrites/goal.md` |
-| [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool, generator-try-except | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
-| [`writer-scans`](writer-scans/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#31)` | Prereqs: generator-try-except | The scans of the Jasmin writer move to pass 2 — Before the Jasmin writer writes a function, it scans the function several times.... | `/goal goals/writer-scans/goal.md` |
-| [`generator-close`](generator-close/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#37)` | Prereqs: generator-try-except | Support generator close() and consumer early-break cleanup — Run a generator's active finally and with cleanup when close() is called or when... | `/goal goals/generator-close/goal.md` |
+| [`writer-scans`](writer-scans/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#31)` | Deps met: ast-passes, generator-try-except | The scans of the Jasmin writer move to pass 2 — Before the Jasmin writer writes a function, it scans the function several times.... | `/goal goals/writer-scans/goal.md` |
+| [`generator-close`](generator-close/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#37)` | Deps met: generator-try-except | Support generator close() and consumer early-break cleanup — Run a generator's active finally and with cleanup when close() is called or when... | `/goal goals/generator-close/goal.md` |
+| [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#24)` | Prereqs: async-pool, async-with | Implement an aiohttp client on top of requests — Make normal `aiohttp` client code compile, and run on the JVM and on Android. Th... | `/goal goals/aiohttp-client/goal.md` |
 | [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP ⛔ Blocked (#26)` | Prereqs: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |
 
@@ -64,6 +63,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
+| [`generator-try-except`](generator-try-except/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `a982b82` |
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `72bb133` |
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |

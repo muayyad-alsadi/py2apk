@@ -51,40 +51,32 @@ rejection.
 
 ## Memory Writes
 
-```yaml
-# sila/memory-writes/v1
-prime:
-  timestamp: 2026-12-22T13:58:19Z
-recalls:
-  - query: VerifyError
-    matches: 5
-  - query: generator
-    matches: 5
-  - query: KeyError
-    matches: 5
-  - query: except
-    matches: 5
-  - query: finally
-    matches: 5
-writes:
-  - kind: case
-    id: fact_5022b0c5
-    files:
-      - Py2APK/compiler_j/base.py
-      - Py2APK/compiler_j/exceptions.py
-      - Py2APK/compiler_j/generators.py
-      - Py2APK/compiler_j/module.py
-  - kind: lesson
-    id: fact_9559f6cf
-    files:
-      - Py2APK/compiler_j/base.py
-      - Py2APK/compiler_j/exceptions.py
-      - Py2APK/compiler_j/generators.py
-      - Py2APK/compiler_j/module.py
-facts_verify:
-  exit_code: 0
-  blocks_verified: 169
-  violation_delta: 0
-handoff:
-  id: hoff_b5b69b80c5f1
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "generator-try-except",
+  "prime": {
+    "ran": true
+  },
+  "recall": [
+    {"query": "VerifyError", "matches": 5},
+    {"query": "generator", "matches": 5},
+    {"query": "KeyError", "matches": 5},
+    {"query": "except", "matches": 5},
+    {"query": "finally", "matches": 5}
+  ],
+  "memos": [],
+  "lessons": [
+    {"id": "fact_9559f6cf"}
+  ],
+  "cases": [
+    {"id": "fact_5022b0c5"}
+  ],
+  "facts_verify": {
+    "exit_code": 0
+  },
+  "handoff": {
+    "id": "hoff_b5b69b80c5f1"
+  }
+}
 ```
