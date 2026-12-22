@@ -121,6 +121,61 @@ def _scan_lists(
     return origins, literals, mutated, escapes
 
 
+def _nested_stmt_lists(statement: ast.stmt) -> list[list[ast.stmt]]:
+    """Return child statement lists of compound control-flow statements."""
+    if isinstance(statement, ast.If | ast.While | ast.For | ast.AsyncFor):
+        return [statement.body, statement.orelse]
+    if isinstance(statement, ast.With | ast.AsyncWith):
+        return [statement.body]
+    if isinstance(statement, ast.Try):
+        return [
+            statement.body,
+            *(handler.body for handler in statement.handlers),
+            statement.orelse,
+            statement.finalbody,
+        ]
+    if isinstance(statement, ast.Match):
+        return [case.body for case in statement.cases]
+    return []
+
+
+def _note_list_target(
+    statement: ast.stmt,
+    origins: dict[str, str],
+    literals: dict[str, ast.List],
+    field_names: set[str],
+) -> None:
+    target: ast.expr | None = None
+    value: ast.expr | None = None
+    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+        target = statement.targets[0]
+        value = statement.value
+    elif isinstance(statement, ast.AnnAssign):
+        target = statement.target
+        value = statement.value
+    if target is None or value is None:
+        return
+    if isinstance(target, ast.Tuple | ast.List):
+        for name in _store_names(target):
+            _ = origins.setdefault(name, name)
+    if isinstance(target, ast.Attribute):
+        if isinstance(value, ast.Name):
+            field_names.add(value.id)
+        elif isinstance(value, ast.List):
+            setattr(value, _FIELD_LIST_ATTR, True)
+    if isinstance(target, ast.Name) and isinstance(value, ast.List):
+        origins[target.id] = target.id
+        literals[target.id] = value
+    elif (
+        isinstance(target, ast.Name)
+        and isinstance(value, ast.Name)
+        and value.id in origins
+    ):
+        origins[target.id] = _list_origin(value.id, origins)
+    elif isinstance(target, ast.Name):
+        origins.setdefault(target.id, target.id)
+
+
 def _note_list_assignments(
     body: list[ast.stmt],
     origins: dict[str, str],
@@ -128,39 +183,12 @@ def _note_list_assignments(
     field_names: set[str],
 ) -> None:
     for statement in body:
-        if isinstance(statement, ast.If | ast.While | ast.For):
-            _note_list_assignments(statement.body, origins, literals, field_names)
-            _note_list_assignments(statement.orelse, origins, literals, field_names)
+        nested = _nested_stmt_lists(statement)
+        if nested:
+            for block in nested:
+                _note_list_assignments(block, origins, literals, field_names)
             continue
-        target: ast.expr | None = None
-        value: ast.expr | None = None
-        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
-            target = statement.targets[0]
-            value = statement.value
-        elif isinstance(statement, ast.AnnAssign):
-            target = statement.target
-            value = statement.value
-        if target is None or value is None:
-            continue
-        if isinstance(target, ast.Tuple | ast.List):
-            for name in _store_names(target):
-                _ = origins.setdefault(name, name)
-        if isinstance(target, ast.Attribute):
-            if isinstance(value, ast.Name):
-                field_names.add(value.id)
-            elif isinstance(value, ast.List):
-                setattr(value, _FIELD_LIST_ATTR, True)
-        if isinstance(target, ast.Name) and isinstance(value, ast.List):
-            origins[target.id] = target.id
-            literals[target.id] = value
-        elif (
-            isinstance(target, ast.Name)
-            and isinstance(value, ast.Name)
-            and value.id in origins
-        ):
-            origins[target.id] = _list_origin(value.id, origins)
-        elif isinstance(target, ast.Name):
-            origins.setdefault(target.id, target.id)
+        _note_list_target(statement, origins, literals, field_names)
 
 
 def _note_list_uses(

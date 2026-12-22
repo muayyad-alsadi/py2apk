@@ -671,6 +671,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self._instruction(
                     f"{self._store_opcode(descriptor)} {self.locals[name][0]}"
                 )
+            if self._current_function is not None:
+                self._classify_lists(self._current_function, statements)
             self._statements(statements)
             if yielded is None:
                 self._instruction("iconst_0")
