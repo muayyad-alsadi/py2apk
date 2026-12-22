@@ -62,6 +62,22 @@ These goals add more processors, and they need this goal:
 - **Tier**: immediate
 - **Memory Protocol**: required
 
+## Parallel Subagents
+- **Disjoint code ownership:** Split independent, non-overlapping code
+  units across parallel subagents. Assign each subagent an explicit file
+  or module scope so two subagents never edit the same file in one wave.
+- **Shared files stay with the coordinator:** Parallel subagents MUST NOT
+  edit shared wiring or project-wide files (`passes/__init__.py`,
+  `justfile`, `docs/*`, `README.md`, `AGENTS.md`, or `goals/*`). The
+  coordinator updates registrations and documentation jointly after
+  collecting the subagents' changes.
+- **Joint test and lint runs:** Parallel subagents SHOULD NOT run test
+  suites, `just check`, `just lint`, or Jasmin diff scripts. The
+  coordinator runs tests, lint, type checks, and diffs jointly once per
+  turn after merging each parallel wave.
+- **Single integration point:** Parallel subagents do not commit or push.
+  The coordinator verifies, commits, and closes the goal.
+
 ## Files to Touch
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/calls.py
