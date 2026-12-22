@@ -595,10 +595,21 @@ class Fib:
 `it` is that class, not `int`. `next` is erased to `Object`. An `int`
 element is boxed with `Integer.valueOf` and unboxed with `intValue`.
 A `str` or other reference is returned as-is and `checkcast` back to
-`T`. `hasNext` stays true until a bare `return` or the end of the
-method sets the generator to finished. The next `next` then throws
-`java.util.NoSuchElementException`. `Stream` is a later wrapper around
-this iterator, not the class `fibonacci` returns.
+`T`. `hasNext` stays true until a bare `return`, the end of the method,
+or an uncaught exception sets the generator to finished (`$state = -1`).
+The next `next` then throws `java.util.NoSuchElementException`. `Stream`
+is a later wrapper around this iterator, not the class `fibonacci`
+returns.
+
+Generators and async generators support `try`/`except`/`finally`,
+`with`, `contextlib.suppress`, anonymous and reused handler names
+(including shadowing a parameter or outer local), and `yield from` in
+synchronous generators. Generator locals are saved by slot across
+`yield` and loaded once at method entry before `lookupswitch`. Pausing
+at a `yield` inside `try`/`finally` or `with` does not run cleanup;
+cleanup runs once when leaving the block. `yield` inside `finally` is
+rejected in generators, async generators, and `@contextmanager`
+functions.
 
 ## Libraries
 

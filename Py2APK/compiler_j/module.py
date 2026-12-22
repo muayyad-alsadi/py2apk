@@ -1581,16 +1581,26 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if constructor:
             return False
         if isinstance(node, ast.AsyncFunctionDef):
-            if node.name in self.async_generator_names:
-                self._compile_async_generator_method(node)
-            else:
-                self._compile_async_method(node)
+            saved_non_final = self.non_final_locals
+            self.non_final_locals = _non_final_names(node)
+            try:
+                if node.name in self.async_generator_names:
+                    self._compile_async_generator_method(node)
+                else:
+                    self._compile_async_method(node)
+            finally:
+                self.non_final_locals = saved_non_final
             return True
-        if node.name in self.context_names:
-            self._compile_context_method(node)
-            return True
-        if node.name in self.generator_names:
-            self._compile_generator_method(node)
+        if node.name in self.context_names or node.name in self.generator_names:
+            saved_non_final = self.non_final_locals
+            self.non_final_locals = _non_final_names(node)
+            try:
+                if node.name in self.context_names:
+                    self._compile_context_method(node)
+                else:
+                    self._compile_generator_method(node)
+            finally:
+                self.non_final_locals = saved_non_final
             return True
         if self.class_internal != "py2apk":
             return False
@@ -1759,6 +1769,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         The handler joins the code after the region. A local stored only in
         the body is undefined on that path, and D8 rejects the method.
         """
+        if self.generator_fields is not None:
+            return
         prefix: list[str] = []
         for name in self.locals:
             if name in defined:
@@ -1943,9 +1955,24 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.list_elements[target.id] = element
 
     def _track_generator_local(self, target: ast.Name, stored: str) -> None:
-        if self.generator_fields is None or target.id.startswith("$"):
+        if self.generator_fields is None or target.id == "$yield":
             return
-        self._set_mapped_element(self.generator_fields, target, stored, "local")
+        slot = self.locals[target.id][0]
+        existing = self.generator_fields.get(slot)
+        if existing is not None:
+            if existing[1] != stored:
+                raise self.error(
+                    target,
+                    f"cannot change local {target.id!r} from {existing[1]} to {stored}",
+                )
+            return
+        used_names = {
+            field_name for field_name, _descriptor in self.generator_fields.values()
+        }
+        field_name = (
+            target.id if target.id not in used_names else f"{target.id}${slot}"
+        )
+        self.generator_fields[slot] = (field_name, stored)
 
 
 class _ModuleMixin(_ModuleCoreMixin):

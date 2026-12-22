@@ -240,7 +240,8 @@ class _CompilerCore:
         self.context_elements: dict[str, str] = {}
         self.generator_internal: str | None = None
         self.generator_element: str | None = None
-        self.generator_fields: dict[str, str] | None = None
+        self.generator_fields: dict[int, tuple[str, str]] | None = None
+        self.generator_spill_marks: list[int] = []
         self.generator_exhausted: str | None = None
         self.resume_labels: list[str] = []
         self.yield_cursor: int = 0

@@ -319,6 +319,15 @@ _REJECTED_CASES = {
         "async def f() -> None:\n    yield 1\n",
         "async generator requires an element type",
     ),
+    "yield_in_finally": (
+        "from collections.abc import AsyncIterator\n\n"
+        "async def f() -> AsyncIterator[int]:\n"
+        "    try:\n"
+        "        pass\n"
+        "    finally:\n"
+        "        yield 1\n",
+        "yield in finally is not supported",
+    ),
     "async_yield_from": (
         "async def f() -> int:\n    yield from g()\n",
         "yield from is unsupported",
@@ -539,6 +548,7 @@ async def failing_stream() -> AsyncIterator[int]:
     raise Error()
 
 
+# regression guard: uncaught exception exhausts async generator
 async def error_after_failure() -> int:
     gen = failing_stream()
     first = await anext(gen)
@@ -626,6 +636,59 @@ def sync_total() -> int:
     return total
 
 
+async def agen_try_except(flag: int) -> AsyncIterator[int]:
+    try:
+        yield 1
+        yield 2
+        if flag == 1:
+            raise Error()
+    except Error:
+        yield 3
+    yield 4
+
+
+async def agen_try_finally(flag: int) -> AsyncIterator[int]:
+    try:
+        yield 10
+        if flag == 1:
+            raise Error()
+    except Error:
+        yield 20
+    finally:
+        print(900 + flag)
+
+
+async def agen_reused_handler(mode: int) -> AsyncIterator[int]:
+    try:
+        if mode == 0:
+            raise ValueError("v")
+        raise KeyError()
+    except ValueError as e:
+        if e is not None:
+            yield 30
+    except KeyError as e:
+        if e is not None:
+            yield 40
+    yield 50
+
+
+async def consume_agen_try() -> int:
+    total = 0
+    async for v in agen_try_except(0):
+        total = total + v
+    async for v in agen_try_except(1):
+        total = total + v
+    async for v in agen_try_finally(0):
+        total = total + v
+    async for v in agen_try_finally(1):
+        total = total + v
+    async for v in agen_reused_handler(0):
+        total = total + v
+    async for v in agen_reused_handler(1):
+        total = total + v
+    return total
+
+
 def main(args: list[str]) -> None:
     print(direct().get())
     print(manual_anext().get())
@@ -649,6 +712,7 @@ def main(args: list[str]) -> None:
     pending = anext(numbers())
     print(pending.get())
     print(anext(numbers(), 42).get())
+    print(consume_agen_try().get())
 """
 
 
@@ -908,6 +972,9 @@ class AsyncGeneratorJvmTests(unittest.TestCase):
                 "8",
                 "1",
                 "1",
+                "900",
+                "901",
+                "227",
             ],
         )
 

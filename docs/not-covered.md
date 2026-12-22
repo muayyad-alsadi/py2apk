@@ -99,8 +99,13 @@ and a keyword call of a function value do not compile.
   `dict`, and `list.extend`.
 - `items[0:2] = [9]`, `slice()`, and `a[1, 2]`.
 - `a & b`, `a | b`, and `a - b` on sets, `frozenset`, and `bytearray`.
-- A `yield` that receives a sent value, `yield` in a `lambda`, and
-  `yield from` in an `async def`, which CPython also rejects.
+- A `yield` that receives a sent value, `yield` in a `lambda`, `yield`
+  inside a `finally` block (in generators, async generators, and
+  `@contextmanager` functions), and `yield from` in an `async def`,
+  which CPython also rejects.
+- Generator `send()`, `throw()`, and `close()`. Abandoning a generator
+  at a pause (for example, a consumer `break` out of a `for` loop) does
+  not run `finally` or `__exit__` because `close()` is not implemented.
 - Two starred targets. CPython also rejects them.
 
 ## Text formats

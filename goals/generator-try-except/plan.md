@@ -6,7 +6,7 @@ slot design.
 
 ## Phase 1 — Baseline and tests
 
-- [ ] Run `sila prime` and record the time. Run `sila recall` for
+- [x] Run `sila prime` and record the time. Run `sila recall` for
       `VerifyError`, `generator`, `KeyError`, `except`, and `finally`.
       Record each query and its match count. Run `ripwire . --impact=`
       for `_emit_handler`, `_emit_rethrow`, `_spill_generator_fields`,
@@ -14,10 +14,10 @@ slot design.
       `_emit_yield`, `_reject_bad_yields`, `_context_body`,
       `_compile_context_generator`, `_track_generator_local`,
       `_define_born`, `_emit_generator_stop`, and `_store_name`.
-- [ ] Run `just jasmin-snapshot` before any code edit so Phase 3 can
+- [x] Run `just jasmin-snapshot` before any code edit so Phase 3 can
       verify with `just jasmin-diff` that only generator and
       context-manager classes change.
-- [ ] Add `tests/idioms/generator_try.py` (runnable cases only; no
+- [x] Add `tests/idioms/generator_try.py` (runnable cases only; no
       compile-error rows, no `next(it)` builtin, no `except Error`, no
       `KeyError("msg")`, and no consumer `break` out of a `finally`
       generator). Cover:
@@ -50,7 +50,7 @@ slot design.
         and confirming the second loop yields nothing.
       - Mark already-passing cases (e.g. `try`/`except` around a full
         loop) as regression guards.
-- [ ] Add compile, bytecode-structure, and rejection tests to
+- [x] Add compile, bytecode-structure, and rejection tests to
       `tests/test_cli_compile_generator.py`:
       - Same handler name in separate slots with different descriptors,
         shadowed parameter/local `e`, named and anonymous handlers, and
@@ -77,7 +77,7 @@ slot design.
       - Optional D8 test that runs on compiled generator classes when a
         cached R8/D8 JAR exists under `~/.cache/py2apk` and skips cleanly
         when absent.
-- [ ] Add matching async generator cases to
+- [x] Add matching async generator cases to
       `tests/test_async_generators.py`: `try`/`except` with `yield` in
       `try`, `except`, and after the block; `try`/`finally` and combined
       `try`/`except`/`finally` cleanup once on exit; back-to-back and
@@ -87,14 +87,14 @@ slot design.
 
 ## Phase 2 — The repair (in order; one commit per step is allowed)
 
-- [ ] **Step 1 (Cause 6 — State isolation):** Save, set
+- [x] **Step 1 (Cause 6 — State isolation):** Save, set
       (`_non_final_names(node)`), and restore `self.non_final_locals` in
       `_compile_generator_body` and `_compile_context_generator` (or
       once in `_compile_special_method` at `module.py:1574`). Save,
       reset, and restore `regions`, `loops`, `handlers`,
       `mutable_lists`, `field_list_ids`, and `local_hints` in
       `_compile_generator_body` and `_context_body` inside `try`/`finally`.
-- [ ] **Step 2 (Cause 4 — Reject `yield` in `finally`):** Walk
+- [x] **Step 2 (Cause 4 — Reject `yield` in `finally`):** Walk
       `ast.Try.finalbody` (including nested `if`, `for`, `while`, `with`,
       `try`, skipping nested `Lambda` and nested definitions) in
       `_reject_bad_yields` and raise `yield in finally is not supported`
@@ -103,12 +103,12 @@ slot design.
       `_compile_context_generator` (`generators.py:505`) **before**
       `_split_context_body`. Keep `@contextmanager` with `yield` in
       `try` and cleanup in `finally` working.
-- [ ] **Step 3 (Cause 5 — Exhaust on uncaught exception):** In
+- [x] **Step 3 (Cause 5 — Exhaust on uncaught exception):** In
       `_compile_generator_body`, emit the `$state` read, then
       `aload_0; iconst_m1; putfield internal/$state I`, then
       `lookupswitch`, keeping the fetched state on the stack. Keep each
       `yield` writing its next state before `areturn`.
-- [ ] **Step 4 (Causes 1, 2, and 3 — Slot-based fields, load before
+- [x] **Step 4 (Causes 1, 2, and 3 — Slot-based fields, load before
       `lookupswitch`, spill all slots):**
       - Update `self.generator_fields` typing in
         `Py2APK/compiler_j/base.py:243` and every caller (`generators.py`,
@@ -128,20 +128,20 @@ slot design.
         default to `0`/`null`).
       - Pop `caught` from `self.locals` after `athrow` in `_emit_rethrow`
         (`Py2APK/compiler_j/exceptions.py:197`).
-- [ ] Touch nothing under `Py2APK/stdlib`; no cache rebuild is needed
+- [x] Touch nothing under `Py2APK/stdlib`; no cache rebuild is needed
       for this goal.
 
 ## Phase 3 — Verification
 
-- [ ] Run the targeted JVM verification tests:
+- [x] Run the targeted JVM verification tests:
       `tests/test_pythonic_types.py` (runs `tests/idioms/generator_try.py`
       against CPython and the JVM with `-Xverify:all`),
       `tests/test_cli_compile_generator.py`,
       `tests/test_async_generators.py`, and `tests/test_try_exits.py`.
-- [ ] Run `just jasmin-diff` and confirm only generator and
+- [x] Run `just jasmin-diff` and confirm only generator and
       context-manager classes changed.
-- [ ] Verify the optional D8 check ran (or record `D8: not available`).
-- [ ] Update `docs/covered.md` and `docs/not-covered.md`: document
+- [x] Verify the optional D8 check ran (or record `D8: not available`).
+- [x] Update `docs/covered.md` and `docs/not-covered.md`: document
       `try`/`except`/`finally`, `with`, `contextlib.suppress`, and
       `yield from` in sync and async generators, exception exhaustion,
       anonymous and reused handler names, `yield` in `finally`
@@ -149,29 +149,29 @@ slot design.
       abandoning a generator at a pause (e.g. consumer `break`) does not
       run `finally` or `__exit__` because `close()` is not implemented.
       Run `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`,
+- [x] Run `just check`, `just lint`,
       `python3 -m unittest discover -s tests -v` (measure duration; if
       it exceeds 5 minutes, run with a longer timeout and record the
       duration in `evidence.md` for `sila gate`), and
       `ripwire . --quality-delta --legend=compact`. Fix all failures.
-- [ ] Record a `sila case` for the load-before-switch / spill-all-slots
+- [x] Record a `sila case` for the load-before-switch / spill-all-slots
       generator frame mechanism (and lessons for the repaired faults).
       Run `sila facts verify`, and record the exit code and violation
       delta. Write `goals/generator-try-except/evidence.md` with
       `Verdict: PASS` on its own line and a `sila/memory-writes/v1`
       block.
-- [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
+- [x] Clean up what this goal made. `sila clean --repo --dry-run` reports
       nothing from this goal. Run `sila handoff "<summary>" --open="..."`
       and record the ID.
 
 ## Phase 4 — Closure
 
-- [ ] Check all completed tasks in `goals/generator-try-except/plan.md`.
-- [ ] Run `sila gate` before the final commit.
-- [ ] Commit with `(goals/generator-try-except/goal.md)` under `fix:`.
-- [ ] Certify: `sila goals certify generator-try-except --evidence=goals/generator-try-except/evidence.md`,
+- [x] Check all completed tasks in `goals/generator-try-except/plan.md`.
+- [x] Run `sila gate` before the final commit.
+- [x] Commit with `(goals/generator-try-except/goal.md)` under `fix:`.
+- [x] Certify: `sila goals certify generator-try-except --evidence=goals/generator-try-except/evidence.md`,
       or `sila goals audit generator-try-except`.
-- [ ] Run `sila goals`, commit the receipts, and check that
+- [x] Run `sila goals`, commit the receipts, and check that
       `sila goals --json` reports `status: "implemented"`,
       `verification_status: "verified"`, `unverified_count: 0`, and that
       `git status` is clean.

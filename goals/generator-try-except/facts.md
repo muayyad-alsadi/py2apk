@@ -170,5 +170,4 @@ Found by reading `Py2APK/compiler_j/base.py`,
 
 ## Git Pin Points
 - goal created: `a84d388`
-- plan revised: `294e307`
-- plan refined from multi-model critique: 2026-12-22
+- goal claimed: `0dd1647`

@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.infer import _own_nodes
 from Py2APK.compiler_j.types import (
     _BOX_METHODS,
     _JAVA_ITERATOR,
@@ -29,6 +30,13 @@ def _has_yield(node: ast.AST) -> bool:
 
 def _contains_yield(node: ast.AST) -> bool:
     return any(isinstance(child, ast.Yield) for child in ast.walk(node))
+
+
+def _yield_in_finally(node: ast.Try) -> ast.Yield | None:
+    return next(
+        (item for item in _own_nodes(node.finalbody) if isinstance(item, ast.Yield)),
+        None,
+    )
 
 
 def _yield_in_loop(statements: list[ast.stmt], in_loop: bool = False) -> bool:
@@ -508,6 +516,7 @@ def _compile_generator_family(
 def _compile_context_generator(
     self: _GeneratorsMixin, node: ast.FunctionDef | ast.AsyncFunctionDef
 ) -> None:
+    self._reject_bad_yields(node)
     before, yielded, after = self._split_context_body(node)
 
     def build_class(
@@ -638,6 +647,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.loops,
             self.handlers,
             self.regions,
+            self.mutable_lists,
+            self.field_list_ids,
+            self.local_hints,
         )
         self.instructions = []
         self.locals = {}
@@ -646,6 +658,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.loops = []
         self.handlers = []
         self.regions = []
+        self.mutable_lists = set()
+        self.field_list_ids = set()
+        self.local_hints = {}
         slot = base_slot
         for name, descriptor in captures:
             self.locals[name] = (slot, descriptor)
@@ -683,6 +698,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.loops,
                 self.handlers,
                 self.regions,
+                self.mutable_lists,
+                self.field_list_ids,
+                self.local_hints,
             ) = saved
 
     def _context_class(
@@ -754,6 +772,19 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
     ) -> None:
         _compile_sync_generator(self, node)
 
+    def _emit_generator_dispatch(self, internal: str, start_label: str) -> None:
+        self._instruction("aload_0")
+        self._instruction(f"getfield {internal}/$state I")
+        self._instruction("aload_0")
+        self._instruction("iconst_m1")
+        self._instruction(f"putfield {internal}/$state I")
+        self._instruction("lookupswitch")
+        self._instruction(f"0 : {start_label}")
+        for index, label in enumerate(self.resume_labels, start=1):
+            self._instruction(f"{index} : {label}")
+        self._instruction(f"default : {self.generator_exhausted}")
+        self._instruction(f"{start_label}:", indented=False)
+
     def _compile_generator_body(
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -779,6 +810,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.generator_internal,
             self.generator_element,
             self.generator_fields,
+            self.generator_spill_marks,
             self.generator_exhausted,
             self.resume_labels,
             self.yield_cursor,
@@ -786,52 +818,49 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.promise_elements,
             self.async_elements,
             self.discard_expression,
+            self.regions,
+            self.loops,
+            self.handlers,
+            self.mutable_lists,
+            self.field_list_ids,
+            self.local_hints,
         )
-        self.instructions = []
-        self.locals = {}
-        self.next_local = 1
-        self.lambda_body = False
-        self.list_elements = {}
-        self.preview_locals = {}
-        self.generator_internal = internal
-        self.generator_element = element
-        self.generator_fields = {}
+        self.instructions, self.locals, self.next_local = [], {}, 1
+        self.lambda_body, self.list_elements, self.preview_locals = False, {}, {}
+        self.generator_internal, self.generator_element = internal, element
+        self.generator_fields, self.generator_spill_marks = {}, []
         self.yield_cursor = 0
         self.resume_labels = [self._label("gen") for _index in range(yield_count)]
         self.generator_exhausted = self._label("genend")
-        self.in_async = in_async
+        self.in_async, self.discard_expression = in_async, False
         self.promise_elements = dict(promise_elements or {})
         self.async_elements = dict(async_elements or {})
-        self.discard_expression = False
+        self.regions, self.loops, self.handlers = [], [], []
+        self.mutable_lists, self.field_list_ids, self.local_hints = set(), set(), {}
         start_label = self._label("genstart")
         slot = 1
         for name, descriptor in captures:
             self.locals[name] = (slot, descriptor)
-            self.generator_fields[name] = descriptor
+            self.generator_fields[slot] = (name, descriptor)
             self.preview_locals[name] = descriptor
             slot += 2 if descriptor in {"D", "J"} else 1
         self.next_local = slot
         self.lambda_body = "self" in self.locals
         try:
-            self._instruction("aload_0")
-            self._instruction(f"getfield {internal}/$state I")
-            self._instruction("lookupswitch")
-            self._instruction(f"0 : {start_label}")
-            for index, label in enumerate(self.resume_labels, start=1):
-                self._instruction(f"{index} : {label}")
-            self._instruction(f"default : {self.generator_exhausted}")
-            self._instruction(f"{start_label}:", indented=False)
-            self._reload_generator_fields()
+            load_mark = len(self.instructions)
+            self._emit_generator_dispatch(internal, start_label)
             self._classify_lists(node.body)
             self._statements(node.body)
-            # A yield saves every local. Some paths to it skip an assignment.
-            self._define_born(0, {name for name, _descriptor in captures})
             self._instruction(f"goto {self.generator_exhausted}")
             self._instruction(f"{self.generator_exhausted}:", indented=False)
             self._emit_generator_stop()
+            spill_lines = self._spill_generator_fields()
+            for mark in reversed(self.generator_spill_marks):
+                self.instructions[mark:mark] = spill_lines
+            self.instructions[load_mark:load_mark] = self._reload_generator_fields()
             body = list(self.instructions)
             limit = self.next_local
-            fields = list(self.generator_fields.items())
+            fields = [self.generator_fields[k] for k in sorted(self.generator_fields)]
         finally:
             (
                 self.instructions,
@@ -843,6 +872,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.generator_internal,
                 self.generator_element,
                 self.generator_fields,
+                self.generator_spill_marks,
                 self.generator_exhausted,
                 self.resume_labels,
                 self.yield_cursor,
@@ -850,6 +880,12 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.promise_elements,
                 self.async_elements,
                 self.discard_expression,
+                self.regions,
+                self.loops,
+                self.handlers,
+                self.mutable_lists,
+                self.field_list_ids,
+                self.local_hints,
             ) = saved
         return body, limit, fields
 
@@ -930,6 +966,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 raise self.error(child, "yield from is unsupported")
             if isinstance(child, ast.Lambda) and _has_yield(child):
                 raise self.error(child, "yield inside a lambda is unsupported")
+            if isinstance(child, ast.Try) and (found := _yield_in_finally(child)):
+                raise self.error(found, "yield in finally is not supported")
 
     def _emit_yield(self, node: ast.Yield) -> None:
         if self.generator_internal is None or self.generator_element is None:
@@ -955,7 +993,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             else:
                 raise self.error(node, f"yield type {actual} does not match {element}")
         self._hold_named("$yield", actual)
-        self._spill_generator_fields()
+        self.generator_spill_marks.append(len(self.instructions))
         state = self.yield_cursor + 1
         resume = self.resume_labels[self.yield_cursor]
         self.yield_cursor += 1
@@ -967,7 +1005,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self._box(element)
         self._instruction("areturn")
         self._instruction(f"{resume}:", indented=False)
-        self._reload_generator_fields()
 
     def _emit_generator_stop(self) -> None:
         if self.generator_internal is None:
@@ -980,23 +1017,27 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self._instruction("invokespecial java/util/NoSuchElementException/<init>()V")
         self._instruction("athrow")
 
-    def _spill_generator_fields(self) -> None:
+    def _spill_generator_fields(self) -> list[str]:
         if self.generator_internal is None or self.generator_fields is None:
             raise JasminCompilerError("generator spill without a generator class")
-        for name, descriptor in self.generator_fields.items():
-            slot = self.locals[name][0]
-            self._instruction("aload_0")
-            self._instruction(f"{self._load_opcode(descriptor)} {slot}")
-            self._instruction(f"putfield {self.generator_internal}/{name} {descriptor}")
+        lines: list[str] = []
+        for slot in sorted(self.generator_fields):
+            name, descriptor = self.generator_fields[slot]
+            lines.append("    aload_0")
+            lines.append(f"    {self._load_opcode(descriptor)} {slot}")
+            lines.append(f"    putfield {self.generator_internal}/{name} {descriptor}")
+        return lines
 
-    def _reload_generator_fields(self) -> None:
+    def _reload_generator_fields(self) -> list[str]:
         if self.generator_internal is None or self.generator_fields is None:
             raise JasminCompilerError("generator reload without a generator class")
-        for name, descriptor in self.generator_fields.items():
-            slot = self.locals[name][0]
-            self._instruction("aload_0")
-            self._instruction(f"getfield {self.generator_internal}/{name} {descriptor}")
-            self._instruction(f"{self._store_opcode(descriptor)} {slot}")
+        lines: list[str] = []
+        for slot in sorted(self.generator_fields):
+            name, descriptor = self.generator_fields[slot]
+            lines.append("    aload_0")
+            lines.append(f"    getfield {self.generator_internal}/{name} {descriptor}")
+            lines.append(f"    {self._store_opcode(descriptor)} {slot}")
+        return lines
 
     def _yielded_result(self, owner: str, method_name: str, result: str) -> str:
         if method_name == "next" and owner in self.generator_elements:

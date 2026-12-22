@@ -202,6 +202,7 @@ class _ExceptionsMixin(_CompilerBase):
         self._statements(statements)
         self.handlers.pop()
         self._load_local(caught)
+        _ = self.locals.pop(caught, None)
         self._instruction("athrow")
 
     def _raise_statement(self, node: ast.Raise) -> None:
