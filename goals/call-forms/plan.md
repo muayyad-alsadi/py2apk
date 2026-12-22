@@ -16,6 +16,9 @@ Read [facts.md](facts.md) first. Start when `ast-passes` is done.
 
 All in `passes/call_forms.py`. Register them in `passes/__init__.py`.
 
+- [ ] Make `_read_tree` call `lower` of `ast-passes`, so the index sees
+      the new signatures. Add `ctx.project`, the index of the other
+      modules. The Jasmin of the test programs does not change.
 - [ ] The signature: `*args`, `**kwargs`, keyword-only, and
       positional-only become plain parameters. The index keeps the place
       of `*args` and `**kwargs`.

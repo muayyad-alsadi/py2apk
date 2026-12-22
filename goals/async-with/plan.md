@@ -47,8 +47,10 @@ The reasons and the numbers are in
       `passes/__init__.py`. It writes the form of
       [facts](facts.md#the-new-form-decided-2026-12-21). Each new node
       gets the line of the `async with`.
-      - Outside an `async def` (`ctx.function`), the error is `async with
-        is only supported inside async def`.
+      - Outside an `async def`, the error is `async with is only
+        supported inside async def`. Add `ctx.function`, the nearest
+        function around the node, to the context of `ast-passes`, if
+        `closures` did not add it first.
       - Many items: enter from left to right, exit from right to left. If
         a later enter fails, the earlier exits run with that error.
       - The class of the error goes to the first argument, as Phase 1

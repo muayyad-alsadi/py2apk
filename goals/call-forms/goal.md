@@ -22,8 +22,9 @@ total(1, 2, 3)                          # total([1, 2, 3])
 | `f(*items)`, `f(**options)` | When `f` has `*args` or `**kwargs`, the list or the dict goes in as it is. |
 
 One goal, because each form changes a signature and its calls in the
-same way. The index of the project must see the new signatures, so it
-runs the same processors (`ast-passes` does this).
+same way. The index of the project must see the new signatures. So this
+goal makes `_read_tree` (`Py2APK/compiler_j/indexer.py:112`) run pass 2,
+and adds `ctx.project` to the context of `ast-passes`.
 
 **This also opens the standard library.** Many pure Python modules use
 `*args`. Today only the modules without it compile.

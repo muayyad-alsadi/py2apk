@@ -2,11 +2,11 @@
 
 ## Goal Description
 
-Many forms of Python do not compile today. Most of them can be written as
-a simpler form that compiles now. A small function can do this on the
-Python syntax tree, before the compiler writes Jasmin. We call this
-function a processor. This goal adds the place for processors, and the
-first five processors.
+The Jasmin writer rewrites some forms of Python into simpler Python while
+it writes Jasmin. Other forms do not compile, but each one has a simpler
+form that compiles now. A small function, a processor, can do both kinds
+of work on the Python syntax tree, before the writer runs. This goal adds
+the place for processors, and gives it real users at once.
 
 ```python
 register_processor("chained_in", is_chained_in, lower_chained_in)
@@ -18,17 +18,23 @@ register_processor("chained_in", is_chained_in, lower_chained_in)
   it returns `False`.
 - `process(node, ctx) -> node | list[stmt]`: returns the new form.
 
-**The number of passes is always 2, also with 1000 processors.**
+**The number of walks of the tree is always 2, also with 1000
+processors.**
 
 | Pass | What it does |
 |---|---|
 | 1 | `infer_types`, as now. It writes the types into the tree. |
 | 2 | One walk, children first. On each node, run each processor whose check is true, in the order of registration. |
 
-`rewrite_calls` is a second walk now. Its rewrites become processors of
-pass 2, so the count stays at 2.
+What this goal puts in pass 2:
 
-The first processors. Each one fails today ([facts](facts.md#measured)):
+1. **The rewrites of `rewrite_calls`.** It is a second walk now. Its
+   rewrites become processors, so the count stays at 2.
+2. **Seven rewrites that move out of the Jasmin writer.** They already
+   work and have tests. Each one builds Python syntax and needs no type:
+   `match`, `assert`, `print(*items)`, `for a, b in rows`, `a[i] += v`,
+   `del d[k]`, and `divmod(a, b)`.
+3. **Five small forms that fail today** ([facts](facts.md#measured)):
 
 ```python
 print(1 < x in items)            # a chain with `in`
@@ -38,9 +44,13 @@ print(list(filter(None, items))) # filter with None
 from math import pi              # a name from math
 ```
 
+The context of a processor has only what these users need:
+`ctx.new_name` and `ctx.before`. Each later goal adds the part that it
+needs, when it needs it.
+
 These goals add more processors, and they need this goal:
 `async-with`, `async-suspend`, `closures`, `call-forms`, `text-formats`,
-and `typed-rewrites`.
+`typed-rewrites`, and `writer-scans`.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
@@ -53,10 +63,15 @@ and `typed-rewrites`.
 ## Files to Touch
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/calls.py
+- Py2APK/compiler_j/passes/statements.py
 - Py2APK/compiler_j/passes/sugar.py
 - Py2APK/compiler_j/comprehensions.py
 - Py2APK/compiler_j/compiler.py
-- Py2APK/compiler_j/indexer.py
+- Py2APK/compiler_j/builtins.py
+- Py2APK/compiler_j/places.py
+- Py2APK/compiler_j/loops.py
+- Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/containers.py
 - tests/test_ast_passes.py
 - tests/idioms/ast_sugar.py
 - docs/ast-passes.md
