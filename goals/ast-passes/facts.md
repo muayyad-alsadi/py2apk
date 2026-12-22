@@ -51,9 +51,9 @@ a type:
 | `del d[k]` becomes `d.pop(k)` | `_delete_statement`, `containers.py:480` |
 | `divmod(a, b)` becomes `(a // b, a % b)` | `_divmod_call`, `builtins.py:217` |
 
-These stay in the writer, because they need a type: `zip` (the result
-type), `sum` and `any` over a generator (and an early exit), and `-x` as
-`x * -1`.
+These stay in the writer in this goal, because they need a type: `zip`
+(the result type), `sum` and `any` over a generator (and an early exit),
+and `-x` as `x * -1`. The goal `typed-rewrites` decides where they go.
 
 The writer keeps a value for later with `_hold_value`
 (`comprehensions.py:503`). It writes the value to a new local, before the
@@ -115,7 +115,7 @@ grows. So it always ends. The scans of the writer are the goal
   [goal.md](goal.md). Each one adds the parts of the context that it
   needs, such as `ctx.function`, `ctx.add_top_level`, and `ctx.project`.
 - The scans of the writer: `writer-scans`.
-- `zip`, `sum` and `any` over a generator, and `-x`.
+- `zip`, `sum` and `any` over a generator, and `-x`: `typed-rewrites`.
 
 ## Git Pin Points
 - goal created: `903184c`

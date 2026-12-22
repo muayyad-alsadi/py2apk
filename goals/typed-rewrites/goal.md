@@ -13,13 +13,24 @@ expression: is `t` a class with a setter for `v`? Is `a` a `set`?
 | `a \|= b` and the others | the same helper, then an assignment |
 | `items[0:2] = [9]` | a helper in `py2apk.py` |
 
-One goal, because all three need the same new part: a processor that asks
-for the type of one expression.
+This goal also decides where three rewrites go that the Jasmin writer
+does today. They work now, and they need a type too:
+
+| Rewrite | Function |
+|---|---|
+| `zip(a, b)` becomes a list built by index | `_zip_call`, `builtins.py:349` |
+| `sum`, `any`, and others over a generator become a loop | `_each_value`, `builtins.py:235` |
+| `-x` becomes `x * -1` | `_times_minus_one`, `expr.py:108` |
+
+One goal, because all of them need the same new part: a processor that
+asks for the type of one expression.
 
 **Where the work goes.** Phase 1 tests if a processor can get the type,
 from `_local_types`, from the annotations of pass 1, and from the index.
 If it cannot, do these changes in the Jasmin writer, which knows each
 type. The goal closes in both cases. Write the reason in `evidence.md`.
+The three rewrites of the writer follow the same choice: they move to
+pass 2, or they stay in the writer, and `evidence.md` says which.
 
 This goal needs `ast-passes`.
 
@@ -35,6 +46,8 @@ This goal needs `ast-passes`.
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/typed.py
 - Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/builtins.py
+- Py2APK/compiler_j/expr.py
 - Py2APK/stdlib/py2apk.py
 - tests/test_ast_passes.py
 - tests/idioms/typed_rewrites.py

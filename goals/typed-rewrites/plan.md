@@ -24,7 +24,22 @@ Read [facts.md](facts.md) first. Start when `ast-passes` is done.
       change its length, give a clear error.
 - [ ] Each case that cannot work gives one clear error at the user's line.
 
-## Phase 3 — Verification
+## Phase 3 — Three rewrites of the writer
+
+Required. Follow the choice of Phase 1.
+
+- [ ] Run `ripwire . --impact=` for `_zip_call`, `_each_value`, and
+      `_times_minus_one`. Save the Jasmin of `tests/idioms` and the
+      templates. Use the compare script of `ast-passes`.
+- [ ] If Phase 1 chose processors: move `zip`, then `sum` and the others
+      over a generator, then `-x`, one at a time, to `passes/typed.py`.
+      A loop that stops early (`any`, `all`) uses `ctx.before` and
+      `break`. After each move, the compare script shows no change, and
+      the old code leaves the writer.
+- [ ] If Phase 1 chose the writer: they stay. Write the reason for each
+      one in `evidence.md`.
+
+## Phase 4 — Verification
 
 - [ ] Update `docs/covered.md` and `docs/not-covered.md`. Run
       `ripwire . --doc-drift --legend=compact` until `drift="0"`.
@@ -38,7 +53,7 @@ Read [facts.md](facts.md) first. Start when `ast-passes` is done.
       nothing from this goal. Run `sila handoff "<summary>" --open="..."`
       and record the ID.
 
-## Phase 4 — Closure
+## Phase 5 — Closure
 
 - [ ] Check all completed tasks in `goals/typed-rewrites/plan.md`.
 - [ ] Run `sila gate` before the commit.

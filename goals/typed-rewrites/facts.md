@@ -21,10 +21,17 @@
 - A parameter that is a list is an array. A slice assignment that changes
   the length cannot work on it. The error must say this.
 
+- Three rewrites in the writer need a type, so `ast-passes` left them
+  there. `_zip_call` (`builtins.py:349`) needs the type of the result.
+  `_each_value` (`builtins.py:235`) needs it, and `any` and `all` stop
+  early with a jump (`_jump_node`). `_times_minus_one` (`expr.py:108`)
+  is used for some types only. Each has tests now.
+
 ## Open question for Phase 1
 
 Can a processor get the type of `t`, `a`, and `items` at each place of
-the test file? If not, the work goes to the Jasmin writer (see goal.md).
+the test file, and the types that the three rewrites need? If not, the
+work goes to the Jasmin writer (see goal.md).
 
 ## Rules from CPython
 
