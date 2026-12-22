@@ -50,9 +50,16 @@ def main(args: list[str]) -> None:
   place with a type: `name: str = data["name"]`.
 - `first, *rest = items` unpacks any sequence, also in a `for`. `f(*pair)`
   gives the items of a tuple to the parameters.
-- `@property`, `@staticmethod`, `__str__`, `__repr__`, `__eq__`, `__hash__`,
-  `__len__`, `__bool__`, `__getitem__`, `__setitem__`, `__contains__`, and
-  `__iter__` work as in Python.
+- `@property`, `@<name>.setter`, `@staticmethod`, `__str__`, `__repr__`,
+  `__eq__`, `__hash__`, `__len__`, `__bool__`, `__getitem__`, `__setitem__`,
+  `__contains__`, and `__iter__` work as in Python. Assigning to a read-only
+  `@property` raises a compile error.
+- Sets support `|`, `&`, `-`, `^`, in-place `|=`, `&=`, `-=`, `^=`, and
+  `union`, `intersection`, `difference`, `symmetric_difference`, `issubset`,
+  `issuperset`, `isdisjoint`, `update`, `intersection_update`,
+  `difference_update`, and `symmetric_difference_update`.
+- Growable lists support in-place slice assignment (`items[i:j] = values`)
+  and slice deletion (`del items[i:j]`).
 
 The names of Java methods stay available. An interface method can be a
 `lambda` or a method when the argument count matches one method. The other
@@ -1273,7 +1280,8 @@ class Screen:
 ## map, filter, and sorted
 
 `map(fn, xs, ...)`, `filter(fn, xs)`, and `sorted(xs)` take one or more
-arrays or `ArrayList` values and eagerly return a new `ArrayList`.
+arrays or `ArrayList` values and eagerly return a new `ArrayList`. `sorted`
+also accepts a `set` or `dict` (sorting its keys).
 `map` accepts two or more sequences (with a module function or a
 `lambda`), stopping at the shortest sequence. `filter(None, xs)` keeps
 truthy items. For single-sequence `map` and `filter`, `fn` is a

@@ -97,8 +97,8 @@ and a keyword call of a function value do not compile.
 - A generator expression as a value, `g = (x for x in items)`. It compiles in
   a call that reads all of it, such as `sum`, `any`, `join`, `sorted`,
   `dict`, and `list.extend`.
-- `items[0:2] = [9]`, `slice()`, and `a[1, 2]`.
-- `a & b`, `a | b`, and `a - b` on sets, `frozenset`, and `bytearray`.
+- Stepped slice assignment (`items[::2] = [1]`), `slice()`, and `a[1, 2]`.
+- `frozenset` and `bytearray`.
 - A `yield` that receives a sent value, `yield` in a `lambda`, `yield`
   inside a `finally` block (in generators, async generators, and
   `@contextmanager` functions), and `yield from` in an `async def`,
@@ -261,8 +261,8 @@ class Temperature:
     @property
     def value(self) -> float: ...
 
-    @value.setter
-    def value(self, new: float) -> None: ...
+    @value.deleter
+    def value(self) -> None: ...
 
 @dataclass(order=True)
 class User:
@@ -270,8 +270,9 @@ class User:
 ```
 
 - Two base classes, a nested class with members, and a decorator other than
-  `@property`, `@staticmethod`, `@contextmanager`, and `@dataclass`.
-- A property setter. Write a method.
+  `@property`, `@<name>.setter`, `@staticmethod`, `@contextmanager`, and
+  `@dataclass`.
+- Property `@<name>.deleter`.
 - `@dataclass` with `order`, `eq`, `init`, or `repr`, and a dataclass with a
   base dataclass. `frozen` and `slots` compile, but only the type checker
   stops a change of a frozen object.

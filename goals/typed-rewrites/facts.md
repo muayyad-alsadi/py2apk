@@ -21,7 +21,7 @@
 
 - `_container_binop` (`Py2APK/compiler_j/containers.py:626`) already
   implements `|`, `&`, and `-` on `_HASH_SET` using `set_union`,
-  `set_both`, and `set_minus` in `Py2APK/stdlib/py2apk.py:270`.
+  `set_both`, and `set_minus` in `Py2APK/stdlib/py2apk.py:307`.
   `docs/not-covered.md:101` is stale and still lists `|`, `&`, `-`.
 - `_augmented_assign` (`Py2APK/compiler_j/module.py:453`) for names and
   `lower_aug_assign` (`Py2APK/compiler_j/passes/statements.py:225`) for
@@ -30,7 +30,7 @@
   `@property` reads across base classes. `LocalType` (`types.py:47`) and
   `indexer.py:405` track `properties`, not setters; `module.py:1148`
   keys methods by name, so `@v.setter def v` overwrites `@property def v`.
-  `_field_place` (`places.py:120`) does not check properties on `self`.
+  `_field_place` (`places.py:158`) does not check properties on `self`.
 - Local lists (`items = [1, 2, 3]`) compile as fixed Java arrays (`[I`)
   unless marked grown by `_changed_names` / `_classify_lists`
   (`collections.py:775`) and `_grown_fields` (`infer.py:590`). List
@@ -86,4 +86,4 @@ owner of `ctx.before`).
 
 ## Git Pin Points
 - goal created: `903184c`
-- plan refined from multi-model critique: 2026-12-22
+- goal claimed: `c119e9b`

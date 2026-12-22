@@ -50,7 +50,7 @@ Commit each phase by itself so every step stays reversible.
       `issubset`, `issuperset`, `isdisjoint`, `*_update`) in
       `Py2APK/stdlib/py2apk.py` and `Py2APK/compiler_j/containers.py`,
       then run `touch Py2APK/stdlib`.
-- [x] Update `_sequence_pair` (`Py2APK/compiler_j/collections.py:1011`)
+- [x] Update `_sequence_pair` (`Py2APK/compiler_j/collections.py:1083`)
       so `sorted(set)` (including `sorted(a | b)`, `sorted(a.union(b))`)
       and `sorted(dict)` convert to a list before sorting.
 
@@ -72,7 +72,7 @@ Commit each phase by itself so every step stays reversible.
 ## Phase 4 — Slice assignment and slice deletion
 
 - [x] Mark slice-assigned local lists and list fields as grown in
-      `_changed_names` / `_classify_lists` (`collections.py:775`) and
+      `_changed_names` / `_classify_lists` (`collections.py:848`) and
       `_grown_fields` (`infer.py:590`), so local `items = [1, 2, 3]`
       compiles as `ArrayList`.
 - [x] Add the in-place slice-assignment helper in
@@ -88,32 +88,32 @@ Commit each phase by itself so every step stays reversible.
 
 ## Phase 5 — Verification
 
-- [ ] Run `just jasmin-diff` and verify only expected changes appear
+- [x] Run `just jasmin-diff` and verify only expected changes appear
       (record intentional `|=` diffs in `evidence.md`).
-- [ ] Update `docs/covered.md` and `docs/not-covered.md` (including
+- [x] Update `docs/covered.md` and `docs/not-covered.md` (including
       removing the stale `|`, `&`, `-` claim at `docs/not-covered.md:101`).
       Run `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`, the full test suite one time, and
+- [x] Run `just check`, `just lint`, the full test suite one time, and
       `ripwire . --quality-delta --legend=compact`. Fix all failures.
-- [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
+- [x] Record at least one `sila memo`, `lesson`, or `case` for a file of
       this goal. Run `sila facts verify`, and record the exit code and
       violation delta. Write `goals/typed-rewrites/evidence.md` with
       `Verdict: PASS` on its own line, the documented departure from the
       `AGENTS.md` processor guideline (and why `_zip_call`, `_each_value`,
       `_times_minus_one` stay in the writer), and a `sila/memory-writes/v1`
       block.
-- [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
+- [x] Clean up what this goal made. `sila clean --repo --dry-run` reports
       nothing from this goal. Run `sila handoff "<summary>" --open="..."`
       and record the ID.
 
 ## Phase 6 — Closure
 
-- [ ] Check all completed tasks in `goals/typed-rewrites/plan.md`.
-- [ ] Run `sila gate` before the commit.
-- [ ] Commit with `(goals/typed-rewrites/goal.md)` under `feat:`.
-- [ ] Certify: `sila goals certify typed-rewrites --evidence=goals/typed-rewrites/evidence.md`,
+- [x] Check all completed tasks in `goals/typed-rewrites/plan.md`.
+- [x] Run `sila gate` before the commit.
+- [x] Commit with `(goals/typed-rewrites/goal.md)` under `feat:`.
+- [x] Certify: `sila goals certify typed-rewrites --evidence=goals/typed-rewrites/evidence.md`,
       or `sila goals audit typed-rewrites`.
-- [ ] Run `sila goals`, commit the receipts, and check that
+- [x] Run `sila goals`, commit the receipts, and check that
       `sila goals --json` reports `status: "implemented"`,
       `verification_status: "verified"`, `unverified_count: 0`, and that
       `git status` is clean.
