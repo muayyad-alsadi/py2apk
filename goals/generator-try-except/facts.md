@@ -159,11 +159,11 @@ Found by reading `Py2APK/compiler_j/base.py`,
 - `await` as a pause (`async-suspend`).
 - `yield` inside a `finally` block (explicitly rejected).
 - `yield` expressions that receive a sent value, and `send`, `throw`,
-  and `close` of a generator (including running `finally`/`__exit__`
-  when a consumer breaks early out of a generator loop).
+  and `close` of a generator (`close()` and consumer early-break cleanup
+  are tracked in [generator-close](../generator-close/goal.md)).
 - Fixing `_run_body` resetting `try`-born locals across loop iterations
-  in *ordinary* (non-generator) functions (separate follow-up bug,
-  because it changes Jasmin for every function with a `try`).
+  in *ordinary* (non-generator) functions: tracked in
+  [try-loop-local-reset](../try-loop-local-reset/goal.md).
 - Nested `FunctionDef`, `ClassDef`, nested async definitions, and
   generator expressions as values. These stay rejected.
 - Downloading or requiring D8/R8 in unit tests.
