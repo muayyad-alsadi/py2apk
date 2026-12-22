@@ -83,15 +83,36 @@ class FunctionFactsTests(unittest.TestCase):
         }
         f_facts = get_function_facts(funcs["f"])
         g_facts = get_function_facts(funcs["g"])
-        self.assertEqual(
-            f_facts, FunctionFacts(non_final=frozenset({"x"}), is_async=False)
-        )
+        self.assertEqual(f_facts.non_final, frozenset({"x"}))
+        self.assertFalse(f_facts.is_async)
         self.assertEqual(g_facts, FunctionFacts(non_final=frozenset(), is_async=True))
         self.assertIn("f:", format_function_facts(tree))
 
         run_pass2(tree)
         self.assertEqual(get_function_facts(funcs["f"]), f_facts)
         self.assertEqual(get_function_facts(funcs["g"]), g_facts)
+
+    def test_list_facts_and_field_list_mark(self) -> None:
+        from Py2APK.compiler_j.passes.facts import is_field_list
+
+        source = (
+            "class Box:\n"
+            "    def __init__(self) -> None:\n"
+            "        self.items = [1, 2]\n"
+            "        xs = [1]\n"
+            "        xs.append(2)\n"
+        )
+        tree = lower(ast.parse(source))
+        lists = [n for n in ast.walk(tree) if isinstance(n, ast.List)]
+        self.assertTrue(any(is_field_list(n) for n in lists))
+        init_fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "__init__"
+        )
+        facts = get_function_facts(init_fn)
+        self.assertIn("xs", facts.list_mutated)
+        self.assertIn("xs", dict(facts.list_origins))
 
     def test_processor_off_function_facts_raises_internal_error(self) -> None:
         source = "def f() -> int:\n    return 1\n"

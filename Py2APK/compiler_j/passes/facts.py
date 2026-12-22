@@ -6,10 +6,18 @@ import ast
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.types import _list_origin
+
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes import Ctx
 
 _FACTS_ATTR = "_py2apk_function_facts"
+_FIELD_LIST_ATTR = "_py2apk_field_list"
+
+GROW_METHODS = frozenset(
+    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
+)
+"""The list methods that a Java array cannot have."""
 
 
 @dataclass(frozen=True)
@@ -18,6 +26,10 @@ class FunctionFacts:
 
     non_final: frozenset[str] = frozenset()
     is_async: bool = False
+    list_origins: tuple[tuple[str, str], ...] = ()
+    list_literals: tuple[tuple[str, ast.List], ...] = ()
+    list_mutated: frozenset[str] = frozenset()
+    list_escapes: tuple[tuple[ast.Call, str], ...] = ()
 
 
 def get_function_facts(
@@ -33,6 +45,11 @@ def get_function_facts(
     )
 
 
+def is_field_list(node: ast.List) -> bool:
+    """Return True when pass 2 marked *node* as an inline field list literal."""
+    return bool(getattr(node, _FIELD_LIST_ATTR, False))
+
+
 def is_function_facts(node: ast.AST, _ctx: Ctx) -> bool:
     """Match any function or async function definition."""
     return isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
@@ -42,12 +59,143 @@ def collect_function_facts(node: ast.AST, _ctx: Ctx) -> ast.AST:
     """Attach untyped facts to *node* after all child rewrites have run."""
     if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         return node
+    origins, literals, mutated, escapes = _scan_lists(node.body)
     facts = FunctionFacts(
         non_final=frozenset(_non_final_names(node)),
         is_async=isinstance(node, ast.AsyncFunctionDef),
+        list_origins=tuple(origins.items()),
+        list_literals=tuple(literals.items()),
+        list_mutated=frozenset(mutated),
+        list_escapes=tuple(escapes),
     )
     setattr(node, _FACTS_ATTR, facts)
     return node
+
+
+def _scan_lists(
+    statements: list[ast.stmt],
+) -> tuple[
+    dict[str, str],
+    dict[str, ast.List],
+    set[str],
+    list[tuple[ast.Call, str]],
+]:
+    origins: dict[str, str] = {}
+    literals: dict[str, ast.List] = {}
+    field_names: set[str] = set()
+    appends: set[str] = set()
+    captured: set[str] = set()
+    escapes: list[tuple[ast.Call, str]] = []
+    named: list[ast.stmt] = [
+        ast.Assign([node.target], node.value)
+        for node in ast.walk(ast.Module(body=statements, type_ignores=[]))
+        if isinstance(node, ast.NamedExpr)
+    ]
+    _note_list_assignments(named + statements, origins, literals, field_names)
+    _note_list_uses(statements, origins, appends, captured, escapes)
+    mutated: set[str] = set()
+    for name in appends | field_names | captured:
+        if name in origins:
+            mutated.add(_list_origin(name, origins))
+    return origins, literals, mutated, escapes
+
+
+def _note_list_assignments(
+    body: list[ast.stmt],
+    origins: dict[str, str],
+    literals: dict[str, ast.List],
+    field_names: set[str],
+) -> None:
+    for statement in body:
+        if isinstance(statement, ast.If | ast.While | ast.For):
+            _note_list_assignments(statement.body, origins, literals, field_names)
+            _note_list_assignments(statement.orelse, origins, literals, field_names)
+            continue
+        target: ast.expr | None = None
+        value: ast.expr | None = None
+        if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
+            target = statement.targets[0]
+            value = statement.value
+        elif isinstance(statement, ast.AnnAssign):
+            target = statement.target
+            value = statement.value
+        if target is None or value is None:
+            continue
+        if isinstance(target, ast.Tuple | ast.List):
+            for name in _store_names(target):
+                _ = origins.setdefault(name, name)
+        if isinstance(target, ast.Attribute):
+            if isinstance(value, ast.Name):
+                field_names.add(value.id)
+            elif isinstance(value, ast.List):
+                setattr(value, _FIELD_LIST_ATTR, True)
+        if isinstance(target, ast.Name) and isinstance(value, ast.List):
+            origins[target.id] = target.id
+            literals[target.id] = value
+        elif (
+            isinstance(target, ast.Name)
+            and isinstance(value, ast.Name)
+            and value.id in origins
+        ):
+            origins[target.id] = _list_origin(value.id, origins)
+        elif isinstance(target, ast.Name):
+            origins.setdefault(target.id, target.id)
+
+
+def _note_list_uses(
+    statements: list[ast.stmt],
+    origins: dict[str, str],
+    appends: set[str],
+    captured: set[str],
+    escapes: list[tuple[ast.Call, str]],
+) -> None:
+    for node in ast.walk(ast.Module(body=statements, type_ignores=[])):
+        if isinstance(node, ast.Lambda):
+            captured.update(_captured_names(node))
+        appends.update(_changed_names(node))
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if isinstance(node.func.value, ast.Name) and node.func.attr in GROW_METHODS:
+            appends.add(node.func.value.id)
+            continue
+        escapes.extend(
+            (node, argument.id)
+            for argument in node.args
+            if isinstance(argument, ast.Name) and argument.id in origins
+        )
+
+
+def _captured_names(node: ast.Lambda) -> set[str]:
+    """Return the names that a lambda reads from outside."""
+    bound = {arg.arg for arg in node.args.args}
+    return {
+        inner.id
+        for inner in ast.walk(node.body)
+        if isinstance(inner, ast.Name)
+        and isinstance(inner.ctx, ast.Load)
+        and inner.id not in bound
+    }
+
+
+def _changed_names(node: ast.AST) -> set[str]:
+    """Return the lists that ``xs += ...``, ``xs[i:j] = ...``, or ``del xs[i]`` changes."""
+    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+        return {node.target.id}
+    if isinstance(node, ast.Assign):
+        return {
+            target.value.id
+            for target in node.targets
+            if isinstance(target, ast.Subscript)
+            and isinstance(target.slice, ast.Slice)
+            and isinstance(target.value, ast.Name)
+        }
+    if not isinstance(node, ast.Delete):
+        return set()
+    return {
+        target.value.id
+        for target in node.targets
+        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
+    }
 
 
 def _non_final_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:

@@ -20,6 +20,7 @@ from Py2APK.compiler_j.generic import (
     _tuple_items,
     _Typed,
 )
+from Py2APK.compiler_j.passes.facts import GROW_METHODS
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _BOX_METHODS,
@@ -164,10 +165,6 @@ _BYTES_METHODS = {
     ("hex", 0): _Method(_helper("bytes_hex", "[B", _STRING), "", _STRING),
 }
 _READ_ONLY = frozenset({"index", "count", "copy"})
-GROW_METHODS = frozenset(
-    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
-)
-"""The list methods that a Java array cannot have."""
 
 
 _UNTYPED_METHODS = {

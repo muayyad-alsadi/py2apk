@@ -229,7 +229,6 @@ class _CompilerCore:
         self.mutable_lists: set[str] = set()
         self.local_hints: dict[str, str] = {}
         self.wanted_items: dict[int, tuple[str, ...]] = {}
-        self.field_list_ids: set[int] = set()
         self.list_elements: dict[str, str] = {}
         self.preview_locals: dict[str, str] = {}
         self.generator_elements: dict[str, str] = {}
@@ -968,8 +967,12 @@ class _CompilerCore:
     ) -> None:
         raise NotImplementedError((node, signature, static))
 
-    def _classify_lists(self, statements: list[ast.stmt]) -> None:
-        raise NotImplementedError(statements)
+    def _classify_lists(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        statements: list[ast.stmt] | None = None,
+    ) -> None:
+        raise NotImplementedError((node, statements))
 
     def _compile_context_method(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef

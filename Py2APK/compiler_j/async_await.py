@@ -752,7 +752,6 @@ class _AsyncMixin(_AsyncIteratorMixin):
             self.in_async,
             self.discard_expression,
             self.mutable_lists,
-            self.field_list_ids,
             self.generator_internal,
             self.generator_element,
             self.generator_fields,
@@ -784,7 +783,6 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 self.in_async,
                 self.discard_expression,
                 self.mutable_lists,
-                self.field_list_ids,
                 self.generator_internal,
                 self.generator_element,
                 self.generator_fields,
@@ -870,7 +868,6 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.in_async = True
         self.discard_expression = False
         self.mutable_lists = set()
-        self.field_list_ids = set()
         self.generator_internal = None
         self.generator_element = None
         self.generator_fields = None
@@ -886,7 +883,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.lambda_body = "self" in self.locals
         arguments = node.args.args if is_static else node.args.args[1:]
         self._note_parameter_annotations(arguments)
-        self._classify_lists(node.body)
+        self._classify_lists(node)
         for field_name, local_name, descriptor in capture_defs:
             self._instruction("aload_0")
             self._instruction(f"getfield {task_internal}/{field_name} {descriptor}")

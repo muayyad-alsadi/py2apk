@@ -1737,7 +1737,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self._bind_parameters(
                 node, signature, static=signature.opcode == "invokestatic"
             )
-            self._classify_lists(node.body)
+            self._classify_lists(node)
 
             if constructor and super_init is None:
                 self.instructions.extend(self._implicit_super_init(node))

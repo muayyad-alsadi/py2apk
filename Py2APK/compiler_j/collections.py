@@ -9,7 +9,6 @@ from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.comprehensions import _listed
-from Py2APK.compiler_j.containers import GROW_METHODS
 from Py2APK.compiler_j.generic import (
     _OBJECT,
     _is_empty_container,
@@ -21,7 +20,7 @@ from Py2APK.compiler_j.generic import (
     _tuple_items,
     _tuple_type,
 )
-from Py2APK.compiler_j.passes.facts import _store_names
+from Py2APK.compiler_j.passes.facts import get_function_facts, is_field_list
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
@@ -44,37 +43,6 @@ from Py2APK.compiler_j.types import (
 )
 
 
-def _captured_names(node: ast.Lambda) -> set[str]:
-    """Return the names that a lambda reads from outside."""
-    bound = {arg.arg for arg in node.args.args}
-    return {
-        inner.id
-        for inner in ast.walk(node.body)
-        if isinstance(inner, ast.Name)
-        and isinstance(inner.ctx, ast.Load)
-        and inner.id not in bound
-    }
-
-
-def _changed_names(node: ast.AST) -> set[str]:
-    """Return the lists that ``xs += ...``, ``xs[i:j] = ...``, or ``del xs[i]`` changes."""
-    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-        return {node.target.id}
-    if isinstance(node, ast.Assign):
-        return {
-            target.value.id
-            for target in node.targets
-            if isinstance(target, ast.Subscript)
-            and isinstance(target.slice, ast.Slice)
-            and isinstance(target.value, ast.Name)
-        }
-    if not isinstance(node, ast.Delete):
-        return set()
-    return {
-        target.value.id
-        for target in node.targets
-        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
-    }
 
 
 def _sortable_collection_element(descriptor: str) -> str | None:
@@ -632,7 +600,7 @@ class _CollectionsMixin(_CompilerBase):
         sink = self.list_sink
         self.list_sink = None
         try:
-            if id(node) in self.field_list_ids or (
+            if is_field_list(node) or (
                 sink is not None and sink in self.mutable_lists
             ):
                 return self._array_list(node, element)
@@ -845,31 +813,19 @@ class _CollectionsMixin(_CompilerBase):
         self._each_index(source, listed, copy_at)
         self._load_local(target)
 
-    def _classify_lists(self, statements: list[ast.stmt]) -> None:
-        origins: dict[str, str] = {}
-        literals: dict[str, ast.List] = {}
-        field_names: set[str] = set()
-        field_lists: set[int] = set()
-        appends: set[str] = set()
-        captured: set[str] = set()
-        escapes: list[tuple[ast.Call, str]] = []
-        named: list[ast.stmt] = [
-            ast.Assign([node.target], node.value)
-            for node in ast.walk(ast.Module(body=statements, type_ignores=[]))
-            if isinstance(node, ast.NamedExpr)
-        ]
-        self._note_list_assignments(
-            named + statements, origins, literals, field_names, field_lists
-        )
-        self._note_list_uses(statements, origins, appends, captured, escapes)
-        mutable: set[str] = set()
-        for name in appends | field_names | captured:
-            if name in origins:
-                mutable.add(_list_origin(name, origins))
+    def _classify_lists(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        statements: list[ast.stmt] | None = None,
+    ) -> None:
+        facts = get_function_facts(node)
+        origins = dict(facts.list_origins)
+        literals = dict(facts.list_literals)
+        mutable = set(facts.list_mutated)
         changed = True
         while changed:
             changed = False
-            for call, arg_name in escapes:
+            for call, arg_name in facts.list_escapes:
                 root = _list_origin(arg_name, origins)
                 if root in mutable or root not in literals:
                     continue
@@ -881,80 +837,7 @@ class _CollectionsMixin(_CompilerBase):
         self.mutable_lists = {
             name for name in origins if _list_origin(name, origins) in mutable
         }
-        self.field_list_ids = field_lists
-        self._hint_locals(statements)
-
-    def _note_list_assignments(
-        self,
-        body: list[ast.stmt],
-        origins: dict[str, str],
-        literals: dict[str, ast.List],
-        field_names: set[str],
-        field_lists: set[int],
-    ) -> None:
-        for statement in body:
-            if isinstance(statement, ast.If | ast.While | ast.For):
-                self._note_list_assignments(
-                    statement.body, origins, literals, field_names, field_lists
-                )
-                self._note_list_assignments(
-                    statement.orelse, origins, literals, field_names, field_lists
-                )
-                continue
-            target: ast.expr | None = None
-            value: ast.expr | None = None
-            if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
-                target = statement.targets[0]
-                value = statement.value
-            elif isinstance(statement, ast.AnnAssign):
-                target = statement.target
-                value = statement.value
-            if target is None or value is None:
-                continue
-            if isinstance(target, ast.Tuple | ast.List):
-                for name in _store_names(target):
-                    _ = origins.setdefault(name, name)
-            if isinstance(target, ast.Attribute):
-                if isinstance(value, ast.Name):
-                    field_names.add(value.id)
-                elif isinstance(value, ast.List):
-                    field_lists.add(id(value))
-            if isinstance(target, ast.Name) and isinstance(value, ast.List):
-                origins[target.id] = target.id
-                literals[target.id] = value
-            elif (
-                isinstance(target, ast.Name)
-                and isinstance(value, ast.Name)
-                and value.id in origins
-            ):
-                origins[target.id] = _list_origin(value.id, origins)
-            elif isinstance(target, ast.Name):
-                origins.setdefault(target.id, target.id)
-
-    def _note_list_uses(
-        self,
-        statements: list[ast.stmt],
-        origins: dict[str, str],
-        appends: set[str],
-        captured: set[str],
-        escapes: list[tuple[ast.Call, str]],
-    ) -> None:
-        for node in ast.walk(ast.Module(body=statements, type_ignores=[])):
-            if isinstance(node, ast.Lambda):
-                captured.update(_captured_names(node))
-            appends.update(_changed_names(node))
-            if not isinstance(node, ast.Call) or not isinstance(
-                node.func, ast.Attribute
-            ):
-                continue
-            if isinstance(node.func.value, ast.Name) and node.func.attr in GROW_METHODS:
-                appends.add(node.func.value.id)
-                continue
-            escapes.extend(
-                (node, argument.id)
-                for argument in node.args
-                if isinstance(argument, ast.Name) and argument.id in origins
-            )
+        self._hint_locals(node.body if statements is None else statements)
 
     def _accepts_list_array(
         self,

@@ -648,7 +648,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.handlers,
             self.regions,
             self.mutable_lists,
-            self.field_list_ids,
             self.local_hints,
         )
         self.instructions = []
@@ -659,7 +658,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.handlers = []
         self.regions = []
         self.mutable_lists = set()
-        self.field_list_ids = set()
         self.local_hints = {}
         slot = base_slot
         for name, descriptor in captures:
@@ -699,7 +697,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.handlers,
                 self.regions,
                 self.mutable_lists,
-                self.field_list_ids,
                 self.local_hints,
             ) = saved
 
@@ -822,7 +819,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.loops,
             self.handlers,
             self.mutable_lists,
-            self.field_list_ids,
             self.local_hints,
         )
         self.instructions, self.locals, self.next_local = [], {}, 1
@@ -836,7 +832,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.promise_elements = dict(promise_elements or {})
         self.async_elements = dict(async_elements or {})
         self.regions, self.loops, self.handlers = [], [], []
-        self.mutable_lists, self.field_list_ids, self.local_hints = set(), set(), {}
+        self.mutable_lists, self.local_hints = set(), {}
         start_label = self._label("genstart")
         slot = 1
         for name, descriptor in captures:
@@ -849,7 +845,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         try:
             load_mark = len(self.instructions)
             self._emit_generator_dispatch(internal, start_label)
-            self._classify_lists(node.body)
+            self._classify_lists(node)
             self._statements(node.body)
             self._instruction(f"goto {self.generator_exhausted}")
             self._instruction(f"{self.generator_exhausted}:", indented=False)
@@ -884,7 +880,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.loops,
                 self.handlers,
                 self.mutable_lists,
-                self.field_list_ids,
                 self.local_hints,
             ) = saved
         return body, limit, fields
