@@ -28,11 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 23
-- 🟡 **Ready to Execute (Pending)**: 16 (9 independent ⚡, 7 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 15 (9 independent ⚡, 6 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 3
-- 🟢 **Implemented**: 4 (1 verified 📜, 3 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 5 (1 verified 📜, 4 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 20 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 112/394 completed (28%)
+- 📋 **Execution Tasks Progress**: 135/394 completed (34%)
 
 ---
 
@@ -53,7 +53,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`closures`](closures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#27)` | Deps met: ast-passes | Functions in functions, nonlocal, global, and generator values — These forms do not compile today. Processors of `ast-passes` move each one to th... | `/goal goals/closures/goal.md` |
 | [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
 | [`text-formats`](text-formats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#29)` | Deps met: ast-passes | `str.format`, `format()`, and more `%` forms, as f-strings — f-strings compile now, with the full format mini-language. These other forms do ... | `/goal goals/text-formats/goal.md` |
-| [`typed-rewrites`](typed-rewrites/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#30)` | Deps met: ast-passes | Property setter, in-place set operators, and slice assignment — These forms either fail to compile today or compile with silent wrong output. Ea... | `/goal goals/typed-rewrites/goal.md` |
 | [`writer-scans`](writer-scans/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#31)` | Deps met: ast-passes, generator-try-except | The scans of the Jasmin writer move to pass 2 — Before the Jasmin writer writes a function, it scans the function several times.... | `/goal goals/writer-scans/goal.md` |
 | [`generator-close`](generator-close/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#37)` | Deps met: generator-try-except | Support generator close() and consumer early-break cleanup — Run a generator's active finally and with cleanup when close() is called or when... | `/goal goals/generator-close/goal.md` |
 | [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
@@ -66,7 +65,8 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Mode | Shape | Verification | Task / Ref | Commit |
 | :--- | :---: | :--- | :---: | :--- | :--- |
-| [`generator-try-except`](generator-try-except/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `a982b82` |
+| [`generator-try-except`](generator-try-except/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `a982b82` |
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `72bb133` |
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
+| [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `3b91162` |

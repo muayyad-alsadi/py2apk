@@ -87,3 +87,5 @@ owner of `ctx.before`).
 ## Git Pin Points
 - goal created: `903184c`
 - goal claimed: `c119e9b`
+- goal first verification passed: `3b91162`
+- goal last verification passed: `3b91162`
