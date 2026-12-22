@@ -174,8 +174,8 @@ class _ModuleBaseMixin(_CompilerBase):
             and not _is_contextmanager_def(node, self.imports)
         ):
             raise self.error(
-                node, "the method decorators are @property, @staticmethod, and "
-                "@contextmanager"
+                node, "the method decorators are @property, @<name>.setter, "
+                "@staticmethod, and @contextmanager"
             )
         if kind == "staticmethod":
             return self._parameter_signature(node)
@@ -1237,7 +1237,18 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 functions.append(item)
                 signature = self._class_member_signature(item)
                 if item.name != "__init__":
-                    self.methods[item.name] = signature
+                    key = (
+                        f"$set${item.name}"
+                        if method_kind(item) == "setter"
+                        else item.name
+                    )
+                    if method_kind(item) == "setter" and (
+                        len(signature.parameters) != 1 or signature.result != "V"
+                    ):
+                        raise self.error(
+                            item, "a property setter takes one value and returns None"
+                        )
+                    self.methods[key] = signature
             elif isinstance(item, ast.Pass) or (
                 isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)
             ):
@@ -1270,11 +1281,24 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._emit_async_aiter_bridge()
         self._emit_object_bridges()
 
+    def _has_property(self, owner: str, name: str) -> bool:
+        seen: set[str] = set()
+        current = owner
+        while current and current not in seen:
+            seen.add(current)
+            local = self.project.get(current)
+            if local is None:
+                return False
+            if name in local.properties:
+                return True
+            current = local.base or ""
+        return False
+
     def _declare_field(self, item: ast.AnnAssign, name: str) -> None:
         """Add a field. A base class can own a field that the code only sets."""
         if isinstance(item, InferredField):
             inherited = self._instance_field(self.super_internal, name)
-            if inherited is not None:
+            if inherited is not None or self._has_property(self.class_internal, name):
                 local = self.project.get(self.class_internal)
                 if local is not None:
                     _ = local.fields.pop(name, None)
@@ -1487,6 +1511,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             promises=dict(self.promises),
             async_iter_returns=dict(self.async_iter_returns),
             properties=known.properties if known is not None else set(),
+            setters=known.setters if known is not None else set(),
         )
 
     def _emit_dataclass_constructor(
@@ -1707,10 +1732,13 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if self._compile_special_method(node, constructor=constructor):
             return
         self.non_final_locals = _non_final_names(node)
+        method_key = (
+            f"$set${node.name}" if method_kind(node) == "setter" else node.name
+        )
         signature = (
             self._constructor_signature(node)
             if constructor
-            else self.methods[node.name]
+            else self.methods[method_key]
         )
         self.method_result = signature.result
         self._bind_parameters(
@@ -1732,7 +1760,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self._emit_default(signature.result)
             self._instruction(_return_opcode(signature.result))
 
-        method_name = "<init>" if constructor else node.name
+        method_name = "<init>" if constructor else method_key
         access = "public static" if signature.opcode == "invokestatic" else "public"
         self.lines.append(f".method {access} {method_name}{signature.descriptor}")
         self.lines.append("    .limit stack 32")

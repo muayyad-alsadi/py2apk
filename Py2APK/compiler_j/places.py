@@ -18,6 +18,7 @@ from Py2APK.compiler_j.types import (
     _jvm_descriptor,
     _list_element,
     _literal_int,
+    _MethodSignature,
 )
 
 _BAD_VALUE = "java/lang/IllegalArgumentException"
@@ -117,8 +118,48 @@ class _PlacesMixin(_CompilerBase):
             return
         self._instruction("aload_0")
 
+    def _property_setter(self, target: ast.Attribute) -> _MethodSignature | None:
+        """Return the setter signature if ``target`` names a ``@property``."""
+        value = target.value
+        if isinstance(value, ast.Name) and value.id not in self.locals:
+            return None
+        if not isinstance(value, ast.Name) and self._is_type_reference(value):
+            return None
+        start = self._owner_of(self._type_of(value))
+        seen: set[str] = set()
+        owner = start
+        is_prop = False
+        while owner and owner not in seen:
+            seen.add(owner)
+            local = self.project.get(owner)
+            if local is None:
+                break
+            if target.attr in local.properties:
+                is_prop = True
+                break
+            owner = local.base or ""
+        if not is_prop:
+            return None
+        seen.clear()
+        owner = start
+        setter_name = f"$set${target.attr}"
+        while owner and owner not in seen:
+            seen.add(owner)
+            local = self.project.get(owner)
+            if local is None:
+                break
+            if target.attr in local.setters:
+                method = local.methods.get(setter_name)
+                if method is not None:
+                    return method
+            owner = local.base or ""
+        raise self.error(target, f"property {target.attr!r} has no setter")
+
     def _field_place(self, target: ast.Attribute) -> tuple[str, str]:
         """Return the class and the type of the field that ``target`` names."""
+        setter = self._property_setter(target)
+        if setter is not None:
+            return setter.owner, setter.parameters[0]
         if _is_self(target.value):
             field_type = self._instance_field(self.class_internal, target.attr, target)
             if field_type is None:
@@ -130,8 +171,12 @@ class _PlacesMixin(_CompilerBase):
         return place
 
     def _store_attribute(self, target: ast.Attribute, descriptor: str) -> None:
-        """Store the value on the stack in a field of any object."""
-        owner, field_type = self._field_place(target)
+        """Store the value on the stack in a field or property setter."""
+        setter = self._property_setter(target)
+        if setter is not None:
+            owner, field_type = setter.owner, setter.parameters[0]
+        else:
+            owner, field_type = self._field_place(target)
         element = _list_element(descriptor)
         if element is not None and field_type == _array_descriptor(element):
             self._emit_to_array(element)
@@ -140,10 +185,11 @@ class _PlacesMixin(_CompilerBase):
         if _jvm_descriptor(descriptor) != field_type and not self._compatible(
             descriptor, field_type
         ):
+            kind = "property" if setter is not None else "field"
             raise self.error(
-                target, f"field {target.attr!r} expects {field_type}, got {descriptor}"
+                target, f"{kind} {target.attr!r} expects {field_type}, got {descriptor}"
             )
-        # The value is already on the stack; putfield needs object, value.
+        # The value is already on the stack; putfield/invokevirtual need object, value.
         held = self._hold_temp(field_type) if field_type in {"D", "J"} else None
         if _is_self(target.value):
             self._load_self()
@@ -153,6 +199,11 @@ class _PlacesMixin(_CompilerBase):
             self._instruction("swap")
         else:
             self._load_local(held)
+        if setter is not None:
+            self._instruction(
+                f"invokevirtual {owner}/$set${target.attr}{setter.descriptor}"
+            )
+            return
         self._instruction(f"putfield {owner}/{target.attr} {field_type}")
 
     def _wrap_index(self, index: ast.expr, sequence: str) -> None:

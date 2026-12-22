@@ -33,10 +33,21 @@ class InferredField(ast.AnnAssign):
 
 
 def method_kind(node: ast.AST) -> str:
-    """Return ``property``, ``staticmethod``, or an empty string."""
+    """Return ``property``, ``staticmethod``, ``setter``, or an empty string."""
     found = getattr(node, "decorator_list", [])
-    if len(found) == 1 and isinstance(found[0], ast.Name):
-        return found[0].id if found[0].id in _METHOD_KINDS else ""
+    if len(found) != 1:
+        return ""
+    decorator = found[0]
+    if isinstance(decorator, ast.Name):
+        return decorator.id if decorator.id in _METHOD_KINDS else ""
+    if (
+        isinstance(decorator, ast.Attribute)
+        and decorator.attr == "setter"
+        and isinstance(decorator.value, ast.Name)
+        and isinstance(node, ast.FunctionDef)
+        and decorator.value.id == node.name
+    ):
+        return "setter"
     return ""
 
 _Types = dict[str, ast.expr]
@@ -344,12 +355,13 @@ def _infer_fields(node: ast.ClassDef, known: _Known) -> None:
     """Declare the fields that the methods of ``node`` assign."""
     declared = _declared_fields(node)
     methods = [item for item in node.body if isinstance(item, _Function)]
+    properties = {item.name for item in methods if method_kind(item) == "property"}
     found: _Types = {}
     unclear: dict[str, ast.AST] = {}
     for method in methods:
         types = _local_types(method, known)
         for name, statement, value in _field_values(method):
-            if name in declared:
+            if name in declared or name in properties:
                 continue
             if isinstance(statement, ast.AnnAssign):
                 found[name] = statement.annotation

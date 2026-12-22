@@ -8,6 +8,7 @@ from _compile_helpers import (
     _alias_catalog,
     _collection_catalog,
     _compiled_class,
+    _compiled_indexed,
 )
 
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j
@@ -331,7 +332,7 @@ class SliceValueTests(unittest.TestCase):
                 self.subTest(case=name),
                 self.assertRaises(JasminCompilerError) as raised,
             ):
-                _compiled_class(source)
+                _compiled_indexed(source)
             self.assertIn("property 'v' has no setter", str(raised.exception))
 
     def test_rejects_wrong_setter_value_type(self) -> None:
@@ -352,7 +353,7 @@ class SliceValueTests(unittest.TestCase):
             )
         )
         with self.assertRaises(JasminCompilerError):
-            _compiled_class(source)
+            _compiled_indexed(source)
 
     def test_rejects_fixed_array_and_stepped_slice_assign(self) -> None:
         cases = (
@@ -377,3 +378,53 @@ class SliceValueTests(unittest.TestCase):
                 self.assertRaises(JasminCompilerError),
             ):
                 _compiled_class(source, collections=True)
+
+    def test_cross_file_property_setter(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "jars.db"
+            _alias_catalog(database)
+            _collection_catalog(database)
+            src = root / "src"
+            src.mkdir()
+            box_py = src / "Box.py"
+            user_py = src / "User.py"
+            _ = box_py.write_text(
+                "\n".join(
+                    (
+                        "class Box:",
+                        "    _v: int",
+                        "    def __init__(self) -> None:",
+                        "        self._v = 0",
+                        "    @property",
+                        "    def v(self) -> int:",
+                        "        return self._v",
+                        "    @v.setter",
+                        "    def v(self, value: int) -> None:",
+                        "        self._v = value * 2",
+                    )
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            _ = user_py.write_text(
+                "\n".join(
+                    (
+                        "from Box import Box",
+                        "def set_box(b: Box) -> None:",
+                        "    b.v = 5",
+                    )
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            from Py2APK.compiler_j import index_project_types
+
+            out = root / "User.j"
+            project = index_project_types(src)
+            catalog = JarCatalog(database)
+            try:
+                compile_py2j(user_py, out, catalog, project)
+            finally:
+                catalog.close()
+            self.assertIn("invokevirtual Box/$set$v(I)V", out.read_text())

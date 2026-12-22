@@ -56,15 +56,15 @@ Commit each phase by itself so every step stays reversible.
 
 ## Phase 3 — Property setters and read-only guard
 
-- [ ] Accept `@<name>.setter` in `method_kind`, `indexer.py:405`,
+- [x] Accept `@<name>.setter` in `method_kind`, `indexer.py:405`,
       `types.py:47` (`LocalType.setters`), and `module.py:1148`. Keep
       getter and setter distinct (either distinct JVM descriptor `v()T`
       vs `v(T)V` if method tables support overloading, or mangled
       `$set$<name>` recorded in the index so cross-file callers see it).
-- [ ] Stop field inference from creating a hidden field when the class
+- [x] Stop field inference from creating a hidden field when the class
       or any base class defines a `@property` of that name (fixes the
       silent `self.v = 7` bug).
-- [ ] Reuse `_property` (`calls.py:1171`) on attribute stores (`t.v = x`,
+- [x] Reuse `_property` (`calls.py:1171`) on attribute stores (`t.v = x`,
       `self.v = x` in `_field_place`, `_held_number`, and `t.v += x`
       with single receiver evaluation). Raise `property 'v' has no
       setter` at the user's line when assigning to a read-only property.

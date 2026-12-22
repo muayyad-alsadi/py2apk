@@ -310,6 +310,7 @@ class _ClassIndex:
     fields: dict[str, str] = field(default_factory=dict)
     static_fields: dict[str, str] = field(default_factory=dict)
     properties: set[str] = field(default_factory=set)
+    setters: set[str] = field(default_factory=set)
     inferred: set[str] = field(default_factory=set)
     methods: dict[str, _MethodSignature] = field(default_factory=dict)
     generators: dict[str, str] = field(default_factory=dict)
@@ -375,6 +376,7 @@ def _index_class(
         async_generators=state.async_generators,
         async_iter_returns=state.async_iter_returns,
         properties=state.properties,
+        setters=state.setters,
         inferred=state.inferred,
     )
 
@@ -408,9 +410,12 @@ def _index_class_member(state: _ClassIndex, item: ast.AST) -> None:
         return
     if not isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
         return
-    static = method_kind(item) == "staticmethod"
-    if method_kind(item) == "property":
+    kind = method_kind(item)
+    static = kind == "staticmethod"
+    if kind == "property":
         state.properties.add(item.name)
+    elif kind == "setter":
+        state.setters.add(item.name)
     parameters, parameter_names = _annotated_parameters(
         item.args.args[0 if static else 1 :],
         state.imports,
@@ -501,8 +506,10 @@ def _index_class_function(
     result, state.serial = _indexed_generator(
         item, result, state.generators, state.internal, state.serial
     )
-    static = method_kind(item) == "staticmethod"
-    state.methods[item.name] = _MethodSignature(
+    kind = method_kind(item)
+    static = kind == "staticmethod"
+    key = f"$set${item.name}" if kind == "setter" else item.name
+    state.methods[key] = _MethodSignature(
         parameters,
         result,
         "invokestatic" if static else "invokevirtual",

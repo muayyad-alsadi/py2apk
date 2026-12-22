@@ -65,6 +65,8 @@ class LocalType:
     reexports: dict[str, str] = field(default_factory=dict)
     # The names of the methods that ``@property`` marks.
     properties: set[str] = field(default_factory=set)
+    # The names of the properties that ``@<name>.setter`` marks.
+    setters: set[str] = field(default_factory=set)
     # Fields that only an assignment shows. A base class can own one.
     inferred: set[str] = field(default_factory=set)
 
