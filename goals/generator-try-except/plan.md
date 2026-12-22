@@ -1,158 +1,165 @@
 # Plan: Repair `try`/`except` in a generator
 
 Read [facts.md](facts.md) first. It has the failing programs and the six
-verified causes, including the corrected state-isolation cause.
+verified causes, including the simplified load-before-switch / spill-all
+slot design.
 
-## Phase 1 — Failing tests
+## Phase 1 — Baseline and tests
 
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
       `VerifyError`, `generator`, `KeyError`, `except`, and `finally`.
-      Record each query and its match count. Run `ripwire . --impact=_emit_handler`,
-      `--impact=_spill_generator_fields`, `--impact=_compile_generator_body`,
-      and `--impact=_emit_yield`.
-- [ ] Add `tests/idioms/generator_try.py`. `tests/test_pythonic_types.py`
-      discovers it automatically, runs it on the JVM and CPython, and
-      requires `def main(args: list[str]) -> None:` with no top-level
-      side effects. Use only the supported subset; do not import Java
-      names in the idiom. Cover:
-      - Each program from the table in `facts.md` in a plain block, a
-        `for` loop, and a `while` loop.
-      - Exception raised *before* `yield` in `try` and exception raised
-        *after* `yield` resumes in `try`.
+      Record each query and its match count. Run `ripwire . --impact=`
+      for `_emit_handler`, `_emit_rethrow`, `_spill_generator_fields`,
+      `_reload_generator_fields`, `_compile_generator_body`,
+      `_emit_yield`, `_reject_bad_yields`, `_context_body`,
+      `_compile_context_generator`, `_track_generator_local`,
+      `_define_born`, `_emit_generator_stop`, and `_store_name`.
+- [ ] Run `just jasmin-snapshot` before any code edit so Phase 3 can
+      verify with `just jasmin-diff` that only generator and
+      context-manager classes change.
+- [ ] Add `tests/idioms/generator_try.py` (runnable cases only; no
+      compile-error rows, no `next(it)` builtin, no `except Error`, no
+      `KeyError("msg")`, and no consumer `break` out of a `finally`
+      generator). Cover:
+      - Runnable rows from `facts.md` in a plain block, `for` loop, and
+        `while` loop, including generators with parameters in
+        `try`/`finally`, `with`, and `contextlib.suppress(ValueError)`.
+      - Exception raised *before* `yield` in `try` and *after* `yield`
+        resumes in `try`.
       - Back-to-back `yield`s inside `try` and `yield` as the last
-        statement of `try` (no empty `.catch` spans).
-      - A `yield` in an `except` block, followed by code after the
-        handler, and a bare `raise` after a `yield` inside `except`.
-      - Anonymous `except:` and `except ValueError:` handlers with a
-        later `yield`; named handlers with `as e`.
-      - Two `except` blocks with the same variable name and *different*
-        exception types, and `except ... as e` shadowing an earlier
-        local or parameter `e` of another type.
-      - Nested `try`/`except`, `try`/`except`/`else`, `break`/`continue`/
-        `return` after a `yield` inside `try`/`finally`, and `with`
-        around a `try` (and around a `yield`) proving cleanup runs once
-        on exit, not on pause.
-      - Uncaught exception inside a generator exhausting it: catch the
-        first exception from `next()`, then iterate the same generator
-        and confirm it yields nothing and stops (CPython and JVM).
-      - Locals assigned inside the body remain usable after the block,
-        and a local first assigned in `try` has its default on an
-        exception path.
-- [ ] Add compile and rejection tests to
+        statement of `try`.
+      - A `yield` in `except`, followed by code after the handler, and
+        bare `raise` after a `yield` inside `except` (both anonymous
+        `except:` and named `except ValueError as e:`), plus
+        `except (ValueError, TypeError) as e:` with a `yield`, and
+        combined `try`/`except`/`finally`.
+      - Two `except` blocks with the same variable name and different
+        exception types (`ValueError` and `KeyError()`), and
+        `except ValueError as e` shadowing an earlier local or parameter
+        `e: int`.
+      - Loop spill edge cases: a local first assigned *after* `yield` in
+        a `while` loop (`if i == 0: x = 5`), and `except ... as e`
+        shadowing an outer `e` inside a loop.
+      - `yield from` inside `try`, `float` locals across `yield`,
+        `match` and `+=` inside `try`, captured parameter read in
+        `finally`/`with` after resume, and `break`/`continue`/`return`
+        inside the generator after a `yield` in `try`/`finally` or
+        `with` (cleanup runs once on exit, not on pause).
+      - Sync exhaustion: iterate the same generator `it` in two `for`
+        loops, catching the uncaught `ValueError` around the first loop
+        and confirming the second loop yields nothing.
+      - Mark already-passing cases (e.g. `try`/`except` around a full
+        loop) as regression guards.
+- [ ] Add compile, bytecode-structure, and rejection tests to
       `tests/test_cli_compile_generator.py`:
-      - Accepted descriptor reuse: same `e` name with different types,
-        shadowed parameter/local `e`, named and anonymous handlers,
-        multiple yields with fields spilled and reloaded.
-      - Rejected `yield` in `finally` in an ordinary generator,
-        async generator, and `@contextmanager` function, with
-        `yield in finally is not supported`; include nested `if`, `for`,
-        and `try` inside the final body. Confirm a `@contextmanager` with
-        `yield` in `try` and cleanup in `finally` still compiles.
-      - State isolation: a generator method after a method that reassigns
-        `x` must accept an effectively-final captured `x`; a generator
-        method that reassigns `x` before a lambda capture must reject it;
-        the same checks for `@contextmanager`; a generator method with a
-        valid lambda capture still works.
-      - State-machine assertions: `$state = -1` is emitted before
-        `lookupswitch` with the fetched state still on the stack; no
-        `.catch` span includes the state dispatch or resume reload; no
-        zero-length `.catch` span exists for back-to-back yields or a
-        trailing `yield`.
+      - Same handler name in separate slots with different descriptors,
+        shadowed parameter/local `e`, named and anonymous handlers, and
+        multiple yields.
+      - Rejected `yield` in `finally` in ordinary generators, async
+        generators, and `@contextmanager` functions (both 1-yield in
+        `finally` and 2-yield in `try` + `finally`), expecting
+        `yield in finally is not supported`, including nested `if`,
+        `for`, `while`, `with`, and `try` inside `finalbody`. Confirm
+        `@contextmanager` with `yield` in `try` and cleanup in `finally`
+        still compiles.
+      - State isolation in **both** method orders (normal -> special and
+        special -> normal) for both generators and `@contextmanager`:
+        effectively-final capture accepted after a reassigning method,
+        and reassigned capture rejected after a non-reassigning method.
+      - Bytecode assertions (helper scanning generated `.j`): every
+        `.field` name is unique; every `putfield`/`getfield` descriptor
+        matches the declared field; `$state = -1` is emitted before
+        `lookupswitch` with the fetched state on the stack; all
+        generator field loads happen once before `lookupswitch` (outside
+        all `.catch` spans) and `resume:` labels do not reload fields.
+      - Runtime exhaustion check: `hasNext()` returns `False` and a
+        direct second `next()` throws `NoSuchElementException`.
+      - Optional D8 test that runs on compiled generator classes when a
+        cached R8/D8 JAR exists under `~/.cache/py2apk` and skips cleanly
+        when absent.
 - [ ] Add matching async generator cases to
-      `tests/test_async_generators.py`: `try`/`except` with a `yield` in
-      `try`, in `except`, and after the block; exception before and
-      after a pause; uncaught exception exhausts a subsequent `anext()`;
-      handler-name reuse; and the `yield` in `finally` rejection.
-      Update `_REJECTED_CASES` messages only for the intentional new
-      rejection.
+      `tests/test_async_generators.py`: `try`/`except` with `yield` in
+      `try`, `except`, and after the block; `try`/`finally` and combined
+      `try`/`except`/`finally` cleanup once on exit; back-to-back and
+      trailing `yield` in `try`; handler-name reuse; `yield` in
+      `finally` rejection; and mark existing `error_after_failure`
+      exhaustion test as a regression guard.
 
-## Phase 2 — The repair
+## Phase 2 — The repair (in order; one commit per step is allowed)
 
-- [ ] In `_compile_generator_body` (`Py2APK/compiler_j/generators.py`),
-      save, reset, and restore `self.non_final_locals`,
-      `self.regions`, `self.loops`, `self.handlers`,
-      `self.mutable_lists`, `self.field_list_ids`, and
-      `self.local_hints`. Set `self.non_final_locals =
-      _non_final_names(node)`, start loop/handler/region stacks as `[]`,
-      and start list/hint state fresh before compiling the body.
-      Do the same save/reset/restore in `_context_body` and ensure
-      special generator/context methods use their own
-      `_non_final_names(node)`. Keep the old resets defensive for future
-      nested lowering; do not add an impossible nested-generator test.
-- [ ] Mark the generator exhausted before state dispatch. In
-      `_compile_generator_body`, emit the state read, then
+- [ ] **Step 1 (Cause 6 — State isolation):** Save, set
+      (`_non_final_names(node)`), and restore `self.non_final_locals` in
+      `_compile_generator_body` and `_compile_context_generator` (or
+      once in `_compile_special_method` at `module.py:1574`). Save,
+      reset, and restore `regions`, `loops`, `handlers`,
+      `mutable_lists`, `field_list_ids`, and `local_hints` in
+      `_compile_generator_body` and `_context_body` inside `try`/`finally`.
+- [ ] **Step 2 (Cause 4 — Reject `yield` in `finally`):** Walk
+      `ast.Try.finalbody` (including nested `if`, `for`, `while`, `with`,
+      `try`, skipping nested `Lambda` and nested definitions) in
+      `_reject_bad_yields` and raise `yield in finally is not supported`
+      at the `yield` location. Call it from ordinary generator
+      compilation, async generator compilation, and at the top of
+      `_compile_context_generator` (`generators.py:505`) **before**
+      `_split_context_body`. Keep `@contextmanager` with `yield` in
+      `try` and cleanup in `finally` working.
+- [ ] **Step 3 (Cause 5 — Exhaust on uncaught exception):** In
+      `_compile_generator_body`, emit the `$state` read, then
       `aload_0; iconst_m1; putfield internal/$state I`, then
-      `lookupswitch`, so the fetched state stays on the stack and any
-      exception leaves `$state = -1`. Keep each `yield` writing its next
-      state. Verify sync `next()` and async `anext()` stop after an
-      uncaught exception.
-- [ ] Replace name-keyed generator spill fields with slot-based fields.
-      In `_compile_generator_body` and `_track_generator_local`, keep a
-      mapping from local slot to `(field_name, descriptor)`. Use the
-      plain name for the first slot of a name and `name$slot` for later
-      slots with the same name; include captures and active handler
-      names, including synthetic names. Return all allocated class field
-      declarations in stable order. In `_spill_generator_fields` and
-      `_reload_generator_fields`, iterate only active locals in
-      `self.locals` that have a field, never `$` compiler temporaries or
-      popped handler names. Test same-name different descriptors,
-      shadowed parameters, and bare `raise` after a resume.
-- [ ] Add a span-splitting helper in
-      `Py2APK/compiler_j/exceptions.py` for generator pauses. End every
-      open region's current `.catch` span before the yield's `areturn`
-      and before `resume:`; reload generator fields outside all spans;
-      then start a fresh span for every active region before resumed
-      user code. Do **not** call `_leaving` or `region.cleanup()`: a
-      pause must not run `finally` or `__exit__`. Skip empty spans so a
-      trailing `yield` and back-to-back yields emit no zero-length
-      `.catch` range. Preserve unique labels and nested region order.
-      Use it in `_emit_yield` around the `areturn`, `resume:` label, and
-      `_reload_generator_fields()`.
-- [ ] Reject `yield` inside any `ast.Try.finalbody` in
-      `_reject_bad_yields` with
-      `yield in finally is not supported` at the `yield` location.
-      Walk nested `if`, `for`, `while`, `with`, and `try` bodies in the
-      finalbody, but do not attribute a nested lambda's yield (already
-      rejected) or a nested definition to this generator. Call the
-      checker from ordinary generator compilation, async generator
-      compilation, and `_compile_context_method` / context-body
-      splitting. Keep `@contextmanager` with `yield` in `try` and cleanup
-      in `finally` working.
-- [ ] Verify `_define_born` still initializes locals assigned only
-      inside a `try` body, and that `return`, `break`, and `continue`
-      after a pause run `finally` or `with` cleanup exactly once.
+      `lookupswitch`, keeping the fetched state on the stack. Keep each
+      `yield` writing its next state before `areturn`.
+- [ ] **Step 4 (Causes 1, 2, and 3 — Slot-based fields, load before
+      `lookupswitch`, spill all slots):**
+      - Update `self.generator_fields` typing in
+        `Py2APK/compiler_j/base.py:243` and every caller (`generators.py`,
+        `module.py:1945`, and any `ty` references) to map local slot ->
+        `(field_name, descriptor)`. Keep plain `name` for the first slot
+        and `name$slot` for later slots; do not allocate a new field on
+        repeated stores to the same slot; include captures, active
+        handler names (named and synthetic), and `$`-prefixed locals
+        from `ast-passes` (excluding `$yield`).
+      - Load **all** allocated generator fields once at method entry,
+        before `lookupswitch` (outside all `.catch` spans), and remove
+        reloads at `resume:` labels.
+      - At each `yield`, emit spills for **all** allocated generator
+        slots (filled in once the body finishes compiling and all slots
+        are known).
+      - Skip `_define_born` inside generators (JVM fields already
+        default to `0`/`null`).
+      - Pop `caught` from `self.locals` after `athrow` in `_emit_rethrow`
+        (`Py2APK/compiler_j/exceptions.py:197`).
 - [ ] Touch nothing under `Py2APK/stdlib`; no cache rebuild is needed
       for this goal.
 
 ## Phase 3 — Verification
 
-- [ ] Run the mandatory JVM verification tests:
+- [ ] Run the targeted JVM verification tests:
       `tests/test_pythonic_types.py` (runs `tests/idioms/generator_try.py`
       against CPython and the JVM with `-Xverify:all`),
       `tests/test_cli_compile_generator.py`,
       `tests/test_async_generators.py`, and `tests/test_try_exits.py`.
-      Use the repository helpers (`_compile_helpers`,
-      `_compile_and_assemble`, `_find_jvm_tools`) so JDK/Jasmin skips
-      stay explicit and never silently pass.
-- [ ] If a cached R8/D8 JAR exists under `~/.cache/py2apk` (for example
-      an `r8*.jar` with `com.android.tools.r8.D8`), run D8 on the
-      compiled classes of `tests/idioms/generator_try.py` and the async
-      generator tests. Record the command and result, or record
-      `D8: not available`; do not download JARs or add a dependency.
+- [ ] Run `just jasmin-diff` and confirm only generator and
+      context-manager classes changed.
+- [ ] Verify the optional D8 check ran (or record `D8: not available`).
 - [ ] Update `docs/covered.md` and `docs/not-covered.md`: document
-      `try`/`except`/`finally` in sync and async generators, exception
-      exhaustion, anonymous and reused handler names, `yield` in
-      `finally` rejection in all three generator forms, and the
-      unsupported nested definitions/generator-expression cases. Run
-      `ripwire . --doc-drift --legend=compact` until `drift="0"`.
+      `try`/`except`/`finally`, `with`, `contextlib.suppress`, and
+      `yield from` in sync and async generators, exception exhaustion,
+      anonymous and reused handler names, `yield` in `finally`
+      rejection, and explicitly note in `docs/not-covered.md` that
+      abandoning a generator at a pause (e.g. consumer `break`) does not
+      run `finally` or `__exit__` because `close()` is not implemented.
+      Run `ripwire . --doc-drift --legend=compact` until `drift="0"`.
 - [ ] Run `just check`, `just lint`,
-      `python3 -m unittest discover -s tests -v`, and
-      `ripwire . --quality-delta --legend=compact`; fix all failures.
-- [ ] Record a `sila lesson` for each repaired fault (or one `case`
-      for the slot/span mechanism). Run `sila facts verify`, and record
-      the exit code and violation delta. Write
-      `goals/generator-try-except/evidence.md` with `Verdict: PASS` on
-      its own line and a `sila/memory-writes/v1` block.
+      `python3 -m unittest discover -s tests -v` (measure duration; if
+      it exceeds 5 minutes, run with a longer timeout and record the
+      duration in `evidence.md` for `sila gate`), and
+      `ripwire . --quality-delta --legend=compact`. Fix all failures.
+- [ ] Record a `sila case` for the load-before-switch / spill-all-slots
+      generator frame mechanism (and lessons for the repaired faults).
+      Run `sila facts verify`, and record the exit code and violation
+      delta. Write `goals/generator-try-except/evidence.md` with
+      `Verdict: PASS` on its own line and a `sila/memory-writes/v1`
+      block.
 - [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
       nothing from this goal. Run `sila handoff "<summary>" --open="..."`
       and record the ID.
@@ -160,7 +167,7 @@ verified causes, including the corrected state-isolation cause.
 ## Phase 4 — Closure
 
 - [ ] Check all completed tasks in `goals/generator-try-except/plan.md`.
-- [ ] Run `sila gate` before the commit.
+- [ ] Run `sila gate` before the final commit.
 - [ ] Commit with `(goals/generator-try-except/goal.md)` under `fix:`.
 - [ ] Certify: `sila goals certify generator-try-except --evidence=goals/generator-try-except/evidence.md`,
       or `sila goals audit generator-try-except`.

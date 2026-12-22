@@ -2,134 +2,131 @@
 
 ## Measured
 
-2026-12-20, OpenJDK 25.0.5.1. The first table was measured at commit
-`a84d388`; the added rows and state checks were rechecked at `294e307`.
-Each program was compiled, run, and compared with CPython.
+2026-12-20, OpenJDK 25.0.5.1 (initial table at `a84d388`, state checks
+at `294e307`, re-verified after `ast-passes` at `ba98199` on
+2026-12-22). Each program was compiled, run, and compared with CPython.
 
 | Program | Result now |
 |---|---|
 | The last `yield` is in `try`, and an `except` follows | Compiles. Then `VerifyError` when it runs |
 | The same, in an async generator | Compiles. Then `VerifyError` |
+| `try`/`finally`, `with`, or `contextlib.suppress` with a `yield` in a generator that has any parameter | Compiles. Then `VerifyError` when it runs |
 | A `yield` in `except` | `KeyError` in the compiler |
 | A `yield` in `try`, and one more `yield` after the block | `KeyError` |
 | A `yield` after a `try`/`except` that has no `yield` in it | `KeyError` |
 | A `try`/`except` in a loop, and the `yield` outside of it | `KeyError` |
+| `yield from` inside `try` in a sync generator (lowered by `ast-passes`) | `KeyError` |
 | `except ValueError as e` with a `yield` in the block | `KeyError: 'e'` |
 | An anonymous `except:` or `except ValueError:` handler, then a later `yield` | `KeyError: 'py2apk_for_exc_N'` |
-| `except ValueError as e`, then `except Error as e` (different types) | Compile error: `cannot change local 'e' from Ljava/lang/IllegalArgumentException; to Lpy2apk/Error;` |
+| `except ValueError as e`, then `except KeyError as e` (different types) | Compile error: `cannot change local 'e' from ... to ...` |
 | `except ValueError as e` shadowing a parameter or earlier local `e: int` | Compile error: `cannot change local 'e' from I to Ljava/lang/IllegalArgumentException;` |
-| `try`/`finally` with a `yield` in `try` | works (when no captured parameter is uninitialized on resume) |
+| Local first assigned after `yield` in a `while` loop (`if i == 0: x = 5`) | Compiles, prints wrong output (`x 5`, `x 0`, `x 0` instead of `x 5` three times) |
 | `try`/`except` around a full loop, with nothing after it | works |
 | A `yield` in `finally` (ordinary generator or async generator) | refused: `yield is only supported in a generator method` |
-| A `yield` in `finally` of `@contextmanager` | refused: `contextmanager yield must be a statement` |
+| A `yield` in `finally` of `@contextmanager` (only yield) | refused: `contextmanager yield must be a statement` |
+| A `yield` in `try` and a second `yield` in `finally` of `@contextmanager` | refused: `contextmanager needs one yield` |
 | A generator method after another method reassigns `x`, then the generator captures effectively-final `x` in a lambda | Wrongly refused: `captured local 'x' is reassigned; only effectively final locals can be captured` |
 | A generator method reassigns `x` and captures `x` in a lambda, after a method with no reassigned `x` | Wrongly compiles |
 | The same lambda-capture checks for `@contextmanager` | The stale state from the prior method is also used |
 
 So the `yield` does not have to be in the `try`. One `except` before a
-`yield` is enough. The `VerifyError` is the worse fault, because the
-compiler says nothing.
+`yield` is enough. The `VerifyError` and silent wrong output in loops
+are worse than `KeyError`, because the compiler says nothing.
 
 ## The causes
 
-Found by reading `Py2APK/compiler_j/exceptions.py`,
-`Py2APK/compiler_j/generators.py`, and the Jasmin output.
+Found by reading `Py2APK/compiler_j/base.py`,
+`Py2APK/compiler_j/exceptions.py`, `Py2APK/compiler_j/generators.py`,
+`Py2APK/compiler_j/module.py`, and the Jasmin output.
 
-1. **`KeyError` on popped handler names.** `_emit_handler` in
-   `Py2APK/compiler_j/exceptions.py` removes the caught error name from
-   `self.locals` after the handler, but the name stays in
-   `self.generator_fields`. This includes a named `except ... as e` and
-   the synthetic `py2apk_for_exc_N` name of an anonymous handler. The
-   next `yield` calls `_spill_generator_fields` in
-   `Py2APK/compiler_j/generators.py`, which iterates over all of
-   `self.generator_fields` and crashes with `KeyError`.
-   *Repair*: spill and reload only locals that are currently present in
-   `self.locals` and that have a spill field. Include the active handler
-   name, including synthetic names, so a bare `raise` works after a
-   pause. Skip compiler temporaries such as `$yield` and `$uN`.
+1. **`KeyError` on popped handler names and missed loop-local spills.**
+   `_emit_handler` in `Py2APK/compiler_j/exceptions.py` removes the
+   caught error name from `self.locals` after the handler, but the name
+   stays in `self.generator_fields`. `_spill_generator_fields` iterates
+   all of `self.generator_fields` and crashes with `KeyError`.
+   Conversely, spilling only currently active locals misses two valid
+   Python cases: (a) a local first assigned *after* a `yield` inside a
+   loop, and (b) an older local `e` shadowed by `except ... as e` inside
+   a loop. Also, `_emit_rethrow` (`exceptions.py:197`) does not pop its
+   synthetic `py2apk_for_exc_N` local after `athrow`.
+   *Repair*: record spill points at each `yield` and emit spills for
+   **every** allocated generator slot after the body finishes compiling
+   (when all slots are known). Also pop `caught` after `athrow` in
+   `_emit_rethrow` for clean local state.
 2. **Field descriptor collision on reused names.**
-   `self.generator_fields` is keyed only by variable name. Two `except`
-   blocks using the same name with different types (`except ValueError
-   as e` and `except Error as e`), or `except ... as e` shadowing an
-   earlier local or parameter `e` of another type, hit
-   `_set_mapped_element` and stop the compiler with
-   `cannot change local 'e' from ... to ...`. If the descriptor is the
-   same, the old field is reused while slot and descriptor bookkeeping
-   can drift.
-   *Repair*: map spill fields per local slot, not per name. Keep the
-   plain `name` for the first slot and use `name$slot` for a later slot
-   with the same name. Store each slot's field name and descriptor.
-   Declare every allocated field in the synthetic generator class in a
-   stable order. Spill and reload only active locals that have a field.
-   Verify field descriptors in `putfield` and `getfield` always match.
+   `self.generator_fields` (`base.py:243`, updated in
+   `_track_generator_local` at `module.py:1945`) is keyed only by
+   variable name. Reusing `e` with a different type in another `except`
+   or shadowing a parameter/local `e` crashes with
+   `cannot change local 'e' from ... to ...`. Also,
+   `_track_generator_local` currently skips `$`-prefixed names from
+   `ast-passes`.
+   *Repair*: map spill fields per local slot: `slot -> (field_name,
+   descriptor)`. Keep plain `name` for the first slot of a name and
+   `name$slot` for later slots with the same name. Do not allocate a new
+   field when the same slot is stored again. Include captures, handler
+   names (named and synthetic), and `$`-prefixed compiler locals
+   (excluding `$yield`). Declare every allocated field in stable slot
+   order.
 3. **`VerifyError` on resume inside a protected range.**
    `_define_born` skips `captures` (parameters), so parameters are only
    loaded at `start_label` or at `resume:`. When `resume:` is inside a
-   `.catch` range, the JVM verifier sees an exception path to the
-   handler before parameters are loaded into local slots. The state
-   dispatch and the resume reload must stay outside every user
-   protected range; the resumed user code must be inside a fresh range.
-   *Repair*: add a dedicated span-splitting helper (NOT `_leaving`,
-   because `_leaving` runs `region.cleanup()` for `finally` and `with`).
-   End every open region's current `.catch` span before the yield's
-   `areturn` and before `resume:`, reload fields outside all spans, then
-   reopen every active region with a new span start before resumed user
-   code. Handle zero-instruction segments (yield as the last statement
-   of `try`, back-to-back yields) by not emitting zero-length `.catch`
-   ranges. Emit new start labels for nested regions in outer-to-inner
-   order, and preserve unique labels across multiple yields.
+   `.catch` range, the JVM verifier sees an exception edge to the
+   handler before parameters (or other slots) are initialized.
+   *Repair*: load **all** generator fields once at method entry,
+   **before** `lookupswitch` and **outside** every `.catch` range.
+   Because JVM fields default to `0` or `null`, every local slot is
+   initialized with its exact descriptor on every path into every
+   handler. `resume:` labels need no reload, no `.catch` span-splitting
+   helper is needed in `exceptions.py`, and `_define_born` can be
+   skipped in generators (which also avoids resetting loop-carried
+   locals). Verified on a scratch prototype against OpenJDK `-Xverify:all`
+   and D8 9.4.24.
 4. **`yield` in `finally`.** `_try_statement` and `_leaving` emit
    `finally` multiple times (normal path, `catchall` rethrow, and each
    early exit), while `_compile_generator_body` counts each AST `yield`
-   once. Supporting `yield` in `finally` cleanly would require
-   duplicating state IDs and spilling pending exceptions and return
-   values. `@contextmanager` also splits the body before compilation and
-   does not call `_reject_bad_yields`, so `yield` in its `finally` gives
-   an unrelated error today.
-   *Repair*: walk each `ast.Try.finalbody` in `_reject_bad_yields` with
-   the yield node's source location and raise
-   `yield in finally is not supported`. Check all scopes of the
-   generator body, including nested `if`, `for`, `with`, and `try`
-   blocks, while not treating a nested `Lambda` yield (already rejected)
-   or a nested definition as this generator's yield. Call the checker
-   for ordinary generators, async generators, and `@contextmanager`
-   functions. Keep `@contextmanager` with `yield` in `try` and cleanup in
-   `finally` valid.
+   once. `@contextmanager` splits the body in
+   `_split_context_body` (`generators.py:575`) before calling
+   `_reject_bad_yields`, so
+   `yield` in `finally` produces `contextmanager yield must be a
+   statement` or `contextmanager needs one yield`.
+   *Repair*: walk each `ast.Try.finalbody` in `_reject_bad_yields` and
+   raise `yield in finally is not supported` at the `yield` location.
+   Walk nested `if`, `for`, `while`, `with`, and `try` bodies in the
+   finalbody, without attributing a nested `Lambda` or nested definition.
+   Call `_reject_bad_yields` for ordinary generators, async generators,
+   and at the top of `_compile_context_generator` (`generators.py:505`)
+   **before** `_split_context_body`. Keep `@contextmanager` with `yield`
+   in `try` and cleanup in `finally` valid.
 5. **Uncaught exceptions do not exhaust the generator.**
    `_compile_generator_body` only sets `$state = -1` at
    `_emit_generator_stop`. If an uncaught exception escapes `next()`,
-   `$state` stays at `0` or the last `yield` state, so a later `next()`
-   re-runs the generator instead of stopping. Async generators already
-   set `$state = -1` in their `run()` catch handler, but the shared
-   state-machine body must do it too.
+   `$state` stays at `0` or the last `yield` state, so `hasNext()`
+   (`generators.py:908`) stays `True` and a later `next()` re-runs the
+   generator.
    *Repair*: after `aload_0; getfield internal/$state I`, and before
    `lookupswitch`, emit `aload_0; iconst_m1; putfield
    internal/$state I` while the fetched state stays on the stack. Each
-   `yield` still writes its next state. Any exception then leaves
-   `$state = -1`; the next call jumps to the default stop path and
-   throws `java.util.NoSuchElementException`. Verify stack shapes with
-   the JVM verifier.
-6. **Generator-body compiler state leaks and stale lambda capture
-   state.** `_compile_generator_body` does not save, reset, or restore
+   `yield` still writes its next state before `areturn`. Any exception
+   leaves `$state = -1`; `hasNext()` becomes `False` and a direct
+   `next()` throws `java.util.NoSuchElementException`.
+6. **Generator-body and `@contextmanager` compiler state leaks.**
+   `_compile_generator_body` does not save, reset, or restore
    `self.regions`, `self.loops`, `self.handlers`, `self.non_final_locals`,
    `self.mutable_lists`, `self.field_list_ids`, and `self.local_hints`.
-   Nested generator definitions cannot currently be written: nested
-   `FunctionDef` and `ClassDef` are rejected, generator expressions as
-   values are rejected, and nested async definitions are rejected. So
-   the old nested-generator test idea is not reachable. The real
-   observable bug is stale `non_final_locals`: `_compile_special_method`
+   `_context_body` (`generators.py:622`) saves `loops`/`handlers`/
+   `regions`, but has no `node` argument and does not save/reset
+   `non_final_locals`, `mutable_lists`, `field_list_ids`, or
+   `local_hints`. `_compile_special_method` (`module.py:1574`)
    dispatches generator, async generator, and context manager methods
    before `_compile_method` sets `self.non_final_locals =
-   _non_final_names(node)`. The body therefore reads the previous
-   method's reassigned names. This falsely rejects valid captures and
-   falsely accepts invalid captures, as the table shows. `_classify_lists`
-   also overwrites list classification state without restoring it.
-   *Repair*: add all of those fields to the saved state in
-   `_compile_generator_body` and `_context_body`, set
-   `self.non_final_locals = _non_final_names(node)`, start with `[]` for
-   loop, handler, and region stacks, fresh sets/dicts for list state and
-   hints, and restore every field in `finally`. This is also safe
-   isolation for future nested lowering.
+   _non_final_names(node)`.
+   *Repair*: save, set (`_non_final_names(node)`), and restore
+   `self.non_final_locals` in `_compile_generator_body` and
+   `_compile_context_generator` (or once in `_compile_special_method`),
+   and save/reset/restore `regions`, `loops`, `handlers`,
+   `mutable_lists`, `field_list_ids`, and `local_hints` in
+   `_compile_generator_body` and `_context_body` inside `try`/`finally`.
 
 ## Constraints
 
@@ -137,23 +134,22 @@ Found by reading `Py2APK/compiler_j/exceptions.py`,
 - A `yield` inside `try`/`finally` or `with` MUST NOT run cleanup when
   pausing; cleanup runs only when leaving the block.
 - A `yield` in `finally` is rejected in ordinary generators, async
-  generators, and `@contextmanager` functions with the message
+  generators, and `@contextmanager` functions with
   `yield in finally is not supported`. A `@contextmanager` with `yield`
-  in the `try` body and cleanup in `finally` stays valid.
+  in `try` and cleanup in `finally` stays valid.
 - D8 and the JVM verifier must both accept every generated class. The
-  test suite enforces the JVM verifier with `-Xverify:all`; D8 is an
-  optional manual check when a cached R8/D8 JAR is present, not a new
-  dependency.
+  test suite enforces the JVM verifier with `-Xverify:all`; D8 runs
+  when a cached R8/D8 JAR is present and skips cleanly otherwise.
 - `return`, `break`, and `continue` in a `try` with `finally` must still
-  run the cleanup (`tests/test_try_exits.py`). Add generator versions
-  with a pause before the early exit.
-- Locals first assigned inside a `try` body must have safe defaults on
-  handler paths, as `_define_born` provides. Do not break generator
-  region defaults (`_assert_region_default` tests).
+  run cleanup once on exit (`tests/test_try_exits.py`, plus generator
+  pause-before-exit cases in `tests/idioms/generator_try.py`).
 - `tests/test_pythonic_types.py` runs every `tests/idioms/*.py` file on
   the JVM and CPython. `tests/idioms/generator_try.py` MUST define
-  `def main(args: list[str]) -> None:` and use only the supported subset.
-  It must not import Java classes or rely on JVM-only names.
+  `def main(args: list[str]) -> None:`, contain only runnable cases
+  (no compile-only rejections, no Java imports, no `next(it)` builtin,
+  and no consumer-`break` out of a `try`/`finally` generator).
+- `just jasmin-diff` confirms only generator and context-manager classes
+  change.
 - `just check` (`ty`) and `just lint` (`ruff`) MUST stay green.
 - Do not add dependencies, change `async-suspend`, or implement
   `send`/`throw`/`close` of a generator.
@@ -162,9 +158,12 @@ Found by reading `Py2APK/compiler_j/exceptions.py`,
 
 - `await` as a pause (`async-suspend`).
 - `yield` inside a `finally` block (explicitly rejected).
-- `yield` expressions that receive a sent value, `yield from`, and
-  `send`, `throw`, and `close` of a generator. `yield` expressions are
-  already rejected as `yield expressions are unsupported`.
+- `yield` expressions that receive a sent value, and `send`, `throw`,
+  and `close` of a generator (including running `finally`/`__exit__`
+  when a consumer breaks early out of a generator loop).
+- Fixing `_run_body` resetting `try`-born locals across loop iterations
+  in *ordinary* (non-generator) functions (separate follow-up bug,
+  because it changes Jasmin for every function with a `try`).
 - Nested `FunctionDef`, `ClassDef`, nested async definitions, and
   generator expressions as values. These stay rejected.
 - Downloading or requiring D8/R8 in unit tests.
@@ -172,3 +171,4 @@ Found by reading `Py2APK/compiler_j/exceptions.py`,
 ## Git Pin Points
 - goal created: `a84d388`
 - plan revised: `294e307`
+- plan refined from multi-model critique: 2026-12-22
