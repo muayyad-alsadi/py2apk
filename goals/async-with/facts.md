@@ -145,4 +145,5 @@ Good next goal: `asynccontextmanager`.
 
 ## Git Pin Points
 - goal created: `a84d388`
-- plan refined from multi-model critique: 2026-12-23
+- goal first verification passed: `967b0f7`
+- goal last verification passed: `967b0f7`

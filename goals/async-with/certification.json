@@ -1,0 +1,24 @@
+{
+  "goal_slug": "async-with",
+  "certified_at": "2026-12-23T21:50:17.284321944Z",
+  "certified_by": "self",
+  "self_certified": true,
+  "self_certify_reason": "Single-agent session; full suite and all checks verified locally.",
+  "evidence_file": "goals/async-with/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "967b0f7b7c3faffe0a8f96e1333d59ceada707dc",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}
