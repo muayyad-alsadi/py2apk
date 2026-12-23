@@ -1,26 +1,30 @@
-# Goal: `str.format`, `format()`, and more `%` forms, as f-strings
+# Goal: `str.format`, `format()`, `format_map`, and `%` forms as f-strings
 
 ## Goal Description
 
 f-strings compile now, with the full format mini-language. These other
-forms do not. Processors of `ast-passes` write each one as an f-string or
-as a `%` form that compiles now.
+formatting forms do not. Processors of `ast-passes` lower each one to
+f-strings (with shared node builders, left-to-right tuple pre-evaluation,
+and percent-alignment helpers), while fixing an existing `!r` `None` bug
+in `fmt_repr_str`.
 
 | Form | What the processor writes |
 |---|---|
-| `"{0:04d} {1}".format(n, s)` | `f"{n:04d} {s}"` |
-| `"{name}!".format(name=s)` | `f"{s}!"` |
-| `format(x, ".2f")` | `f"{x:.2f}"` |
-| `"%(name)s!" % m` | `"%s!" % (m["name"],)` |
-| `"%*d" % (w, n)` | an f-string with a nested width, aligned as `%` does |
+| `"{0:04d} {1!r}".format(n, s)`, `"{0.x} {d[k]}".format(...)`, `"{0:{1}d}".format(n, w)` | `f"{n:04d} {s!r}"` etc., holding args left-to-right via tuple `(h1 := ..., ..., f"...")[-1]` when repeated, out of order, or unused |
+| `"{name}!".format_map(m)` | `f"{m['name']}!"` (holding `m` once when not a `Name`) |
+| `format(x)` and `format(x, ".2f")` | `f"{x}"` and `f"{x:.2f}"` (literal spec only; skipped if `format` is shadowed) |
+| `"%(name)04d!" % m` and `"..." % {...}` | f-string (`f"{m['name']:04d}!"`, works on `dict[str, object]`, holding `m` once) |
+| `"%*d" % (w, n)`, `"%*s"`, `"%-*s"`, `"%.*f"`, `"%*.*f"` | f-string (format then pad for non-`0` width so negative width aligns left; `max(p, 0)` for `%.*f`) |
+| `"%s"` / `"%r"` on objects, lists, `T \| None`, and `%ld`/`%hd`/`%Lf` | f-string (`{x!s}`, `{x!r}`); ignore C length letters in `_parse_percent_spec` |
 
-The template must be a literal. A template in a variable keeps its error.
+The template (and the `spec` in `format(x, spec)`) must be a string
+literal. A variable template or dynamic spec keeps a clear error.
 
-One goal, because all forms use one small reader of the template and
-write the same f-string nodes. Many pure Python modules use
-`str.format`.
+Each grammar (`str.format` and `%`) has its own small parser; they share
+f-string node builders, tuple pre-evaluation, and percent alignment
+helpers.
 
-This goal needs `ast-passes`.
+Prerequisite `ast-passes` is already implemented.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -33,10 +37,17 @@ This goal needs `ast-passes`.
 ## Files to Touch
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/text_formats.py
+- Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/types.py
+- Py2APK/stdlib/py2apk.py
 - tests/test_ast_passes.py
+- tests/test_cli_compile_fstring.py
 - tests/idioms/text_formats.py
+- docs/ast-passes.md
 - docs/covered.md
 - docs/not-covered.md
+- README.md
+- ROADMAP.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/text-formats/facts.md`](facts.md)

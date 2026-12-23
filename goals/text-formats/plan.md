@@ -1,51 +1,98 @@
-# Plan: `str.format`, `format()`, and more `%` forms, as f-strings
+# Plan: `str.format`, `format()`, `format_map`, and `%` forms as f-strings
 
-Read [facts.md](facts.md) first. Start when `ast-passes` is done.
+Read [facts.md](facts.md) first. Prerequisite `ast-passes` is already
+complete.
 
-## Phase 1 — Tests first
+## Phase 1 — Baseline, `!r` bug fix, and tests
 
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
       `format spec`, `percent formatting`, and `str.format`. Record each
-      query and its match count.
-- [ ] Add `tests/idioms/text_formats.py`: each form of the goal table,
-      with `int`, `float`, and `str` values, positional and named fields,
-      `{}` with no number, `{{` and `}}`, an argument used two times, and
-      `%-*s`. It fails now.
+      query and its match count. Run `ripwire . --impact=` for
+      `_parse_percent_spec` and `fmt_repr_str`.
+- [ ] Run `just jasmin-snapshot` before any code edit so Phase 3 can
+      verify zero unintended diffs on existing programs via
+      `just jasmin-diff`.
+- [ ] Fix the existing `NullPointerException` in `fmt_repr_str`
+      (`Py2APK/stdlib/py2apk.py`) when `x: str | None = None` is
+      formatted with `f"{x!r}"`, run `touch Py2APK/stdlib`, and commit
+      as a standalone `fix:` commit with `[goal: text-formats]`.
+- [ ] Add `tests/idioms/text_formats.py` covering:
+      - `str.format`: positional, auto `{}`, named, `{{`/`}}`, `!s`/`!r`/
+        `!a`, field paths (`{0.attr}`, `{d[key]}`, `{0[0]}`), nested
+        specs (`{0:{1}d}`, `{x:{w}.{p}f}`), repeated args, out-of-order
+        args with side-effect print log, unused args with side-effect
+        log, and unannotated return functions.
+      - `str.format_map(m)` and `"%(name)04d!" % m` (including mixed
+        `dict[str, object]`, non-identifier keys `%(a-b)s`, `% {...}`
+        dict literal, `%%` with mapping, and side-effecting `get_map()`
+        called once).
+      - `format(x)` (1 arg), `format(x, "")`, `format(x, ".2f")`, and
+        shadowed local `format` function staying untouched.
+      - `%*d`, `%*s`, `%-*s`, `%*i`, `%-*r`, `%.*f`, `%*.*f`, negative
+        `*` width (`"%*d" % (-4, 7)`), negative `.*` precision
+        (`"%.*f" % (-2, 3.5)`), `%*d % (w(), n())` evaluation order,
+        `%s`/`%r` on objects/lists/`T | None`/`float`, and `%ld`/`%Lf`.
+      - Tuple pre-evaluation hold idiom inside a lambda, a
+        comprehension, a generator, and an `async def`.
+- [ ] Add negative/rejection tests in `tests/test_ast_passes.py` before
+      Phase 2: non-literal template, non-literal `format(x, dyn_spec)`,
+      `*args`/`**kwargs` in `.format()`, mixed `{}` and `{0}`, missing
+      index/name, malformed `{`, mixed `%(k)s` + `%s`, `%(k)*d`,
+      `%.*d`, and literal negative `%0*d` width.
 
-## Phase 2 — The processors
+## Phase 2 — Shared helpers and processors
 
-All in `passes/text_formats.py`. Register them in `passes/__init__.py`.
+All processors in `Py2APK/compiler_j/passes/text_formats.py`, registered
+in `Py2APK/compiler_j/passes/__init__.py` **before** `closures_nested`
+and `function_facts` (returning final-form ASTs per Rule 3).
 
-- [ ] `str.format` on a literal: an f-string. Save an argument with `:=`
-      when the rules of facts need it.
-- [ ] `format(x, spec)`: `f"{x:spec}"`. A spec that is not a literal
-      becomes a nested field, if the f-string code accepts it. If not,
-      keep the error.
-- [ ] `%(name)s` on a literal: the `%` form with a tuple of
-      `m["name"]` values.
-- [ ] `%*d`, `%*s`, `%-*s`, and `%.*f`: an f-string with a nested width or
-      precision, and the alignment of `%`.
-- [ ] Each case that cannot work keeps one clear error at the user's line.
-      Add these rows to `tests/test_ast_passes.py`.
+- [ ] Build shared helpers in `passes/text_formats.py`: `str.format`
+      parser (`string.Formatter().parse`), field-path splitter
+      (`_string.formatter_field_name_split` with unquoted string keys
+      vs digit indices), `%` template parser, and left-to-right tuple
+      pre-evaluation hold builder `((h1 := ...), ..., f"...")[-1]`.
+- [ ] Teach `_Reader` in `Py2APK/compiler_j/infer.py` that `.format()`
+      and `format()` return `str`, and skip C length letters
+      (`%ld`/`%hd`/`%Lf`) in `_parse_percent_spec`
+      (`Py2APK/compiler_j/types.py`).
+- [ ] Implement `format(x)` / `format(x, literal_spec)` processor
+      (unqualified, non-shadowed calls only; reject non-literal `spec`
+      with `ctx.error`).
+- [ ] Implement `str.format` and `str.format_map` processors on literal
+      templates (with conversions, field paths, nested specs, and
+      left-to-right pre-evaluation including unused args).
+- [ ] Implement `%` mapping (`%(name)...` and `% {...}`), `%s`/`%r` on
+      objects/lists/`None`/`float`, and `%*`/`%.*` processors (lowering
+      to f-strings with format-then-pad for non-`0` width and
+      `max(p, 0)` + `float()` for `%.*f`).
+- [ ] Add positive, negative, idempotence (`run_pass2` twice), and
+      registration-order tests in `tests/test_ast_passes.py` and
+      `tests/test_cli_compile_fstring.py`.
 
 ## Phase 3 — Verification
 
-- [ ] Update `docs/covered.md` and `docs/not-covered.md`. Run
+- [ ] Run `just jasmin-diff` and confirm zero unintended diffs on
+      existing programs.
+- [ ] Update `docs/ast-passes.md`, `docs/covered.md`,
+      `docs/not-covered.md`, `README.md`, and `ROADMAP.md` (removing
+      `str.format`, `format()`, `%(name)s`, `*` width/precision, and
+      stale `!r` float/object claims). Run
       `ripwire . --doc-drift --legend=compact` until `drift="0"`.
 - [ ] Run `just check`, `just lint`, the full test suite one time, and
       `ripwire . --quality-delta --legend=compact`. Fix all failures.
-- [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
-      this goal. Run `sila facts verify`, and record the exit code and the
-      violation delta. Write `goals/text-formats/evidence.md` with
-      `Verdict: PASS` on its own line and a `sila/memory-writes/v1` block.
-- [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
-      nothing from this goal. Run `sila handoff "<summary>" --open="..."`
-      and record the ID.
+- [ ] Record a `sila case` for the template-to-f-string lowering and
+      tuple pre-evaluation mechanism (plus a `lesson` for `fmt_repr_str`).
+      Run `sila facts verify`, and write `goals/text-formats/evidence.md`
+      with `Verdict: PASS` on its own line and a `sila/memory-writes/v1`
+      block.
+- [ ] Remove `.py2apk/jasmin-baseline.json` and any temp files. Verify
+      `sila clean --repo --dry-run` reports nothing from this goal. Run
+      `sila handoff "<summary>" --open="..."` and record the ID.
 
 ## Phase 4 — Closure
 
 - [ ] Check all completed tasks in `goals/text-formats/plan.md`.
-- [ ] Run `sila gate` before the commit.
+- [ ] Run `sila gate` before the final commit.
 - [ ] Commit with `(goals/text-formats/goal.md)` under `feat:`.
 - [ ] Certify: `sila goals certify text-formats --evidence=goals/text-formats/evidence.md`,
       or `sila goals audit text-formats`.
