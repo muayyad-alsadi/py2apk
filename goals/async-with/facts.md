@@ -1,76 +1,104 @@
-# Facts: Compile async with, and add asyncio.Lock and Semaphore
+# Facts: Compile async with, and add asyncio.Lock, Semaphore, and BoundedSemaphore
 
-Each fact in "Measured" comes from a compile probe on 2026-12-20, with
-OpenJDK 25.0.5.1. No probe ran on an Android device.
+Measured on 2026-12-20 and re-verified on 2026-12-23 at commit `134f22e`
+with OpenJDK 25.0.5.1 (30 hand-lowered JVM probes against CPython). No
+probe ran on an Android device.
 
 ## Measured
 
-- `async with` is refused now: `unsupported statement AsyncWith`. Tests
-  in `tests/test_async_await.py` and `tests/test_async_generators.py`
-  expect this text, also for `aclosing`.
-- The sync `with` has three faults in `_emit_exit`
-  (`Py2APK/compiler_j/exceptions.py`):
-  - `exc_type` is always `None`, also after an error. So
-    `if exc_type is not None` is wrong, with no message.
-  - `exc: Exception | None` compiles, and then the program stops at start
-    with `VerifyError`. `BaseException | None` and `object` work.
-  - `-> bool | None` that returns `True` does not stop the error. Only
+- `async with` is refused now: `unsupported statement AsyncWith`
+  (`tests/test_async_await.py:265`, `tests/test_async_generators.py:343`,
+  also for `aclosing`).
+- Sync `with` has three faults in `_emit_exit`
+  (`Py2APK/compiler_j/exceptions.py:351`):
+  - `exc_type` is always `None`, also after an error.
+  - `exc: Exception | None` compiles, then fails at start with
+    `VerifyError`. `BaseException | None` and `object` work.
+  - `-> bool | None` returning `True` does not stop the error; only
     `-> bool` does.
-- The usual signature does not compile: `type[BaseException] | None` is
-  `unsupported annotation Subscript`, and an import of
+- Annotation readers: `type[BaseException] | None` (and bare `type | None`)
+  fails in both `_named_subscript_type` (`indexer.py:841`) and
+  `_named_subscript_annotation` (`base.py:726`). Importing
   `types.TracebackType` fails in the host `functools.py`.
-- An `async def __aenter__` and an `async def __aexit__` compile now, and
-  a direct call with `await` works. Only the statement is missing.
-- `yield` in a sync `with` works in an async generator, with one exit.
-- `java.util.concurrent.Semaphore` works as a class field, and an
-  `async def acquire` can wait on it.
+- Pass 1 (`infer.py:555`) wrongly gives a `with`/`async with` `as` target
+  the manager's type (`String; does not match LMain/M;` on untyped
+  `return t`).
+- Hand-lowered `try`/`except`/`finally` + `await` probes:
+  - **Works already:** `return`, `continue`, `break`, stopped errors,
+    error in `__aexit__`, nested managers, `yield` in an async generator,
+    and falsy `object` / `bool | None` results.
+  - **Fails today without intrinsics:**
+    - `__aexit__ -> None` fails with `a condition needs a value`.
+    - `py2apk.truth(x)` fails with `unknown local 'py2apk'` unless
+      imported.
+    - `<class of e>` has no working Python source form (`type(e)` and
+      `e.__class__` are refused; `e.getClass()` works for `object` but
+      not for `Throwable` and is missing from the test catalog).
+    - Missing `__aenter__` or wrong exit signature gives generic
+      `unsupported expression Call` without naming the method.
+  - **Fails in loops until `try-loop-local-reset`:** a local born in the
+    block resets to `0`/`null` on the next loop pass (`JVM: x 0`,
+    `CPython: x 5`).
+  - **CPython target-binding rule:** when `async with M() as (a, b):`
+    fails to unpack, CPython STILL calls `__aexit__` with `TypeError`.
+    Target binding must sit *inside* `try`, while `__aenter__()` stays
+    outside `try`.
+- `java.util.concurrent.Semaphore(n, True)` (fair FIFO, matching CPython)
+  compiles and runs on OpenJDK. `ty-stubs/java/util/concurrent/__init__.pyi:36`
+  currently lacks `availablePermits()`, `tryAcquire()`, and the 2-arg
+  fair constructor, and `tests/_compile_helpers.py` also needs their
+  catalog rows (it already has `AtomicBoolean` rows).
 
 ## Current State
 
-- `async def` starts at the call, on a thread of a pool with no limit.
-  `await` blocks its thread in `Promise.get()`, which raises the first
-  error again. So a wait inside a wait cannot lock the pool.
-- `ast.AsyncFor` shows where a new async statement goes:
-  `_AsyncMixin.STMT_HANDLERS`, `_RUNTIME_NODES` in
-  `Py2APK/cli_compile.py`, `_walk_assignments` in
-  `Py2APK/compiler_j/lambdas.py`, and `_yield_in_loop` in
-  `Py2APK/compiler_j/generators.py`.
+- `ast-passes`, `generator-try-except`, `typed-rewrites`, `writer-scans`,
+  and `closures` are all implemented.
+- `Ctx` (`Py2APK/compiler_j/passes/__init__.py:36`) already provides
+  `ctx.in_async_function`, `ctx.enclosing_function`, and `ctx.ensure_import`.
+- `_walk_assignments` now lives in `Py2APK/compiler_j/passes/facts.py:315`,
+  and `closures.py:633` already handles `ast.AsyncWith`.
 - `_open_region`, `_close_region`, and `_leaving` in
-  `Py2APK/compiler_j/exceptions.py` run the cleanup on each way out.
-  They take any cleanup function, so `async with` can use them.
-- `asyncio` has no `Lock` and no `Semaphore` now.
+  `Py2APK/compiler_j/exceptions.py` are used by the sync `with` writer
+  (the `async with` processor lowers to `try`/`except`/`finally`).
+- `asyncio` has no `Lock`, `Semaphore`, or `BoundedSemaphore` now.
+- `contextlib.nullcontext` (`Py2APK/stdlib/contextlib.py:29`) has sync
+  `__enter__`/`__exit__`, not async `__aenter__`/`__aexit__`.
 - `Py2APK/stdlib/asyncio.py` needs no new file in `pyproject.toml`.
 
-## The new form (decided 2026-12-21)
+## The new form (revised 2026-12-23)
 
-`async with` becomes a processor of `ast-passes`. The compiler never sees
-`ast.AsyncWith`, so the four places above need no change. The processor
-writes the full form of PEP 343, with `await`:
+`async with` is a processor in `Py2APK/compiler_j/passes/statements.py`
+(registered before `closures_nested` and `function_facts`). It writes
+the full PEP 343 form with `await`, keeping `target = $entered` inside
+`try` and using two tiny writer intrinsics so `-> None` exits and
+`Class`/`Throwable` first arguments work without hiding `await` from
+`async-suspend`:
 
 ```python
-mgr = EXPR
-target = await mgr.__aenter__()
-ok = True
+$mgr = EXPR
+$entered = await $mgr.__aenter__()
+$ok = True
 try:
+    target = $entered
     BLOCK
-except BaseException as e:
-    ok = False
-    if not py2apk.truth(await mgr.__aexit__(<class of e>, e, e)):
+except BaseException as $exc:
+    $ok = False
+    if not $exit_true(await $mgr.__aexit__($exc_arg($exc), $exc, $exc)):
         raise
 finally:
-    if ok:
-        await mgr.__aexit__(None, None, None)
+    if $ok:
+        await $mgr.__aexit__(None, None, None)
 ```
 
-- `finally` runs the exit for `return`, `break`, and `continue`. The
-  short form in PEP 492 uses `else`, which these skip. Do not use it.
-- `mgr` and `ok` come from `ctx.new_name`.
-- Many items: one form in the other, from left to right.
-- The sync `with` does not share this code now. The three faults of
-  `_emit_exit` do not go into `async with`. The same test table checks
-  both forms.
-- `await` in `finally` blocks a thread now, which is correct. For
-  `async-suspend`, it is a `yield` in `finally`. That goal must add it.
+- `$mgr`, `$entered`, `$ok`, and `$exc` all come from `ctx.new_name`.
+- `$exit_true(expr)` treats a `void` (`-> None`) result as `False`, and
+  evaluates non-void results with `py2apk.truth`.
+- `$exc_arg(e)` passes `e.getClass()` for `Object`/`Class` parameters
+  and `e` for `Throwable` parameters (sharing the rule with `_emit_exit`).
+- `finally` runs the exit for `return`, `break`, and `continue`.
+- Many items: nest one form inside the other, left to right.
+- `await` in `finally` blocks a thread now; `async-suspend` depends on
+  `async-with` to add `yield` in `finally` for this form.
 
 ## Why our asyncio uses real threads
 
@@ -79,57 +107,42 @@ The full record, with the numbers and four options, is in
 In short:
 
 - **It is not a real asyncio.** Each `async def` call takes one operating
-  system thread, and `await` blocks the thread of the caller. In a test
-  on OpenJDK, 100 HTTP requests used 428 threads. 302 of them waited in
-  `Promise.get()`, and 100 waited for the network.
-- **Not `java.nio.channels.Selector`:** Android has it since API 1. But a
-  loop must continue an `async def` at the line where it stopped, and our
-  compiled code cannot do that. `Selector` alone removes only the 100
-  threads that wait for the network.
-- **Not virtual threads:** they fit best. The same test used 33 threads,
-  with only the pool replaced. But Android up to API 36 does not have
-  them.
-- **The way out later:** generators already stop and continue, with
-  `$state` and saved locals in `Py2APK/compiler_j/generators.py`. A real
-  `await` can use the same method.
-
-For `async with`, this means:
-
-- The cleanup code can wait for `__aexit__` in place, because `await` only
-  blocks. With a real event loop, `__aexit__` is also a stop point, and it
-  is inside an error handler. So use the existing `await` code for it.
-  Then a later change of `await` needs no change here.
-- `Lock` and `Semaphore` block a thread. An event loop needs a queue of
-  waiting tasks instead. The public names stay the same.
+  system thread, and `await` blocks the thread of the caller.
+- **Not `java.nio.channels.Selector` or virtual threads:** Android lacks
+  virtual threads up to API 36, and `Selector` needs a coroutine state
+  machine (`async-suspend`).
+- **Pool ceiling interaction:** `__aexit__` is an `async def`, so it
+  needs a pool thread while running. Coordinate with `async-pool` (which
+  adds the ceiling deadlock test with `Lock`).
 
 ## Constraints
 
 - All Java calls exist since Android API 1.
-- `with` in existing programs keeps its result, except for the three
-  faults. The packaged modules use `Throwable` for the parameters of
-  `__exit__`, and they must still compile.
+- `with` in existing programs keeps its result, except for the repaired
+  faults. Packaged modules using `Throwable` for `__exit__` must still
+  compile.
 - Do not add a dependency.
 - Run `touch Py2APK/stdlib` after each edit there.
-- `requests-client` can run at the same time, in another worktree. These
-  files are shared: `Py2APK/stdlib_cache.py` (new rows only),
-  `docs/covered.md`, `docs/not-covered.md`, and `ROADMAP.md`. Edit the
-  docs and make the commits one after the other. All worktrees use one
-  cache, `~/.cache/py2apk/stdlib_j/`, so do not run both test suites at
+- `async-pool` (Seq #21) shares `Py2APK/stdlib/asyncio.py`,
+  `docs/covered.md`, `docs/not-covered.md`, `ROADMAP.md`, and the single
+  stdlib cache `~/.cache/py2apk/stdlib_j/`. Do not run both suites at
   the same time.
 
 ## Non-Goals
 
 Write these in `docs/not-covered.md`:
 
-- `asynccontextmanager` and `aclosing`. They stay compile errors.
-- `asyncio.Event`, `Queue`, `Condition`, `BoundedSemaphore`,
-  `TaskGroup`, `wait_for`, and `task.cancel()`.
-- `asyncio.Semaphore` limits the tasks in the block, not the threads. Each
-  waiting task still has a thread.
-- A traceback object. Java has none.
-- `asyncio.TimeoutError`. `aiohttp-client` adds it.
+- `asynccontextmanager` and `aclosing` (needs `generator-close`). They
+  stay compile errors.
+- `asyncio.Event`, `Queue`, `Condition`, `TaskGroup`, `wait_for`, and
+  `task.cancel()`.
+- `__aexit__(self, *args)` (waits for `call-forms`).
+- `asyncio.Semaphore` limits the tasks in the block, not the threads.
+- A traceback object (Java has none).
+- `asyncio.TimeoutError` (`aiohttp-client` adds it).
 
 Good next goal: `asynccontextmanager`.
 
 ## Git Pin Points
 - goal created: `a84d388`
+- plan refined from multi-model critique: 2026-12-23

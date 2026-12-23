@@ -46,12 +46,13 @@ tasks a turn after 10 ms. This is Phase 3 of the plan. The goal can close
 without it, if the reason is written down.
 
 This goal needs `async-pool`. The pool, the queue, and the ceiling stay.
-It also needs `ast-passes`, and `generator-try-except`, which makes
+It also needs `ast-passes`, `async-with` (whose lowered `async with`
+form uses `await` in `finally`), and `generator-try-except`, which makes
 `yield` work in `try` and `except`.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
-- **Depends On**: async-pool, ast-passes, generator-try-except
+- **Depends On**: async-pool, ast-passes, async-with, generator-try-except
 - **Sequence**: 25
 - **Shape**: ship
 - **Tier**: roadmap

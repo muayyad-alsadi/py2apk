@@ -1,4 +1,4 @@
-# Goal: Compile async with, and add asyncio.Lock and Semaphore
+# Goal: Compile async with, and add asyncio.Lock, Semaphore, and BoundedSemaphore
 
 ## Goal Description
 
@@ -14,13 +14,16 @@ async def save(lock: asyncio.Lock, log: Log) -> None:
 
 The goal has three parts:
 
-1. Repair three faults of the sync `with`. One test table checks the sync
-   and the async form, so `async with` does not copy the faults.
-2. Compile `async with`, with one or more items, as a processor of
-   `ast-passes`. It writes the block as `try`/`finally` with `await`.
-   Then the compiler sees only forms that compile now.
-3. Add `asyncio.Lock` and `asyncio.Semaphore`. Tasks run at the same time
-   on threads here, so shared data needs a lock.
+1. Repair three faults of the sync `with` (plus full 3-parameter
+   validation in `_emit_exit`, fixing `as`-target type inference in
+   `infer.py`, and supporting `type[BaseException] | None` in both
+   annotation readers). One test table checks the sync and async forms.
+2. Compile `async with`, with one or more items, as a processor in
+   `Py2APK/compiler_j/passes/statements.py`. It lowers the block to
+   `try`/`except`/`finally` with `await` and two small writer intrinsics
+   for void-safe exit truthiness and first-argument class/error passing.
+3. Add `asyncio.Lock`, `asyncio.Semaphore`, `asyncio.BoundedSemaphore`,
+   and async `__aenter__`/`__aexit__` on `contextlib.nullcontext`.
 
 ### This is not a real asyncio, and we know it
 
@@ -33,17 +36,20 @@ expensive thread, and `await` blocks it. This goal keeps that design:
   `await`, not in a socket, so `Selector` alone does not help much.
 - **Why not virtual threads?** Android does not have them, up to API 36.
 - **What it means here:** `__aenter__` and `__aexit__` each use one more
-  thread while they run. The goal `async-pool` removes this cost.
-  A task that waits for a `Lock` keeps its thread in both cases.
+  thread while they run. The goal `async-pool` removes unbounded thread
+  growth. A task that waits for a `Lock` keeps its thread in both cases.
 
 [docs/asyncio-threads.md](../../docs/asyncio-threads.md) has the full
 reasons.
 
-`aiohttp-client` needs this goal. This goal needs `ast-passes`.
+`aiohttp-client` and `async-suspend` need this goal. This goal needs
+`ast-passes`, `generator-try-except`, `closures` (all already
+implemented), and `try-loop-local-reset` (to prevent locals born inside
+`async with` from resetting in loops).
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
-- **Depends On**: ast-passes
+- **Depends On**: ast-passes, generator-try-except, closures, try-loop-local-reset
 - **Sequence**: 23
 - **Shape**: ship
 - **Tier**: roadmap
@@ -51,21 +57,23 @@ reasons.
 
 ## Files to Touch
 - Py2APK/compiler_j/passes/__init__.py
-- Py2APK/compiler_j/passes/async_with.py
-- Py2APK/compiler_j/async_await.py
+- Py2APK/compiler_j/passes/statements.py
+- Py2APK/compiler_j/base.py
 - Py2APK/compiler_j/exceptions.py
-- Py2APK/compiler_j/generators.py
-- Py2APK/compiler_j/lambdas.py
 - Py2APK/compiler_j/indexer.py
-- Py2APK/cli_compile.py
+- Py2APK/compiler_j/infer.py
 - Py2APK/stdlib_cache.py
 - ty-stubs/java/util/concurrent/__init__.pyi
 - Py2APK/stdlib/asyncio.py
+- Py2APK/stdlib/contextlib.py
+- tests/_compile_helpers.py
 - tests/idioms/async_with.py
+- tests/test_ast_passes.py
 - tests/test_async_await.py
 - tests/test_async_generators.py
 - tests/test_cli_compile_try.py
 - tests/test_try_exits.py
+- docs/ast-passes.md
 - docs/covered.md
 - docs/not-covered.md
 - docs/asyncio-threads.md

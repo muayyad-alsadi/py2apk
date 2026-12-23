@@ -61,6 +61,10 @@ cannot lock up, and the numbers.
 - [ ] Test the shape with 30 tasks that block: 4 threads before, 16 during,
       14 tasks in the queue, and 4 threads again after the idle time. Use a
       short idle time in the test.
+- [ ] If `async-with` has landed (or once both land), test `asyncio.Lock`
+      under a small pool ceiling: 1 holder that awaits a new task plus
+      `ceiling - 1` waiters (and 60 tasks contending on one lock) must
+      complete without deadlocking when `__aexit__` runs.
 - [ ] The pool does not start with zero threads. A class or module with an
       `async def` starts it in `<clinit>` (`_emit_clinit` in
       `Py2APK/compiler_j/module.py`). That code starts one thread, and
