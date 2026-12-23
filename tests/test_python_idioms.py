@@ -649,10 +649,6 @@ _REJECTED = (
         "cannot reassign constant",
     ),
     (
-        "def f() -> None:\n    while (n := 3) < 3:\n        g = lambda: n\n",
-        "captured local 'n' is reassigned",
-    ),
-    (
         "def f() -> None:\n    n = [y := x for x in [1]]\n    print(y)\n",
         "unknown local 'y'",
     ),

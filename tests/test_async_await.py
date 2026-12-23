@@ -228,12 +228,6 @@ _REJECTED_CASES = {
         "async def f() -> int:\n    yield from g()\n",
         "yield from is unsupported",
     ),
-    "nested_async": (
-        "async def f() -> None:\n"
-        "    async def g() -> None:\n"
-        "        pass\n",
-        "nested async def is unsupported",
-    ),
     "stored_void": (
         "async def none_work() -> None:\n    return\n\n"
         "async def f() -> None:\n"

@@ -283,7 +283,7 @@ _REJECTION_MESSAGES: dict[str, str] = {
     "duplicate_keyword": "duplicate keyword argument 'b'",
     "keyword_positional_overlap": "keyword argument 'a' overlaps a positional argument",
     "java_method_omit_arg": "unknown method signature java/lang/String.substring",
-    "lambda_unannotated_default": "a lambda with parameters requires a Callable annotation",
+    "lambda_unannotated_default": "default arguments on lambdas are not supported",
     "function_value_keyword_call": "keyword arguments are unsupported",
 }
 

@@ -558,6 +558,10 @@ def _local_types(
                     kind = _Reader(known, types).type_of(witem.context_expr)
                     _bind_target(witem.optional_vars, kind, types, unclear)
             continue
+        if isinstance(item, ast.NamedExpr):
+            kind = _Reader(known, types).type_of(item.value)
+            _bind_name(item.target.id, kind, types, unclear)
+            continue
         if isinstance(item, ast.ExceptHandler) and item.name:
             exc_type = item.type if isinstance(item.type, ast.Name) else None
             _bind_name(item.name, exc_type, types, unclear)

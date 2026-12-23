@@ -67,7 +67,7 @@ _PLACEMENT_CASES: dict[str, tuple[str, str, str]] = {
         "            def __init__(self) -> None:\n"
         "                super().__init__()\n",
         "        class Inner(IOException):",
-        "unsupported statement ClassDef",
+        "[closures_nested] local classes inside functions are not supported",
     ),
     "constructor_lambda": (
         "class Host(MsgOnly):\n"

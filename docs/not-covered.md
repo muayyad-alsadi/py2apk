@@ -40,6 +40,10 @@ These forms compile, but the result is not the same. Read this list first.
 - `json.dumps` of a dataclass uses the text form of `org.json`, with no space
   after `:` and `,`.
 - A `dict` from a Java library can have no fixed order.
+- Passing a grown local `list[T]` (`ArrayList`) to a `list[T]` parameter
+  copies the elements to a Java array; mutations inside the callee do not
+  affect the caller's list, and mutating a `list[T]` parameter raises
+  `this list is an array and cannot be changed`.
 
 ## Functions
 
@@ -48,14 +52,16 @@ def total(*numbers: int) -> int: ...
 def make(**options: str) -> None: ...
 def move(x: int, *, fast: bool = False) -> None: ...
 def show(value: int | str) -> None: ...
-def outer() -> None:
-    def inner() -> None: ...
 ```
 
 - `*args`, `**kwargs`, keyword-only, and positional-only parameters.
 - A union of two types. `T | None` compiles. Use `object` and `isinstance`
   for a value of any type.
-- A function in a function, `global`, and `nonlocal`.
+- Decorators on nested functions, local classes inside functions, default
+  arguments on nested functions used as values, and `lambda i=i:` defaults.
+- Cross-module mutable `global` (`from other import count`) and module
+  `global` variables whose type is not `int`, `str`, or `float` (such as
+  objects or `None`).
 - A default value that is not a literal, such as `(1, 2)` or a call. Use
   `None`, and test for it.
 - `f(*items)` when more than one number of arguments fits the function, and
@@ -89,14 +95,11 @@ arguments, so this stays a named class:
 call.enqueue(lambda: self.showStatus("ok"))
 ```
 
-A `lambda` cannot capture a local that gets a value again. `Callable[..., R]`
-and a keyword call of a function value do not compile.
+`Callable[..., R]`, default arguments on a `lambda` (`lambda i=i: ...`), and a
+keyword call of a function value do not compile.
 
 ## Expressions and statements
 
-- A generator expression as a value, `g = (x for x in items)`. It compiles in
-  a call that reads all of it, such as `sum`, `any`, `join`, `sorted`,
-  `dict`, and `list.extend`.
 - Stepped slice assignment (`items[::2] = [1]`), `slice()`, and `a[1, 2]`.
 - `frozenset` and `bytearray`.
 - A `yield` that receives a sent value, `yield` in a `lambda`, `yield`

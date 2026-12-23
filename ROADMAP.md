@@ -41,6 +41,12 @@ possible optimizer for that Smali, not part of the current pipeline.
   fill omitted trailing positional and keyword arguments. A class with
   no `super().__init__` call passes the default values of its project
   base constructor.
+* `closures` is shipped. Pass-2 processors hoist nested functions
+  (including recursive, sibling-calling, nested generators, nested
+  `async def`, and method-local functions), box `nonlocal` and mutable
+  captures in single-field box classes, lower `int`/`str`/`float` module
+  `global` variables, and hoist generator expressions and `enumerate()`
+  in value position to top-level generators.
 
 ## Not done
 

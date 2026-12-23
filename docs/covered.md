@@ -369,9 +369,16 @@ A list comprehension gives an `ArrayList`, a set comprehension a
 `HashSet`, and a dict comprehension a `LinkedHashMap`. Where the program
 needs a `list[T]` array, the compiler copies the `ArrayList` to one.
 
-A generator expression compiles as the argument of `join`, `sorted`, `list`,
-`tuple`, `set`, `sum`, `any`, `all`, `min`, `max`, and `asyncio.gather`.
+A generator expression compiles both in fused calls (`join`, `sorted`, `list`,
+`tuple`, `set`, `dict`, `sum`, `any`, `all`, `min`, `max`, `extend`, and
+`asyncio.gather`) and as a value (`g = (x * 2 for x in items)`, `for y in (...)`,
+`return (...)`, or as a function argument). `enumerate(items, start=k)` also
+compiles as a value as well as fused in `for` and comprehensions.
 `list(sequence)` makes a new list from a sequence or a generator.
+
+Nested functions (`def`, `async def`, and nested generators inside functions or
+methods), `nonlocal`, module-level `global` (`int`, `str`, `float`), and lambdas
+that capture reassigned locals, parameters, or loop variables also compile.
 
 ## in and not in
 

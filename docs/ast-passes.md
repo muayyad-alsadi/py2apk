@@ -5,8 +5,8 @@ Jasmin writer runs.
 
 | Pass | Function | What it does |
 |---|---|---|
-| 1 | `infer_types` | Infers types and writes them into the tree as normal annotations. |
-| 2 | `run_pass2` | Runs one children-first walk over the tree and applies registered processors. |
+| 1 | `infer_types` | Infers types, writes annotations into the tree, and collects module `global` names (`get_global_names`). |
+| 2 | `run_pass2` | Runs one children-first walk over the tree, applies registered processors, and appends queued top-level items. |
 
 `lower` in `Py2APK/compiler_j/passes/__init__.py` runs Pass 1 and then
 Pass 2. `compile_py2j` calls `lower`.
@@ -26,12 +26,22 @@ register_processor("chained_in", is_chained_in, lower_chained_in)
 - `process(node, ctx) -> ast.AST | list[ast.stmt]`: returns the lowered
   node, or a list of statements when inside a statement list.
 
-`Ctx` gives a processor three tools:
+`Ctx` gives a processor these tools:
 
 - `ctx.new_name(prefix)`: returns a fresh synthetic name with `$`
   (for example `$held1`), reset on each `lower` call.
 - `ctx.in_async_function`: `True` inside an `async def`, `False` inside
   a plain `def` or at module level.
+- `ctx.enclosing_class`, `ctx.func_stack`, `ctx.enclosing_function`, and
+  `ctx.parent` / `ctx.parents`: enclosing class, function stack, and
+  `(parent_node, field_name)` traversal context.
+- `ctx.add_top_level(stmt)` and `ctx.ensure_import(module, name)`: queue
+  hoisted functions, box classes, and imports to be added to the module
+  after the walk; every added top-level function and class method has
+  `collect_function_facts` run on it.
+- `ctx.box_classes`, `ctx.global_names`, and `ctx.global_boxes`: shared
+  box-class cache (one single-field box class per type) and module-level
+  mutable global table populated from Pass 1.
 - `ctx.error(node, msg)`: raises `JasminCompilerError` with the source
   path, user line number, and processor name.
 
@@ -105,8 +115,8 @@ results in `_BodyScanState`.
 ## Adding a processor
 
 1. Put the predicate and lowering function in the right module under
-   `Py2APK/compiler_j/passes/` (`calls.py`, `facts.py`, `statements.py`,
-   or `sugar.py`), importing `Ctx` under `if TYPE_CHECKING:`.
+   `Py2APK/compiler_j/passes/` (`calls.py`, `closures.py`, `facts.py`,
+   `statements.py`, or `sugar.py`), importing `Ctx` under `if TYPE_CHECKING:`.
 2. Register the processor in `Py2APK/compiler_j/passes/__init__.py` in
    the exact order it should run relative to other processors (always
    before `function_facts`, which must remain last).
