@@ -876,12 +876,18 @@ No format spec uses `StringBuilder.append`, printing `True`, `False`, and
 `=`, `^`, signs `+`, `-`, ` `, `#`, `0`, literal and nested `int` width and
 precision, `,`/`_` grouping, types `s`, `d`, `b`, `o`, `x`, `X`, `e`, `E`,
 `f`, `F`, `g`, `G`, `%`, `c`, omitted type, and `!s`/`!r`/`!a` conversions
-(scalar `str`, `int`, `bool`, `None`; `!s` also supports `float` and `double`).
+(`!s` and `!r` support scalars, `T | None`, floats, objects, lists, and
+`bytes`; `!a` supports `str`, `int`, `bool`, and `None`).
 Attribute, index, and call fields (`{user.name}`, `{items[0]:04d}`) compile
-through expression lowering. Constant-template `%` formatting supports `%%`,
-flags `#`/`0`/`-`/` `/`+`, literal width and precision, conversions `s`, `r`,
-`a`, `d`, `i`, `u`, `o`, `x`, `X`, `e`, `E`, `f`, `F`, `g`, `G`, `c`, single
-operands, and tuple literals. Formatting uses `Locale.ROOT` and `py2apk`
+through expression lowering. Literal-template `str.format(...)`,
+`str.format_map(m)`, and `format(x)` / `format(x, literal_spec)` lower to
+f-strings with left-to-right argument evaluation. Constant-template `%`
+formatting supports `%%`, `%(name)...` mappings (including `% {...}`),
+flags `#`/`0`/`-`/` `/`+`, literal and `*` width and precision (except
+`%.*d` and literal negative `%0*d`), C length modifiers (`%ld`, `%hd`,
+`%Lf`), conversions `s`, `r`, `a`, `d`, `i`, `u`, `o`, `x`, `X`, `e`, `E`,
+`f`, `F`, `g`, `G`, `c`, single operands, and tuple literals. Formatting
+uses `Locale.ROOT` and `py2apk`
 helpers, counting Unicode code points for string width and precision (while
 `len(str)` stays UTF-16 `String.length`). A literal `%` in a specced f-string
 is emitted as `%%`. `split` takes no separator, a `str`, and `maxsplit`, as in Python, and the

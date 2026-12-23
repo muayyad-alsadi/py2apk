@@ -580,15 +580,14 @@ class FormatSpecParserTests(unittest.TestCase):
         self.assertEqual(parts[0].literal, "a=")
         self.assertIsNotNone(parts[1].spec)
         self.assertEqual(parts[2].literal, "% b=")
+        length_parts = _parse_percent_template("%ld %hd %.1Lf")
+        self.assertEqual(len([p for p in length_parts if p.spec is not None]), 3)
         for bad in (
             "%",
             "%b",
             "%(name)s",
             "%*d",
             "%.*f",
-            "%ld",
-            "%hd",
-            "%Lf",
             "%q",
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
@@ -715,25 +714,41 @@ class FormatSpecCompileTests(unittest.TestCase):
             ('x = tmpl % count', "tmpl: str, count: int", "string literal template"),
             ('x = b"%d" % count', "count: int", "bytes percent"),
             ('x = "%b" % count', "count: int", "%b"),
-            ('x = "%(k)s" % label', "label: str", "mapping keys"),
-            ('x = "%*d" % (4, count)', "count: int", "'*' width"),
-            ('x = "%.*f" % (2, rate)', "rate: double", "'*' precision"),
-            ('x = "%ld" % count', "count: int", "length modifiers"),
             ('x = "%d %d" % count', "count: int", "not enough arguments"),
             ('x = "%d %d" % (count,)', "count: int", "not enough arguments"),
             ('x = "%d" % (count, count)', "count: int", "not all arguments"),
             ('x = "plain" % count', "count: int", "not all arguments"),
             ('x = "%d" % label', "label: str", "not supported for str"),
-            ('x = "%r" % rate', "rate: double", "not supported for float"),
             ('x = "%x" % rate', "rate: double", "not supported for float"),
             ('x = "%d" % None', "count: int", "not supported for None"),
-            ('x = "%s" % raw', "raw: bytes", "not supported for type [B"),
+            ('x = tmpl.format(count)', "tmpl: str, count: int", "format"),
+            ('x = tmpl.format_map(m)', "tmpl: str, m: dict[str, str]", "format_map"),
         )
         for statement, params, expected in bad_cases:
             with self.subTest(statement=statement):
                 with self.assertRaises(JasminCompilerError) as raised:
                     _ = _compiled_class(_host(statement, params))
                 self.assertIn(expected, str(raised.exception))
+
+    def test_text_formats_lower_and_compile(self) -> None:
+        jasmin = _compiled_class(
+            "\n".join(
+                (
+                    "class Host:",
+                    "    def run(self, count: int, label: str | None, rate: double, m: dict[str, object]) -> str:",
+                    '        a = "{0:04d} {1!r}".format(count, label)',
+                    '        b = "{name}!".format_map(m)',
+                    '        c = format(rate, ".2f")',
+                    '        d = "%(name)s" % m',
+                    '        e = "%*d %.*f %ld %r" % (4, count, 2, rate, count, rate)',
+                    "        return a + b + c + d + e",
+                    "",
+                )
+            )
+        )
+        run = _method(jasmin, "run")
+        self.assertIn("invokestatic py2apk/fmt_repr_str", run)
+        self.assertIn("invokestatic py2apk/fmt_float", run)
 
 
 class FormatSpecJvmRoundTripTests(unittest.TestCase):

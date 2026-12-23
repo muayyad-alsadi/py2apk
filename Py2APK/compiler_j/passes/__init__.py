@@ -334,6 +334,7 @@ from Py2APK.compiler_j.passes import closures as _closures  # noqa: E402
 from Py2APK.compiler_j.passes import facts as _facts  # noqa: E402
 from Py2APK.compiler_j.passes import statements as _statements  # noqa: E402
 from Py2APK.compiler_j.passes import sugar as _sugar  # noqa: E402
+from Py2APK.compiler_j.passes import text_formats as _text_formats  # noqa: E402
 
 register_processor(
     "match_statement",
@@ -360,6 +361,24 @@ register_processor(
 register_processor("chained_in", _sugar.is_chained_in, _sugar.lower_chained_in)
 register_processor("map_multi", _sugar.is_map_multi, _sugar.lower_map_multi)
 register_processor("filter_none", _sugar.is_filter_none, _sugar.lower_filter_none)
+register_processor(
+    "format_builtin",
+    _text_formats.is_format_builtin,
+    _text_formats.lower_format_builtin,
+)
+register_processor(
+    "str_format", _text_formats.is_str_format, _text_formats.lower_str_format
+)
+register_processor(
+    "str_format_map",
+    _text_formats.is_str_format_map,
+    _text_formats.lower_str_format_map,
+)
+register_processor(
+    "percent_format",
+    _text_formats.is_percent_format,
+    _text_formats.lower_percent_format,
+)
 register_processor(
     "starred_sequence", _calls.is_starred_sequence, _calls.lower_starred_sequence
 )

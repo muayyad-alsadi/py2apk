@@ -443,5 +443,110 @@ class AsyncWithPassTests(unittest.TestCase):
         )
 
 
+class TextFormatsPassTests(unittest.TestCase):
+    def test_registration_order_before_closures_and_facts(self) -> None:
+        names = processor_names()
+        closures_idx = names.index("closures_nested")
+        facts_idx = names.index("function_facts")
+        for name in (
+            "format_builtin",
+            "str_format",
+            "str_format_map",
+            "percent_format",
+        ):
+            idx = names.index(name)
+            self.assertLess(idx, closures_idx)
+            self.assertLess(idx, facts_idx)
+
+    def test_lowers_and_is_idempotent(self) -> None:
+        cases = (
+            "def f(n: int, s: str) -> str:\n    return '{0:04d} {1!r}'.format(n, s)\n",
+            "def f(m: dict[str, str]) -> str:\n    return '{name}!'.format_map(m)\n",
+            "def f(x: float) -> str:\n    return format(x, '.2f')\n",
+            "def f(m: dict[str, int]) -> str:\n    return '%(n)04d!' % m\n",
+            "def f(w: int, n: int) -> str:\n    return '%*d' % (w, n)\n",
+            "def f(p: int, x: float) -> str:\n    return '%.*f' % (p, x)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                tree = lower(ast.parse(source))
+                _validate_ast(self, tree)
+                self.assertTrue(
+                    any(isinstance(node, ast.JoinedStr) for node in ast.walk(tree))
+                )
+                dump = ast.dump(tree)
+                run_pass2(tree)
+                self.assertEqual(dump, ast.dump(tree))
+
+    def test_leaves_shadowed_format_and_non_literal_receivers_unchanged(self) -> None:
+        cases = (
+            "def format(x: int) -> str:\n    return str(x)\n"
+            "def f(x: int) -> str:\n    return format(x)\n",
+            "def f(t: str) -> str:\n    return t.format(1)\n",
+            "def f(t: str, m: dict[str, str]) -> str:\n"
+            "    return t.format_map(m)\n",
+            "def f(x: str) -> str:\n    return String.format('%s', x)\n",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                before = ast.dump(ast.parse(source))
+                after = ast.dump(lower(ast.parse(source)))
+                self.assertEqual(before, after)
+
+    def test_rejects_unsupported_text_format_forms(self) -> None:
+        rejected = {
+            "non_literal_format_spec": (
+                "def f(x: int, s: str) -> str:\n    return format(x, s)\n",
+                "string literal",
+            ),
+            "starred_format_args": (
+                "def f(xs: list[int]) -> str:\n    return '{}'.format(*xs)\n",
+                "starred",
+            ),
+            "kwargs_format": (
+                "def f(m: dict[str, int]) -> str:\n    return '{a}'.format(**m)\n",
+                r"\*\*kwargs",
+            ),
+            "mixed_auto_manual": (
+                "def f() -> str:\n    return '{} {0}'.format(1, 2)\n",
+                "switch from automatic",
+            ),
+            "missing_index": (
+                "def f() -> str:\n    return '{2}'.format(1)\n",
+                "out of range",
+            ),
+            "missing_name": (
+                "def f() -> str:\n    return '{missing}'.format(a=1)\n",
+                "missing keyword",
+            ),
+            "malformed_brace": (
+                "def f() -> str:\n    return '{unclosed'.format(1)\n",
+                "expected '}'",
+            ),
+            "mixed_mapping_positional_pct": (
+                "def f(m: dict[str, str]) -> str:\n    return '%(k)s %s' % m\n",
+                "cannot mix mapping",
+            ),
+            "mapping_star_width": (
+                "def f(m: dict[str, int]) -> str:\n    return '%(k)*d' % m\n",
+                "cannot be combined",
+            ),
+            "star_precision_int": (
+                "def f(p: int, n: int) -> str:\n    return '%.*d' % (p, n)\n",
+                "integer percent formatting",
+            ),
+            "literal_negative_zero_pad_width": (
+                "def f(n: int) -> str:\n    return '%0*d' % (-4, n)\n",
+                "negative literal width",
+            ),
+        }
+        for label, (source, needle) in rejected.items():
+            with (
+                self.subTest(case=label),
+                self.assertRaisesRegex(JasminCompilerError, needle),
+            ):
+                _ = lower(ast.parse(source))
+
+
 if __name__ == "__main__":
     unittest.main()

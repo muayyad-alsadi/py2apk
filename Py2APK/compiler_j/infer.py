@@ -67,10 +67,22 @@ _BUILTIN_RESULTS = {
     "len": "int",
     "chr": "str",
     "ord": "int",
+    "format": "str",
 }
 _NUMBERS = ("int", "float")
 _STR_RESULTS = frozenset(
-    {"lower", "upper", "strip", "lstrip", "rstrip", "replace", "join", "title"}
+    {
+        "lower",
+        "upper",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "replace",
+        "join",
+        "title",
+        "format",
+        "format_map",
+    }
 )
 
 

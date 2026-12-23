@@ -114,8 +114,10 @@ lowering. An f-string with no format spec becomes one `StringBuilder` (with Pyth
 `True`, `False`, and `None` for `bool` and `None`). F-string format specs
 (fill, alignment, sign, `#`, `0`, literal or nested `int` width and precision,
 `,`/`_` grouping, types `s`, `d`, `b`, `o`, `x`, `X`, `e`, `E`, `f`, `F`, `g`,
-`G`, `%`, `c`, and `!s`/`!r`/`!a` conversions) and literal `%` formatting lower
-to `String.format(Locale.ROOT, ...)` and `py2apk` helpers. `int`, `float`,
+`G`, `%`, `c`, and `!s`/`!r`/`!a` conversions), literal-template `str.format`,
+`str.format_map`, `format()` with a literal spec, and literal `%` formatting
+(including `%(name)...` mappings and `*` width/precision) lower to
+`String.format(Locale.ROOT, ...)` and `py2apk` helpers. `int`, `float`,
 `double`, `len`, `abs`, `min`, and `max` resolve through `jars.db`, as do
 `upper`, `lower`, `strip`, `startswith`, `endswith`, `find`, and `replace`
 on `str`. A literal `split` and `join` lower too: the separator is a

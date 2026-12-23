@@ -126,14 +126,16 @@ from the stubs without that patch.
 F-string format specs (alignment and fill `<`/`>`/`=`/`^`, sign `+`/`-`/` `,
 `#`, `0`, literal and nested `int` width and precision, `,`/`_` grouping,
 types `s`, `d`, `b`, `o`, `x`, `X`, `e`, `E`, `f`, `F`, `g`, `G`, `%`, `c`,
-omitted type, and `!s`/`!r`/`!a` conversions on supported scalars), attribute,
-index, and call fields, and constant-template `%` formatting now compile
-through `String.format(Locale.ROOT, ...)` and `py2apk` helpers.
+omitted type, and `!s`/`!r`/`!a` conversions), attribute, index, and call
+fields, literal-template `str.format`, `str.format_map`, `format()` with a
+literal spec, and constant-template `%` formatting (including `%(name)...`
+mappings, `*` width/precision, and `%ld`/`%hd`/`%Lf`) now compile through
+`String.format(Locale.ROOT, ...)` and `py2apk` helpers.
 
-Still out of scope: `str.format`, the `format()` builtin, `%(name)s` mapping
-formatting, `*` width or precision, dynamic `%` templates, `z` and `n` format
-options, `%b` in `%` formatting, formatting `bytes`, and `!r`/`!a` (or `%r`/`%a`)
-on floats, bytes, objects, arrays, or tuples.
+Still out of scope: dynamic format specs (`format(x, spec_var)` /
+`f"{x:{spec_var}}"`), non-literal templates (`tmpl.format(...)` / `tmpl % x`),
+`*args`/`**kwargs` in `str.format`, `z` and `n` format options, `%b`,
+`%.*d`, and `!a`/`%a` on non-scalar types.
 
 ## Names that stay Java
 

@@ -119,9 +119,18 @@ exit truth test and first exit argument through the `_ExitTrue` and
 
 ## Adding a processor
 
+`text_formats.py` holds `format_builtin`, `str_format`, `str_format_map`,
+and `percent_format`. Each lowers literal templates (and literal
+`format()` specs) to f-strings before `closures_nested` and
+`function_facts`, using left-to-right tuple pre-evaluation holds when
+arguments are repeated, out of order, or unused.
+
+## Adding a processor
+
 1. Put the predicate and lowering function in the right module under
    `Py2APK/compiler_j/passes/` (`calls.py`, `closures.py`, `facts.py`,
-   `statements.py`, or `sugar.py`), importing `Ctx` under `if TYPE_CHECKING:`.
+   `statements.py`, `sugar.py`, or `text_formats.py`), importing `Ctx`
+   under `if TYPE_CHECKING:`.
 2. Register the processor in `Py2APK/compiler_j/passes/__init__.py` in
    the exact order it should run relative to other processors (always
    before `function_facts`, which must remain last).

@@ -696,6 +696,9 @@ class PercentSpec:
     width: int | None
     precision: int | None
     conversion: str
+    key: str | None = None
+    star_width: bool = False
+    star_precision: bool = False
 
 
 @dataclass(frozen=True)
@@ -972,7 +975,9 @@ def _plan_format_spec(spec: FormatSpec, descriptor: str) -> FormatPlan:
     raise ValueError(f"format spec is not supported for type {descriptor}")
 
 
-def _parse_percent_template(template: str) -> list[PercentPart]:
+def _parse_percent_template(
+    template: str, *, allow_extended: bool = False
+) -> list[PercentPart]:
     """Parse a Python literal '%' formatting template into literal and spec parts."""
     parts: list[PercentPart] = []
     literal_buf: list[str] = []
@@ -998,40 +1003,73 @@ def _parse_percent_template(template: str) -> list[PercentPart]:
             index += 1
             continue
         flush_literal()
-        spec, index = _parse_percent_spec(template, index)
+        spec, index = _parse_percent_spec(
+            template, index, allow_extended=allow_extended
+        )
         parts.append(PercentPart(spec=spec))
     flush_literal()
     return parts
 
 
-def _percent_number(template: str, index: int, label: str) -> tuple[int | None, int]:
-    """Read the digits of a ``%`` width or precision; return value and next index."""
+def _percent_mapping_key(template: str, index: int) -> tuple[str, int]:
+    """Read a balanced ``(key)`` mapping name starting at ``(``."""
+    length = len(template)
+    depth = 1
+    end = index + 1
+    while end < length and depth > 0:
+        if template[end] == "(":
+            depth += 1
+        elif template[end] == ")":
+            depth -= 1
+        end += 1
+    if depth != 0:
+        raise ValueError("incomplete format key")
+    return template[index + 1 : end - 1], end
+
+
+def _percent_number(
+    template: str, index: int, label: str, *, allow_star: bool = False
+) -> tuple[int | None, bool, int]:
+    """Read a ``%`` width or precision; return (value, is_star, next_index)."""
     if index < len(template) and template[index] == "*":
-        raise ValueError(f"'*' {label} in percent formatting is not supported")
+        if not allow_star:
+            raise ValueError(f"'*' {label} in percent formatting is not supported")
+        return None, True, index + 1
     end = index
     while end < len(template) and template[end].isascii() and template[end].isdigit():
         end += 1
     if end == index:
-        return None, end
-    return _spec_size(template[index:end], label), end
+        return None, False, end
+    return _spec_size(template[index:end], label), False, end
 
 
-def _parse_percent_spec(template: str, index: int) -> tuple[PercentSpec, int]:
+def _parse_percent_spec(
+    template: str, index: int, *, allow_extended: bool = False
+) -> tuple[PercentSpec, int]:
     """Parse one placeholder that starts after its ``%``; return it and the next index."""
     length = len(template)
+    key: str | None = None
     if template[index] == "(":
-        raise ValueError("mapping keys in percent formatting are not supported")
+        if not allow_extended:
+            raise ValueError("mapping keys in percent formatting are not supported")
+        key, index = _percent_mapping_key(template, index)
     flags_end = index
     while flags_end < length and template[flags_end] in _PERCENT_FLAGS:
         flags_end += 1
     flags = template[index:flags_end]
-    width, index = _percent_number(template, flags_end, "width")
+    width, star_width, index = _percent_number(
+        template, flags_end, "width", allow_star=allow_extended
+    )
     precision: int | None = None
+    star_precision = False
     if index < length and template[index] == ".":
-        precision, index = _percent_number(template, index + 1, "precision")
-        precision = 0 if precision is None else precision
+        precision, star_precision, index = _percent_number(
+            template, index + 1, "precision", allow_star=allow_extended
+        )
+        if not star_precision and precision is None:
+            precision = 0
     if index < length and template[index] in _PERCENT_LENGTH_MODIFIERS:
-        raise ValueError("length modifiers in percent formatting are not supported")
+        index += 1
     if index >= length:
         raise ValueError("incomplete format at end of template")
     conv = template[index]
@@ -1039,7 +1077,15 @@ def _parse_percent_spec(template: str, index: int) -> tuple[PercentSpec, int]:
         raise ValueError("'%b' is not supported in percent formatting")
     if conv not in _PERCENT_CONVERSIONS:
         raise ValueError(f"unsupported percent format conversion {conv!r}")
-    spec = PercentSpec(flags=flags, width=width, precision=precision, conversion=conv)
+    spec = PercentSpec(
+        flags=flags,
+        width=width,
+        precision=precision,
+        conversion=conv,
+        key=key,
+        star_width=star_width,
+        star_precision=star_precision,
+    )
     return spec, index + 1
 
 

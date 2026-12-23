@@ -115,15 +115,16 @@ keyword call of a function value do not compile.
 
 ```python
 text = f"{count:n}"
-text = "{0:04d}".format(count)
-text = "%(name)s" % mapping
-text = "%*d" % (4, count)
+text = format(count, dyn_spec)
+text = tmpl.format(count)
 text = tmpl % count
 ```
 
-`str.format`, the `format()` builtin, the `z` and `n` options, `%(name)s`,
-a `*` width, a `%` template that is not a literal, `%b`, and a format with
-`bytes` do not compile. Write an f-string.
+A non-literal template (`tmpl.format(...)`, `tmpl.format_map(m)`, or
+`tmpl % x`), a non-literal `format(x, spec)` spec, `*args`/`**kwargs` in
+`str.format`, `"%d %s" % tuple_var`, the `z` and `n` options, `%b`,
+`%.*d`, literal negative `%0*d` width, and `bytes` with numeric specs do
+not compile. Dynamic negative `%0*d` width raises at run time.
 
 A literal width or precision above 1000000 is rejected at compile time. A
 nested width or precision above 1000000 raises `IllegalArgumentException` at
@@ -149,7 +150,7 @@ can differ from CPython.
 
 ## Builtins and modules
 
-- `open`, `pow`, `frozenset`, `bytearray`, `memoryview`, `format`, `input`,
+- `open`, `pow`, `frozenset`, `bytearray`, `memoryview`, `input`,
   `getattr`, `setattr`, `type`, and `super` other than `super().name(...)`.
 - `enumerate` as a value. It compiles in a `for` and in a comprehension with
   two names.
