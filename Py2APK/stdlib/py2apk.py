@@ -1054,7 +1054,9 @@ def _is_printable(code_point: int) -> bool:
     return kind < 12 or kind > 16
 
 
-def fmt_repr_str(value: str, ascii_only: bool) -> str:
+def fmt_repr_str(value: str | None, ascii_only: bool) -> str:
+    if value is None:
+        return "None"
     j_val = cast(String, value)
     quote = "'"
     if j_val.indexOf("'") >= 0 and j_val.indexOf('"') < 0:
