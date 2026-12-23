@@ -351,6 +351,25 @@ def main(args: list[str]) -> None:
                 "    g = (unknown_fn(x) for x in xs)\n",
                 "from collections.abc import Iterator",
             ),
+            (
+                "unsupported_global_object",
+                "class Box:\n    x: int = 1\n"
+                "cur: Box = Box()\n"
+                "def f() -> None:\n    global cur\n    cur = Box()\n",
+                "only int, str, and float module globals are supported",
+            ),
+            (
+                "unsupported_global_none",
+                "cur: int | None = None\n"
+                "def f() -> None:\n    global cur\n    cur = 1\n",
+                "only int, str, and float module globals are supported",
+            ),
+            (
+                "cross_module_global",
+                "from other import count\n"
+                "def f() -> None:\n    global count\n    count = 1\n",
+                "cross-module mutable global 'count' is not supported",
+            ),
         )
         for label, source, expected in cases:
             with (

@@ -1517,3 +1517,354 @@ def lower_closure_root(node: ast.AST, ctx: Ctx) -> ast.AST:
 
     ast.fix_missing_locations(ast.copy_location(node, node))
     return node
+
+
+_ALLOWED_GLOBAL_TYPES = frozenset({"int", "str", "float"})
+
+
+def prepare_globals(tree: ast.Module, ctx: Ctx) -> None:
+    """Validate module globals collected in pass 1 and assign 1-item list names."""
+    ctx.processor = "global_decl"
+    imported: dict[str, ast.AST] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                imported[alias.asname or alias.name] = stmt
+    defs: dict[str, tuple[ast.stmt, ast.expr | None, ast.expr | None]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            defs[stmt.target.id] = (stmt, stmt.annotation, stmt.value)
+        elif (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            defs[stmt.targets[0].id] = (stmt, None, stmt.value)
+    known = build_known(tree)
+    for name in sorted(ctx.global_names):
+        if name in imported:
+            ctx.error(
+                imported[name],
+                f"cross-module mutable global '{name}' is not supported; "
+                "pass a box object or call a helper in that module",
+            )
+        if name not in defs:
+            ctx.error(
+                tree,
+                f"global '{name}' must be initialized at module level "
+                "with int, str, or float",
+            )
+        stmt, ann, val = defs[name]
+        if val is None or (isinstance(val, ast.Constant) and val.value is None):
+            ctx.error(
+                stmt,
+                f"mutable module global '{name}' cannot be None; "
+                "only int, str, and float module globals are supported",
+            )
+        inferred = ann if ann is not None else expr_type_of(val, known, {})
+        type_text = ast.unparse(inferred) if inferred is not None else "unknown"
+        if type_text not in _ALLOWED_GLOBAL_TYPES:
+            ctx.error(
+                stmt,
+                f"mutable module global '{name}' of type '{type_text}' is not "
+                "supported; only int, str, and float module globals are supported",
+            )
+        ctx.global_boxes[name] = ctx.new_name(f"glob_{name}")
+    ctx.processor = ""
+
+
+def is_global_decl(node: ast.AST, ctx: Ctx) -> bool:
+    """Match a module-level definition of a mutable global."""
+    if not ctx.global_boxes or ctx.func_stack or ctx.enclosing_class is not None:
+        return False
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return node.target.id in ctx.global_boxes
+    if (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ):
+        return node.targets[0].id in ctx.global_boxes
+    return False
+
+
+def lower_global_decl(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Lower ``count: int = 0`` to ``$glob_count: list[int] = [0]``."""
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        name = node.target.id
+        ann = copy.deepcopy(node.annotation)
+        val = node.value
+    elif (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+    ):
+        name = node.targets[0].id
+        known = build_known(ctx.module) if ctx.module is not None else _Known()
+        ann = expr_type_of(node.value, known, {})
+        val = node.value
+    else:
+        return node
+    if ann is None or val is None:
+        return node
+    box_name = ctx.global_boxes[name]
+    list_ann = ast.Subscript(ast.Name("list", ast.Load()), ann, ast.Load())
+    return ast.AnnAssign(
+        target=ast.Name(box_name, ast.Store()),
+        annotation=list_ann,
+        value=ast.List([val], ast.Load()),
+        simple=1,
+    )
+
+
+def _glob_sub(box_name: str, mode: ast.expr_context) -> ast.Subscript:
+    return ast.Subscript(
+        ast.Name(box_name, ast.Load()), ast.Constant(0), mode
+    )
+
+
+def _own_local_names_for_globals(fn: _FnNode) -> tuple[set[str], set[str]]:
+    """Return ``(declared_globals, own_locals)`` for ``fn`` (excluding nested defs)."""
+    declared: set[str] = set()
+    assigned: set[str] = set()
+    nonlocals: set[str] = set()
+    params = set(_arg_names(fn.args))
+    pending: list[ast.AST] = list(fn.body)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            assigned.add(item.name)
+            continue
+        if isinstance(item, (ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(item, ast.Global):
+            declared.update(item.names)
+            continue
+        if isinstance(item, ast.Nonlocal):
+            nonlocals.update(item.names)
+            continue
+        if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
+            assigned.add(item.id)
+        elif isinstance(item, ast.ExceptHandler) and item.name is not None:
+            assigned.add(item.name)
+        pending.extend(ast.iter_child_nodes(item))
+    own_locals = (params | assigned | nonlocals) - declared
+    return declared, own_locals
+
+
+def _rewrite_global_target_with_held(
+    target: ast.expr,
+    active_globals: dict[str, str],
+    ctx: Ctx,
+) -> tuple[ast.expr, list[ast.stmt]]:
+    extra: list[ast.stmt] = []
+
+    def _walk(node: ast.expr) -> ast.expr:
+        if isinstance(node, ast.Name) and node.id in active_globals:
+            held = ctx.new_name("held")
+            box_name = active_globals[node.id]
+            extra.append(
+                ast.Assign(
+                    targets=[_glob_sub(box_name, ast.Store())],
+                    value=ast.Name(held, ast.Load()),
+                )
+            )
+            return ast.Name(held, ast.Store())
+        if isinstance(node, ast.Tuple):
+            return ast.Tuple([_walk(elt) for elt in node.elts], ast.Store())
+        if isinstance(node, ast.List):
+            return ast.List([_walk(elt) for elt in node.elts], ast.Store())
+        return node
+
+    return _walk(target), extra
+
+
+class _GlobalRewriter:
+    """Rewrite active mutable globals inside one function body to ``$glob[0]``."""
+
+    def __init__(self, active_globals: dict[str, str], ctx: Ctx) -> None:
+        self.active = active_globals
+        self.ctx = ctx
+
+    def rewrite_expr(self, expr: ast.expr, bound: set[str] | None = None) -> ast.expr:
+        bound_set = set() if bound is None else bound
+        if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load):
+            if expr.id not in bound_set and expr.id in self.active:
+                return _glob_sub(self.active[expr.id], ast.Load())
+            return expr
+        if isinstance(expr, ast.Lambda):
+            inner = bound_set | set(_arg_names(expr.args))
+            expr.body = self.rewrite_expr(expr.body, inner)
+            return expr
+        if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
+            inner = set(bound_set)
+            for gen in expr.generators:
+                gen.iter = self.rewrite_expr(gen.iter, inner)
+                inner |= _store_names_in(gen.target)
+                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
+            expr.elt = self.rewrite_expr(expr.elt, inner)
+            return expr
+        if isinstance(expr, ast.DictComp):
+            inner = set(bound_set)
+            for gen in expr.generators:
+                gen.iter = self.rewrite_expr(gen.iter, inner)
+                inner |= _store_names_in(gen.target)
+                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
+            expr.key = self.rewrite_expr(expr.key, inner)
+            expr.value = self.rewrite_expr(expr.value, inner)
+            return expr
+        for field_name, val in ast.iter_fields(expr):
+            if isinstance(val, ast.expr):
+                setattr(expr, field_name, self.rewrite_expr(val, bound_set))
+            elif isinstance(val, list):
+                setattr(
+                    expr,
+                    field_name,
+                    [
+                        self.rewrite_expr(v, bound_set) if isinstance(v, ast.expr) else v
+                        for v in val
+                    ],
+                )
+        return expr
+
+    def rewrite_stmts(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for stmt in stmts:
+            out.extend(self._rewrite_stmt(stmt))
+        return out or [ast.Pass()]
+
+    def _rewrite_compound(self, stmt: ast.stmt) -> list[ast.stmt] | None:
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            stmt.iter = self.rewrite_expr(stmt.iter)
+            stmt.target, extra = _rewrite_global_target_with_held(
+                stmt.target, self.active, self.ctx
+            )
+            stmt.body = extra + self.rewrite_stmts(stmt.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            return [stmt]
+        if isinstance(stmt, ast.While):
+            stmt.test = self.rewrite_expr(stmt.test)
+            stmt.body = self.rewrite_stmts(stmt.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            return [stmt]
+        if isinstance(stmt, ast.If):
+            stmt.test = self.rewrite_expr(stmt.test)
+            stmt.body = self.rewrite_stmts(stmt.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            return [stmt]
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            extra_with: list[ast.stmt] = []
+            for item in stmt.items:
+                item.context_expr = self.rewrite_expr(item.context_expr)
+                if item.optional_vars is not None:
+                    item.optional_vars, added = _rewrite_global_target_with_held(
+                        item.optional_vars, self.active, self.ctx
+                    )
+                    extra_with.extend(added)
+            stmt.body = extra_with + self.rewrite_stmts(stmt.body)
+            return [stmt]
+        if isinstance(stmt, ast.Try):
+            stmt.body = self.rewrite_stmts(stmt.body)
+            for handler in stmt.handlers:
+                extra_exc: list[ast.stmt] = []
+                if handler.name is not None and handler.name in self.active:
+                    held = self.ctx.new_name("held")
+                    box_name = self.active[handler.name]
+                    handler.name = held
+                    extra_exc.append(
+                        ast.Assign(
+                            [_glob_sub(box_name, ast.Store())],
+                            ast.Name(held, ast.Load()),
+                        )
+                    )
+                handler.body = extra_exc + self.rewrite_stmts(handler.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            if stmt.finalbody:
+                stmt.finalbody = self.rewrite_stmts(stmt.finalbody)
+            return [stmt]
+        return None
+
+    def _rewrite_stmt(self, stmt: ast.stmt) -> list[ast.stmt]:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return [stmt]
+        if isinstance(stmt, ast.Global):
+            remaining = [n for n in stmt.names if n not in self.active]
+            return [ast.Global(remaining)] if remaining else []
+        compound = self._rewrite_compound(stmt)
+        if compound is not None:
+            return compound
+        if isinstance(stmt, ast.Assign):
+            stmt.value = self.rewrite_expr(stmt.value)
+            extra: list[ast.stmt] = []
+            new_targets: list[ast.expr] = []
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id in self.active:
+                    new_targets.append(_glob_sub(self.active[target.id], ast.Store()))
+                elif isinstance(target, ast.Tuple | ast.List):
+                    rewritten_t, added = _rewrite_global_target_with_held(
+                        target, self.active, self.ctx
+                    )
+                    new_targets.append(rewritten_t)
+                    extra.extend(added)
+                else:
+                    if isinstance(target, ast.Subscript):
+                        target.value = self.rewrite_expr(target.value)
+                        target.slice = self.rewrite_expr(target.slice)
+                    elif isinstance(target, ast.Attribute):
+                        target.value = self.rewrite_expr(target.value)
+                    new_targets.append(target)
+            stmt.targets = new_targets
+            return [stmt, *extra]
+        if isinstance(stmt, ast.AugAssign):
+            rhs = self.rewrite_expr(stmt.value)
+            if isinstance(stmt.target, ast.Name) and stmt.target.id in self.active:
+                box_name = self.active[stmt.target.id]
+                return [
+                    ast.Assign(
+                        [_glob_sub(box_name, ast.Store())],
+                        ast.BinOp(_glob_sub(box_name, ast.Load()), stmt.op, rhs),
+                    )
+                ]
+            stmt.value = rhs
+            return [stmt]
+        for field_name, val in ast.iter_fields(stmt):
+            if isinstance(val, ast.expr):
+                setattr(stmt, field_name, self.rewrite_expr(val))
+            elif isinstance(val, list):
+                setattr(
+                    stmt,
+                    field_name,
+                    [
+                        self.rewrite_expr(v) if isinstance(v, ast.expr) else v
+                        for v in val
+                    ],
+                )
+        return [stmt]
+
+
+def is_global_refs(node: ast.AST, ctx: Ctx) -> bool:
+    """Match any function when the module has mutable ``global`` names."""
+    return bool(ctx.global_boxes) and isinstance(
+        node, (ast.FunctionDef, ast.AsyncFunctionDef)
+    )
+
+
+def lower_global_refs(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Rewrite reads and writes of module globals inside ``node``."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node
+    _, own_locals = _own_local_names_for_globals(node)
+    active_globals = {
+        name: box
+        for name, box in ctx.global_boxes.items()
+        if name not in own_locals
+    }
+    if not active_globals:
+        return node
+    node.body = _GlobalRewriter(active_globals, ctx).rewrite_stmts(node.body)
+    ast.fix_missing_locations(ast.copy_location(node, node))
+    return node

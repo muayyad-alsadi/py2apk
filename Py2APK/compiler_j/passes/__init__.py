@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
-from Py2APK.compiler_j.infer import infer_types
+from Py2APK.compiler_j.infer import clear_global_names, get_global_names, infer_types
 from Py2APK.compiler_j.types import JasminCompilerError
 
 _STMT_LIST_FIELDS = frozenset({"body", "orelse", "finalbody"})
@@ -43,6 +43,8 @@ class Ctx:
     processor: str = ""
     _counter: int = 0
     box_classes: dict[str, str] = field(default_factory=dict)
+    global_names: frozenset[str] = frozenset()
+    global_boxes: dict[str, str] = field(default_factory=dict)
     _added_top_level: list[ast.stmt] = field(default_factory=list)
     _added_imports: list[tuple[str, str]] = field(default_factory=list)
 
@@ -303,9 +305,14 @@ def run_pass2(
     """Run pass 2 (one children-first walk) over ``tree``."""
     skip = _DISABLED | set(disabled)
     active = tuple(proc for proc in _PROCESSORS if proc.name not in skip)
-    ctx = Ctx(source=source, module=tree)
+    global_names = get_global_names(tree)
+    ctx = Ctx(source=source, module=tree, global_names=global_names)
+    if global_names and "global_decl" not in skip and "global_refs" not in skip:
+        _closures.prepare_globals(tree, ctx)
     _visit_node(tree, active, ctx, in_stmt_list=False)
     _flush_added(tree, ctx, run_facts="function_facts" not in skip)
+    if ctx.global_boxes:
+        clear_global_names(tree)
     return tree
 
 
@@ -375,6 +382,12 @@ register_processor(
 )
 register_processor(
     "enumerate_value", _closures.is_enumerate_value, _closures.lower_enumerate_value
+)
+register_processor(
+    "global_decl", _closures.is_global_decl, _closures.lower_global_decl
+)
+register_processor(
+    "global_refs", _closures.is_global_refs, _closures.lower_global_refs
 )
 register_processor(
     "closures_nested", _closures.is_closure_root, _closures.lower_closure_root

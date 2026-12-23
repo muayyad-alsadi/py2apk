@@ -948,8 +948,30 @@ def _imported_classes(tree: ast.Module) -> set[str]:
     }
 
 
+_GLOBAL_NAMES_ATTR = "_py2apk_global_names"
+
+
+def get_global_names(tree: ast.Module) -> frozenset[str]:
+    """Return names declared ``global`` anywhere in ``tree`` (set by pass 1)."""
+    return getattr(tree, _GLOBAL_NAMES_ATTR, frozenset())
+
+
+def clear_global_names(tree: ast.Module) -> None:
+    """Clear collected ``global`` names on ``tree`` after pass-2 lowering."""
+    setattr(tree, _GLOBAL_NAMES_ATTR, frozenset())
+
+
+def _collect_global_names(tree: ast.Module) -> frozenset[str]:
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            names.update(node.names)
+    return frozenset(names)
+
+
 def infer_types(tree: ast.Module) -> ast.Module:
     """Return ``tree`` with the annotations that its values make clear."""
+    setattr(tree, _GLOBAL_NAMES_ATTR, _collect_global_names(tree))
     known = _Known(classes=_imported_classes(tree), records=_record_names(tree))
     known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
     for index, item in enumerate(tree.body):
