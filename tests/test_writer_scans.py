@@ -25,39 +25,50 @@ def format_function_facts(tree: ast.AST) -> str:
 class WriterScansRefusedTests(unittest.TestCase):
     """Programs refused by scan checks that baseline snapshots do not cover."""
 
-    def test_lambda_capturing_reassigned_local_is_refused(self) -> None:
+    def test_lambda_capturing_reassigned_local_is_boxed(self) -> None:
         source = (
-            "def f() -> list[int]:\n"
+            "def f() -> int:\n"
             "    x = 1\n"
             "    x = 2\n"
-            "    xs = [3, 1, 2]\n"
-            "    return sorted(xs, key=lambda y: x + y)\n"
+            "    g = lambda: x\n"
+            "    return g()\n"
         )
-        with self.assertRaises(JasminCompilerError) as ctx:
+        self.assertTrue(_compiled_with_stdlib(source))
+        with (
+            processor_off("closures_nested"),
+            self.assertRaises(JasminCompilerError) as ctx,
+        ):
             _compiled_with_stdlib(source)
         self.assertIn("reassigned", str(ctx.exception).lower())
 
-    def test_lambda_capturing_loop_variable_is_refused(self) -> None:
+    def test_lambda_capturing_loop_variable_is_boxed(self) -> None:
         source = (
-            "def f() -> list[int]:\n"
-            "    xs = [3, 1, 2]\n"
-            "    out = xs\n"
+            "def f() -> int:\n"
+            "    g = lambda: 0\n"
             "    for i in range(2):\n"
-            "        out = sorted(xs, key=lambda y: i + y)\n"
-            "    return out\n"
+            "        g = lambda: i\n"
+            "    return g()\n"
         )
-        with self.assertRaises(JasminCompilerError) as ctx:
+        self.assertTrue(_compiled_with_stdlib(source))
+        with (
+            processor_off("closures_nested"),
+            self.assertRaises(JasminCompilerError) as ctx,
+        ):
             _compiled_with_stdlib(source)
         self.assertIn("reassigned", str(ctx.exception).lower())
 
-    def test_lambda_capturing_reassigned_parameter_is_refused(self) -> None:
+    def test_lambda_capturing_reassigned_parameter_is_boxed(self) -> None:
         source = (
-            "def f(x: int) -> list[int]:\n"
+            "def f(x: int) -> int:\n"
             "    x = x + 1\n"
-            "    xs = [3, 1, 2]\n"
-            "    return sorted(xs, key=lambda y: x + y)\n"
+            "    g = lambda: x\n"
+            "    return g()\n"
         )
-        with self.assertRaises(JasminCompilerError) as ctx:
+        self.assertTrue(_compiled_with_stdlib(source))
+        with (
+            processor_off("closures_nested"),
+            self.assertRaises(JasminCompilerError) as ctx,
+        ):
             _compiled_with_stdlib(source)
         self.assertIn("reassigned", str(ctx.exception).lower())
 

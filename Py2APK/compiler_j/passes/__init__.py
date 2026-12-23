@@ -42,6 +42,7 @@ class Ctx:
     parents: list[tuple[ast.AST, str]] = field(default_factory=list)
     processor: str = ""
     _counter: int = 0
+    box_classes: dict[str, str] = field(default_factory=dict)
     _added_top_level: list[ast.stmt] = field(default_factory=list)
     _added_imports: list[tuple[str, str]] = field(default_factory=list)
 
@@ -374,6 +375,9 @@ register_processor(
 )
 register_processor(
     "enumerate_value", _closures.is_enumerate_value, _closures.lower_enumerate_value
+)
+register_processor(
+    "closures_nested", _closures.is_closure_root, _closures.lower_closure_root
 )
 register_processor(
     "function_facts", _facts.is_function_facts, _facts.collect_function_facts

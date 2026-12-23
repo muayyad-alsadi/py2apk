@@ -304,6 +304,62 @@ def main(args: list[str]) -> None:
                 _ = _compiled_with_stdlib(source)
             self.assertIn(f"unsupported import math.{name}", str(raised.exception))
 
+    def test_closures_errors_and_hints(self) -> None:
+        cases = (
+            (
+                "decorated_inner",
+                "def outer() -> None:\n"
+                "    @staticmethod\n"
+                "    def inner() -> None:\n"
+                "        pass\n",
+                "decorators on nested functions are not supported",
+            ),
+            (
+                "local_class",
+                "def outer() -> None:\n"
+                "    class Local:\n"
+                "        x: int = 1\n",
+                "local classes inside functions are not supported",
+            ),
+            (
+                "inner_defaults_as_value",
+                "def outer(k: int) -> None:\n"
+                "    def inner(a: int = 1) -> int:\n"
+                "        return a + k\n"
+                "    fn = inner\n",
+                "with default arguments cannot be used as a value",
+            ),
+            (
+                "lambda_defaults",
+                "def outer() -> None:\n"
+                "    for i in range(3):\n"
+                "        f = lambda i=i: i\n",
+                "default arguments on lambdas are not supported",
+            ),
+            (
+                "unclear_captured_type",
+                "def outer() -> None:\n"
+                "    x = []\n"
+                "    def inner() -> int:\n"
+                "        return len(x)\n"
+                "    inner()\n",
+                "cannot infer type of captured variable 'x'",
+            ),
+            (
+                "unclear_genexpr_elem",
+                "def outer(xs: list[int]) -> None:\n"
+                "    g = (unknown_fn(x) for x in xs)\n",
+                "from collections.abc import Iterator",
+            ),
+        )
+        for label, source, expected in cases:
+            with (
+                self.subTest(case=label),
+                self.assertRaises(JasminCompilerError) as raised,
+            ):
+                lower(ast.parse(source))
+            self.assertIn(expected, str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

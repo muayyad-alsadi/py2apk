@@ -463,44 +463,12 @@ class FunctionValueTests(unittest.TestCase):
             )
         )
         self.assertIn("unknown local 'x'", unknown)
-        reassigned = _failure(
-            "\n".join(
-                (
-                    "def use() -> int:",
-                    "    x = 1",
-                    "    f = lambda: x",
-                    "    x = 2",
-                    "    return f()",
-                    "",
-                )
-            )
-        )
-        self.assertIn("effectively final", reassigned)
-        parameter = _failure(
-            "\n".join(
-                (
-                    "def use(x: int) -> int:",
-                    "    x = 2",
-                    "    f = lambda: x",
-                    "    return f()",
-                    "",
-                )
-            )
-        )
-        self.assertIn("effectively final", parameter)
-        loop = _failure(
-            "\n".join(
-                (
-                    "def use() -> int:",
-                    "    f = lambda: 0",
-                    "    for i in range(3):",
-                    "        f = lambda: i",
-                    "    return f()",
-                    "",
-                )
-            )
-        )
-        self.assertIn("effectively final", loop)
+        for src in (
+            "def use() -> int:\n    x = 1\n    f = lambda: x\n    x = 2\n    return f()\n",
+            "def use(x: int) -> int:\n    x = 2\n    f = lambda: x\n    return f()\n",
+            "def use() -> int:\n    f = lambda: 0\n    for i in range(3):\n        f = lambda: i\n    return f()\n",
+        ):
+            self.assertIn("use", _compile_one(src)["Host.j"])
 
     def test_rejects_bad_calls_and_signatures(self) -> None:
         arity = _failure(
@@ -928,18 +896,6 @@ class HigherOrderBuiltinTests(unittest.TestCase):
                     )
                 ),
                 "keyword arguments are unsupported",
-            ),
-            (
-                "\n".join(
-                    (
-                        "def use(xs: list[int]) -> int:",
-                        "    k = 1",
-                        "    k = 2",
-                        "    return len(map(lambda x: x + k, xs))",
-                        "",
-                    )
-                ),
-                "effectively final",
             ),
             (
                 "\n".join(

@@ -634,10 +634,6 @@ _REJECTED = (
     ),
     ("def f() -> None:\n    n += 1\n", "unknown local 'n'"),
     ("A: int = 1\ndef f() -> None:\n    A += 1\n", "cannot reassign constant"),
-    (
-        "def f() -> None:\n    n = 1\n    n += 1\n    g = lambda: n\n",
-        "captured local 'n' is reassigned",
-    ),
     ("def f() -> int:\n    return None\n", "write int | None"),
     ("def f(x: int = None) -> None:\n    pass\n", "None default"),
     (

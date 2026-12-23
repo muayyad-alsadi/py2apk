@@ -589,9 +589,12 @@ class Host:
                 "    yield f()\n",
             ),
         )
+        from Py2APK.compiler_j.passes import processor_off
+
         for label, source in reject_cases:
             with (
                 self.subTest(reject=label),
+                processor_off("closures_nested"),
                 self.assertRaises(JasminCompilerError) as raised,
             ):
                 _ = _compiled_with_stdlib(source)

@@ -11,6 +11,7 @@ from Py2APK.compiler_j.infer import (
     _Known,
     build_known,
     expr_type_of,
+    infer_function_return,
     iter_elem_type_of,
     local_types_of,
 )
@@ -405,3 +406,1114 @@ def lower_enumerate_value(node: ast.AST, ctx: Ctx) -> ast.AST:
     ast.fix_missing_locations(ast.copy_location(fn_def, node))
     ctx.add_top_level(fn_def)
     return ast.Call(ast.Name(fn_name, ast.Load()), [iterable, start_expr], [])
+
+
+_LIST_MUTATORS = frozenset(
+    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
+)
+_FnNode = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _fn_node(scope: _Scope) -> _FnNode:
+    if not isinstance(scope.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        msg = f"expected function scope, got {type(scope.node).__name__}"
+        raise TypeError(msg)
+    return scope.node
+
+
+class _Scope:
+    """Scope metadata for one function or lambda inside a closure root."""
+
+    def __init__(self, node: _FnNode | ast.Lambda, parent: _Scope | None) -> None:
+        self.node = node
+        self.parent = parent
+        self.depth = 0 if parent is None else parent.depth + 1
+        self.children: list[_Scope] = []
+        self.params: list[str] = _arg_names(node.args)
+        self.nonlocals: set[str] = set()
+        self.globals_: set[str] = set()
+        self.assigned_count: dict[str, int] = {}
+        self.assigned_in_loop: set[str] = set()
+        self.assigned_after_def: set[str] = set()
+        self.list_mutated: set[str] = set()
+        self.reads: set[str] = set()
+        self.writes: set[str] = set()
+        self.nested_defs: dict[str, _Scope] = {}
+        self.hoisted_name: str = ""
+
+    @property
+    def locals(self) -> set[str]:
+        return (
+            set(self.params) | set(self.assigned_count) | set(self.nested_defs)
+        ) - self.nonlocals - self.globals_
+
+
+def _arg_names(args: ast.arguments) -> list[str]:
+    names = [a.arg for a in args.posonlyargs + args.args + args.kwonlyargs]
+    if args.vararg is not None:
+        names.append(args.vararg.arg)
+    if args.kwarg is not None:
+        names.append(args.kwarg.arg)
+    return names
+
+
+def _has_closure_construct(node: _FnNode) -> bool:
+    """Return True if ``node`` contains a nested def, class, or lambda."""
+    pending: list[ast.AST] = list(node.body)
+    while pending:
+        item = pending.pop()
+        if isinstance(
+            item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            return True
+        pending.extend(ast.iter_child_nodes(item))
+    return False
+
+
+def is_closure_root(node: ast.AST, ctx: Ctx) -> bool:
+    """Match an outermost function that contains nested defs, classes, or lambdas."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    if ctx.func_stack:
+        return False
+    return _has_closure_construct(node)
+
+
+def _record_assign(
+    scope: _Scope,
+    name: str,
+    *,
+    in_loop: bool,
+    seen_def: bool,
+    weight: int = 1,
+) -> None:
+    scope.assigned_count[name] = scope.assigned_count.get(name, 0) + weight
+    scope.writes.add(name)
+    if in_loop:
+        scope.assigned_in_loop.add(name)
+    if seen_def:
+        scope.assigned_after_def.add(name)
+
+
+def _record_target(
+    scope: _Scope,
+    target: ast.expr,
+    *,
+    in_loop: bool,
+    seen_def: bool,
+) -> None:
+    if isinstance(target, ast.Name):
+        _record_assign(scope, target.id, in_loop=in_loop, seen_def=seen_def)
+        return
+    if isinstance(target, ast.Tuple | ast.List):
+        for elt in target.elts:
+            _record_target(scope, elt, in_loop=in_loop, seen_def=seen_def)
+        return
+    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+        scope.list_mutated.add(target.value.id)
+
+
+def _scan_expr(
+    scope: _Scope,
+    expr: ast.AST,
+    bound: set[str],
+    *,
+    in_loop: bool,
+    seen_def: bool,
+    ctx: Ctx,
+) -> None:
+    if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load):
+        if expr.id not in bound:
+            scope.reads.add(expr.id)
+        return
+    if isinstance(expr, ast.Lambda):
+        if expr.args.defaults or any(d is not None for d in expr.args.kw_defaults):
+            ctx.error(
+                expr,
+                "default arguments on lambdas are not supported; "
+                "bind the value in an outer variable or helper function",
+            )
+        child = _Scope(expr, scope)
+        scope.children.append(child)
+        _scan_expr(
+            child,
+            expr.body,
+            set(child.params),
+            in_loop=False,
+            seen_def=False,
+            ctx=ctx,
+        )
+        return
+    if isinstance(expr, ast.NamedExpr):
+        _scan_expr(
+            scope, expr.value, bound, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+        _record_assign(scope, expr.target.id, in_loop=in_loop, seen_def=seen_def)
+        return
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Attribute)
+        and isinstance(expr.func.value, ast.Name)
+        and expr.func.attr in _LIST_MUTATORS
+        and expr.func.value.id not in bound
+    ):
+        scope.list_mutated.add(expr.func.value.id)
+    if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
+        inner = set(bound)
+        for gen in expr.generators:
+            _scan_expr(
+                scope, gen.iter, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+            inner |= _store_names_in(gen.target)
+            for test in gen.ifs:
+                _scan_expr(
+                    scope, test, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+                )
+        _scan_expr(scope, expr.elt, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+        return
+    if isinstance(expr, ast.DictComp):
+        inner = set(bound)
+        for gen in expr.generators:
+            _scan_expr(
+                scope, gen.iter, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+            inner |= _store_names_in(gen.target)
+            for test in gen.ifs:
+                _scan_expr(
+                    scope, test, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+                )
+        _scan_expr(scope, expr.key, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+        _scan_expr(
+            scope, expr.value, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+        return
+    for child_node in ast.iter_child_nodes(expr):
+        _scan_expr(
+            scope, child_node, bound, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+
+
+def _scan_compound_stmt(
+    scope: _Scope,
+    stmt: ast.stmt,
+    *,
+    in_loop: bool,
+    seen_def: bool,
+    ctx: Ctx,
+) -> tuple[bool, bool]:
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        _scan_expr(scope, stmt.iter, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+        _record_target(scope, stmt.target, in_loop=True, seen_def=seen_def)
+        seen_def = _scan_stmts(
+            scope, stmt.body, in_loop=True, seen_def=seen_def, ctx=ctx
+        )
+        return True, _scan_stmts(
+            scope, stmt.orelse, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+    if isinstance(stmt, ast.While):
+        _scan_expr(scope, stmt.test, set(), in_loop=True, seen_def=seen_def, ctx=ctx)
+        seen_def = _scan_stmts(
+            scope, stmt.body, in_loop=True, seen_def=seen_def, ctx=ctx
+        )
+        return True, _scan_stmts(
+            scope, stmt.orelse, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+    if isinstance(stmt, ast.If):
+        _scan_expr(scope, stmt.test, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+        base = dict(scope.assigned_count)
+        s1 = _scan_stmts(scope, stmt.body, in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+        after_body = dict(scope.assigned_count)
+        scope.assigned_count = dict(base)
+        s2 = _scan_stmts(
+            scope, stmt.orelse, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+        for name, count in after_body.items():
+            scope.assigned_count[name] = max(scope.assigned_count.get(name, 0), count)
+        return True, seen_def or s1 or s2
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        for item in stmt.items:
+            _scan_expr(
+                scope, item.context_expr, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+            if item.optional_vars is not None:
+                _record_target(
+                    scope, item.optional_vars, in_loop=in_loop, seen_def=seen_def
+                )
+        return True, _scan_stmts(
+            scope, stmt.body, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+    if isinstance(stmt, ast.Try):
+        base = dict(scope.assigned_count)
+        s_body = _scan_stmts(
+            scope, stmt.body, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+        s_body = _scan_stmts(
+            scope, stmt.orelse, in_loop=in_loop, seen_def=s_body, ctx=ctx
+        )
+        merged = dict(scope.assigned_count)
+        any_def = s_body
+        for handler in stmt.handlers:
+            scope.assigned_count = dict(base)
+            if handler.type is not None:
+                _scan_expr(
+                    scope, handler.type, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx
+                )
+            if handler.name is not None:
+                _record_assign(scope, handler.name, in_loop=in_loop, seen_def=seen_def)
+            s_h = _scan_stmts(
+                scope, handler.body, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+            any_def = any_def or s_h
+            for name, count in scope.assigned_count.items():
+                merged[name] = max(merged.get(name, 0), count)
+        scope.assigned_count = merged
+        return True, _scan_stmts(
+            scope, stmt.finalbody, in_loop=in_loop, seen_def=any_def, ctx=ctx
+        )
+    return False, seen_def
+
+
+def _scan_nested_def(
+    scope: _Scope,
+    stmt: _FnNode,
+    *,
+    in_loop: bool,
+    seen_def: bool,
+    ctx: Ctx,
+) -> bool:
+    if stmt.decorator_list:
+        ctx.error(
+            stmt,
+            "decorators on nested functions are not supported; "
+            "move the function to module level",
+        )
+    for default in stmt.args.defaults:
+        _scan_expr(scope, default, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+    for kw_default in stmt.args.kw_defaults:
+        if kw_default is not None:
+            _scan_expr(
+                scope, kw_default, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+    child = _Scope(stmt, scope)
+    scope.children.append(child)
+    scope.nested_defs[stmt.name] = child
+    _scan_stmts(child, stmt.body, in_loop=False, seen_def=False, ctx=ctx)
+    return True
+
+
+def _scan_one_stmt(
+    scope: _Scope,
+    stmt: ast.stmt,
+    *,
+    in_loop: bool,
+    seen_def: bool,
+    ctx: Ctx,
+) -> bool:
+    if isinstance(stmt, ast.ClassDef):
+        ctx.error(
+            stmt,
+            "local classes inside functions are not supported; "
+            "move the class to module level",
+        )
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return _scan_nested_def(
+            scope, stmt, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+    if isinstance(stmt, ast.Nonlocal):
+        scope.nonlocals.update(stmt.names)
+        return seen_def
+    if isinstance(stmt, ast.Global):
+        scope.globals_.update(stmt.names)
+        return seen_def
+    handled, next_seen = _scan_compound_stmt(
+        scope, stmt, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+    )
+    if handled:
+        return next_seen
+    if isinstance(stmt, ast.Assign):
+        _scan_expr(scope, stmt.value, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+        for target in stmt.targets:
+            _record_target(scope, target, in_loop=in_loop, seen_def=seen_def)
+            if not isinstance(target, ast.Name):
+                _scan_expr(
+                    scope, target, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx
+                )
+        return seen_def or any(isinstance(n, ast.Lambda) for n in ast.walk(stmt.value))
+    if isinstance(stmt, ast.AnnAssign):
+        if stmt.value is not None:
+            _scan_expr(
+                scope, stmt.value, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+            _record_target(scope, stmt.target, in_loop=in_loop, seen_def=seen_def)
+            return seen_def or any(
+                isinstance(n, ast.Lambda) for n in ast.walk(stmt.value)
+            )
+        if isinstance(stmt.target, ast.Name):
+            scope.assigned_count.setdefault(stmt.target.id, 0)
+        return seen_def
+    if isinstance(stmt, ast.AugAssign):
+        _scan_expr(scope, stmt.value, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+        if isinstance(stmt.target, ast.Name):
+            scope.reads.add(stmt.target.id)
+            _record_assign(
+                scope, stmt.target.id, in_loop=in_loop, seen_def=seen_def, weight=2
+            )
+        else:
+            _scan_expr(
+                scope, stmt.target, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+        return seen_def
+    if isinstance(stmt, ast.Delete):
+        for target in stmt.targets:
+            if isinstance(target, ast.Name):
+                _record_assign(
+                    scope, target.id, in_loop=in_loop, seen_def=seen_def, weight=2
+                )
+            else:
+                _scan_expr(
+                    scope, target, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx
+                )
+        return seen_def
+    _scan_expr(scope, stmt, set(), in_loop=in_loop, seen_def=seen_def, ctx=ctx)
+    return seen_def or any(isinstance(n, ast.Lambda) for n in ast.walk(stmt))
+
+
+def _scan_stmts(
+    scope: _Scope,
+    stmts: list[ast.stmt],
+    *,
+    in_loop: bool,
+    seen_def: bool,
+    ctx: Ctx,
+) -> bool:
+    for stmt in stmts:
+        seen_def = _scan_one_stmt(
+            scope, stmt, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
+    return seen_def
+
+
+def _all_scopes(root: _Scope) -> list[_Scope]:
+    out: list[_Scope] = []
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        out.append(cur)
+        stack.extend(reversed(cur.children))
+    return out
+
+
+def _resolve_captures(
+    scopes: list[_Scope],
+) -> tuple[dict[_Scope, set[tuple[_Scope, str]]], dict[_Scope, set[_Scope]]]:
+    """Compute direct and transitive captures to a fixed point."""
+    var_caps: dict[_Scope, set[tuple[_Scope, str]]] = {s: set() for s in scopes}
+    def_refs: dict[_Scope, set[_Scope]] = {s: set() for s in scopes}
+
+    for scope in scopes:
+        used = scope.reads | scope.writes | scope.nonlocals
+        for name in used:
+            if name in scope.locals or name in scope.globals_:
+                continue
+            anc = scope.parent
+            while anc is not None:
+                if name in anc.nested_defs:
+                    def_refs[scope].add(anc.nested_defs[name])
+                    break
+                if name in anc.locals:
+                    var_caps[scope].add((anc, name))
+                    break
+                anc = anc.parent
+
+    changed = True
+    while changed:
+        changed = False
+        for scope in scopes:
+            for child in scope.children:
+                for cap in var_caps[child]:
+                    if cap[0] is not scope and cap not in var_caps[scope]:
+                        var_caps[scope].add(cap)
+                        changed = True
+                for target_def in def_refs[child]:
+                    if (
+                        target_def.parent is not scope
+                        and target_def is not scope
+                        and target_def not in def_refs[scope]
+                    ):
+                        def_refs[scope].add(target_def)
+                        changed = True
+            for target_def in list(def_refs[scope]):
+                for cap in var_caps[target_def]:
+                    if cap[0] is not scope and cap not in var_caps[scope]:
+                        var_caps[scope].add(cap)
+                        changed = True
+    return var_caps, def_refs
+
+
+def _is_list_type(kind: ast.expr) -> bool:
+    return (
+        isinstance(kind, ast.Subscript)
+        and isinstance(kind.value, ast.Name)
+        and kind.value.id in {"list", GROWN_LIST}
+    )
+
+
+def _box_field_type(kind: ast.expr) -> ast.expr:
+    if (
+        isinstance(kind, ast.Subscript)
+        and isinstance(kind.value, ast.Name)
+        and kind.value.id in {"list", GROWN_LIST}
+    ):
+        return ast.Subscript(
+            ast.Name(GROWN_LIST, ast.Load()),
+            copy.deepcopy(kind.slice),
+            ast.Load(),
+        )
+    return copy.deepcopy(kind)
+
+
+def _get_or_create_box_class(field_type: ast.expr, origin: ast.AST, ctx: Ctx) -> str:
+    key = ast.unparse(field_type)
+    existing = ctx.box_classes.get(key)
+    if existing is not None:
+        return existing
+    cls_name = ctx.new_name("Box")
+    init_fn = ast.FunctionDef(
+        name="__init__",
+        args=ast.arguments([], [ast.arg("self")], None, [], [], None, []),
+        body=[ast.Pass()],
+        decorator_list=[],
+        returns=ast.Constant(None),
+    )
+    cls_def = ast.ClassDef(
+        name=cls_name,
+        bases=[],
+        keywords=[],
+        body=[
+            ast.AnnAssign(
+                target=ast.Name("v", ast.Store()),
+                annotation=copy.deepcopy(field_type),
+                value=None,
+                simple=1,
+            ),
+            init_fn,
+        ],
+        decorator_list=[],
+    )
+    ast.fix_missing_locations(ast.copy_location(cls_def, origin))
+    ctx.add_top_level(cls_def)
+    ctx.box_classes[key] = cls_name
+    return cls_name
+
+
+def _has_yield_own(body: list[ast.stmt]) -> bool:
+    pending: list[ast.AST] = list(body)
+    while pending:
+        item = pending.pop()
+        if isinstance(
+            item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        if isinstance(item, (ast.Yield, ast.YieldFrom)):
+            return True
+        pending.extend(ast.iter_child_nodes(item))
+    return False
+
+
+def _infer_yield_return(
+    node: _FnNode, known: _Known, local: dict[str, ast.expr], ctx: Ctx
+) -> ast.expr | None:
+    pending: list[ast.AST] = list(node.body)
+    elem: ast.expr | None = None
+    while pending:
+        item = pending.pop()
+        if isinstance(
+            item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        if isinstance(item, ast.Yield) and item.value is not None:
+            found = expr_type_of(item.value, known, local)
+            if found is not None:
+                elem = found
+                break
+        pending.extend(ast.iter_child_nodes(item))
+    if elem is None:
+        return None
+    ctx.ensure_import("collections.abc", "Iterator")
+    return ast.Subscript(
+        ast.Name("Iterator", ast.Load()), copy.deepcopy(elem), ast.Load()
+    )
+
+
+def _callable_type_for(node: _FnNode, ctx: Ctx) -> ast.expr:
+    ctx.ensure_import("collections.abc", "Callable")
+    param_types: list[ast.expr] = []
+    for arg in node.args.posonlyargs + node.args.args:
+        if arg.annotation is None:
+            ctx.error(
+                node,
+                f"nested function '{node.name}' parameter '{arg.arg}' needs a type "
+                "annotation to be used as a value",
+            )
+        param_types.append(_normalize_param_type(arg.annotation))
+    ret = (
+        copy.deepcopy(node.returns)
+        if node.returns is not None
+        else ast.Constant(None)
+    )
+    return ast.Subscript(
+        ast.Name("Callable", ast.Load()),
+        ast.Tuple([ast.List(param_types, ast.Load()), ret], ast.Load()),
+        ast.Load(),
+    )
+
+
+def _box_attr(box_name: str, mode: ast.expr_context) -> ast.Attribute:
+    return ast.Attribute(ast.Name(box_name, ast.Load()), "v", mode)
+
+
+def _rewrite_target_with_held(
+    target: ast.expr,
+    boxed_map: dict[str, str],
+    ctx: Ctx,
+) -> tuple[ast.expr, list[ast.stmt]]:
+    """Replace boxed names in a non-attribute target with ``$held`` temporaries."""
+    extra: list[ast.stmt] = []
+
+    def _walk(node: ast.expr) -> ast.expr:
+        if isinstance(node, ast.Name) and node.id in boxed_map:
+            held = ctx.new_name("held")
+            box_name = boxed_map[node.id]
+            extra.append(
+                ast.Assign(
+                    targets=[_box_attr(box_name, ast.Store())],
+                    value=ast.Name(held, ast.Load()),
+                )
+            )
+            return ast.Name(held, ast.Store())
+        if isinstance(node, ast.Tuple):
+            return ast.Tuple([_walk(elt) for elt in node.elts], ast.Store())
+        if isinstance(node, ast.List):
+            return ast.List([_walk(elt) for elt in node.elts], ast.Store())
+        return node
+
+    return _walk(target), extra
+
+
+class _ClosureRewriter:
+    """Rewrite expressions and statements for one scope using resolved captures."""
+
+    def __init__(
+        self,
+        scope: _Scope,
+        *,
+        boxed_names: dict[str, str],
+        renames: dict[str, str],
+        visible_defs: dict[str, _Scope],
+        cap_order: dict[_Scope, list[tuple[_Scope, str]]],
+        boxed_all: dict[tuple[_Scope, str], tuple[str, str]],
+        scope_param_names: dict[_Scope, dict[tuple[_Scope, str], str]],
+        ctx: Ctx,
+    ) -> None:
+        self.scope = scope
+        self.boxed_names = boxed_names
+        self.renames = renames
+        self.visible_defs = visible_defs
+        self.cap_order = cap_order
+        self.boxed_all = boxed_all
+        self.scope_param_names = scope_param_names
+        self.ctx = ctx
+
+    def _capture_arg_expr(self, owner: _Scope, var: str) -> ast.expr:
+        if (owner, var) in self.boxed_all:
+            box_name, _ = self.boxed_all[(owner, var)]
+            return ast.Name(box_name, ast.Load())
+        if owner is self.scope:
+            return ast.Name(self.renames.get(var, var), ast.Load())
+        local_param = self.scope_param_names[self.scope].get((owner, var), var)
+        return ast.Name(local_param, ast.Load())
+
+    def _capture_args_for(self, target_def: _Scope) -> list[ast.expr]:
+        return [
+            self._capture_arg_expr(owner, var)
+            for owner, var in self.cap_order[target_def]
+        ]
+
+    def _def_as_value(self, node: ast.Name, target_def: _Scope) -> ast.expr:
+        fn = _fn_node(target_def)
+        if fn.args.defaults or any(d is not None for d in fn.args.kw_defaults):
+            self.ctx.error(
+                node,
+                f"nested function '{fn.name}' with default arguments cannot be "
+                "used as a value; wrap it in a helper or pass all arguments",
+            )
+        caps = self._capture_args_for(target_def)
+        if not caps:
+            return ast.Name(target_def.hoisted_name, ast.Load())
+        arg_names = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+        lam_args = ast.arguments(
+            [], [ast.arg(a) for a in arg_names], None, [], [], None, []
+        )
+        call = ast.Call(
+            ast.Name(target_def.hoisted_name, ast.Load()),
+            [*caps, *(ast.Name(a, ast.Load()) for a in arg_names)],
+            [],
+        )
+        return ast.Lambda(lam_args, call)
+
+    def rewrite_expr(self, expr: ast.expr, bound: set[str] | None = None) -> ast.expr:
+        bound_set = set() if bound is None else bound
+        if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load):
+            if expr.id in bound_set:
+                return expr
+            if expr.id in self.visible_defs:
+                return self._def_as_value(expr, self.visible_defs[expr.id])
+            if expr.id in self.boxed_names:
+                return _box_attr(self.boxed_names[expr.id], ast.Load())
+            if expr.id in self.renames:
+                return ast.Name(self.renames[expr.id], ast.Load())
+            return expr
+        if isinstance(expr, ast.Call):
+            if (
+                isinstance(expr.func, ast.Name)
+                and expr.func.id not in bound_set
+                and expr.func.id in self.visible_defs
+            ):
+                target_def = self.visible_defs[expr.func.id]
+                caps = self._capture_args_for(target_def)
+                new_args = [self.rewrite_expr(a, bound_set) for a in expr.args]
+                new_kws = [
+                    ast.keyword(kw.arg, self.rewrite_expr(kw.value, bound_set))
+                    for kw in expr.keywords
+                ]
+                return ast.Call(
+                    ast.Name(target_def.hoisted_name, ast.Load()),
+                    [*caps, *new_args],
+                    new_kws,
+                )
+            expr.func = self.rewrite_expr(expr.func, bound_set)
+            expr.args = [self.rewrite_expr(a, bound_set) for a in expr.args]
+            for kw in expr.keywords:
+                kw.value = self.rewrite_expr(kw.value, bound_set)
+            return expr
+        if isinstance(expr, ast.Lambda):
+            inner_bound = bound_set | set(_arg_names(expr.args))
+            expr.body = self.rewrite_expr(expr.body, inner_bound)
+            return expr
+        if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
+            inner = set(bound_set)
+            for gen in expr.generators:
+                gen.iter = self.rewrite_expr(gen.iter, inner)
+                inner |= _store_names_in(gen.target)
+                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
+            expr.elt = self.rewrite_expr(expr.elt, inner)
+            return expr
+        if isinstance(expr, ast.DictComp):
+            inner = set(bound_set)
+            for gen in expr.generators:
+                gen.iter = self.rewrite_expr(gen.iter, inner)
+                inner |= _store_names_in(gen.target)
+                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
+            expr.key = self.rewrite_expr(expr.key, inner)
+            expr.value = self.rewrite_expr(expr.value, inner)
+            return expr
+        for field_name, val in ast.iter_fields(expr):
+            if isinstance(val, ast.expr):
+                setattr(expr, field_name, self.rewrite_expr(val, bound_set))
+            elif isinstance(val, list):
+                setattr(
+                    expr,
+                    field_name,
+                    [
+                        self.rewrite_expr(v, bound_set) if isinstance(v, ast.expr) else v
+                        for v in val
+                    ],
+                )
+        return expr
+
+    def _rewrite_store_target(self, target: ast.expr) -> ast.expr:
+        if isinstance(target, ast.Subscript):
+            target.value = self.rewrite_expr(target.value)
+            target.slice = self.rewrite_expr(target.slice)
+            return target
+        if isinstance(target, ast.Attribute):
+            target.value = self.rewrite_expr(target.value)
+            return target
+        return target
+
+    def rewrite_stmts(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
+        out: list[ast.stmt] = []
+        for stmt in stmts:
+            out.extend(self._rewrite_stmt(stmt))
+        return out or [ast.Pass()]
+
+    def _rewrite_assign(self, stmt: ast.Assign) -> list[ast.stmt]:
+        if (
+            len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and stmt.targets[0].id not in self.boxed_names
+            and isinstance(stmt.value, ast.Name)
+            and stmt.value.id in self.visible_defs
+        ):
+            target_def = self.visible_defs[stmt.value.id]
+            if self.cap_order[target_def]:
+                fn = _fn_node(target_def)
+                ann = _callable_type_for(fn, self.ctx)
+                lam = self._def_as_value(stmt.value, target_def)
+                return [ast.AnnAssign(stmt.targets[0], ann, lam, simple=1)]
+        stmt.value = self.rewrite_expr(stmt.value)
+        extra: list[ast.stmt] = []
+        new_targets: list[ast.expr] = []
+        for target in stmt.targets:
+            if isinstance(target, ast.Name) and target.id in self.boxed_names:
+                new_targets.append(_box_attr(self.boxed_names[target.id], ast.Store()))
+            elif isinstance(target, ast.Tuple | ast.List):
+                rewritten_t, added = _rewrite_target_with_held(
+                    target, self.boxed_names, self.ctx
+                )
+                new_targets.append(rewritten_t)
+                extra.extend(added)
+            else:
+                new_targets.append(self._rewrite_store_target(target))
+        stmt.targets = new_targets
+        return [stmt, *extra]
+
+    def _rewrite_compound(self, stmt: ast.stmt) -> list[ast.stmt] | None:
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            stmt.iter = self.rewrite_expr(stmt.iter)
+            stmt.target, extra = _rewrite_target_with_held(
+                stmt.target, self.boxed_names, self.ctx
+            )
+            stmt.body = extra + self.rewrite_stmts(stmt.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            return [stmt]
+        if isinstance(stmt, ast.While):
+            stmt.test = self.rewrite_expr(stmt.test)
+            stmt.body = self.rewrite_stmts(stmt.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            return [stmt]
+        if isinstance(stmt, ast.If):
+            stmt.test = self.rewrite_expr(stmt.test)
+            stmt.body = self.rewrite_stmts(stmt.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            return [stmt]
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            extra_with: list[ast.stmt] = []
+            for item in stmt.items:
+                item.context_expr = self.rewrite_expr(item.context_expr)
+                if item.optional_vars is not None:
+                    item.optional_vars, added = _rewrite_target_with_held(
+                        item.optional_vars, self.boxed_names, self.ctx
+                    )
+                    extra_with.extend(added)
+            stmt.body = extra_with + self.rewrite_stmts(stmt.body)
+            return [stmt]
+        if isinstance(stmt, ast.Try):
+            stmt.body = self.rewrite_stmts(stmt.body)
+            for handler in stmt.handlers:
+                extra_exc: list[ast.stmt] = []
+                if handler.name is not None and handler.name in self.boxed_names:
+                    box_name = self.boxed_names[handler.name]
+                    held = self.ctx.new_name("held")
+                    handler.name = held
+                    extra_exc.append(
+                        ast.Assign(
+                            [_box_attr(box_name, ast.Store())],
+                            ast.Name(held, ast.Load()),
+                        )
+                    )
+                handler.body = extra_exc + self.rewrite_stmts(handler.body)
+            if stmt.orelse:
+                stmt.orelse = self.rewrite_stmts(stmt.orelse)
+            if stmt.finalbody:
+                stmt.finalbody = self.rewrite_stmts(stmt.finalbody)
+            return [stmt]
+        return None
+
+    def _rewrite_stmt(self, stmt: ast.stmt) -> list[ast.stmt]:
+        if isinstance(stmt, (ast.Nonlocal, ast.FunctionDef, ast.AsyncFunctionDef)):
+            return []
+        compound = self._rewrite_compound(stmt)
+        if compound is not None:
+            return compound
+        if isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt.target, ast.Name) and stmt.target.id in self.boxed_names:
+                if stmt.value is None:
+                    return []
+                box_name = self.boxed_names[stmt.target.id]
+                return [
+                    ast.Assign(
+                        [_box_attr(box_name, ast.Store())],
+                        self.rewrite_expr(stmt.value),
+                    )
+                ]
+            if stmt.value is not None:
+                stmt.value = self.rewrite_expr(stmt.value)
+            return [stmt]
+        if isinstance(stmt, ast.Assign):
+            return self._rewrite_assign(stmt)
+        if isinstance(stmt, ast.AugAssign):
+            rhs = self.rewrite_expr(stmt.value)
+            if isinstance(stmt.target, ast.Name) and stmt.target.id in self.boxed_names:
+                box_name = self.boxed_names[stmt.target.id]
+                return [
+                    ast.Assign(
+                        [_box_attr(box_name, ast.Store())],
+                        ast.BinOp(_box_attr(box_name, ast.Load()), stmt.op, rhs),
+                    )
+                ]
+            self._rewrite_store_target(stmt.target)
+            stmt.value = rhs
+            return [stmt]
+        if isinstance(stmt, ast.Delete):
+            del_stmts: list[ast.stmt] = []
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id in self.boxed_names:
+                    box_name = self.boxed_names[target.id]
+                    held = self.ctx.new_name("held")
+                    del_stmts.append(
+                        ast.Assign(
+                            [ast.Name(held, ast.Store())],
+                            _box_attr(box_name, ast.Load()),
+                        )
+                    )
+                    del_stmts.append(ast.Delete([ast.Name(held, ast.Del())]))
+                else:
+                    del_stmts.append(ast.Delete([target]))
+            return del_stmts
+        for field_name, val in ast.iter_fields(stmt):
+            if isinstance(val, ast.expr):
+                setattr(stmt, field_name, self.rewrite_expr(val))
+            elif isinstance(val, list):
+                setattr(
+                    stmt,
+                    field_name,
+                    [
+                        self.rewrite_expr(v) if isinstance(v, ast.expr) else v
+                        for v in val
+                    ],
+                )
+        return [stmt]
+
+
+def _visible_defs_for(scope: _Scope) -> dict[str, _Scope]:
+    """Return mapping of nested def names visible from ``scope``."""
+    visible: dict[str, _Scope] = {}
+    chain: list[_Scope] = []
+    cur: _Scope | None = scope
+    while cur is not None:
+        chain.append(cur)
+        cur = cur.parent
+    for anc in reversed(chain):
+        for name, def_scope in anc.nested_defs.items():
+            if name in scope.locals and scope is not anc:
+                continue
+            visible[name] = def_scope
+    return visible
+
+
+def _infer_scope_types_and_returns(
+    root: _Scope,
+    fn_scopes: list[_Scope],
+    nested_fn_scopes: list[_Scope],
+    ctx: Ctx,
+) -> dict[_Scope, dict[str, ast.expr]]:
+    known = (
+        build_known(ctx.module, ctx.enclosing_class)
+        if ctx.module is not None
+        else _Known()
+    )
+    local_known = _Known(
+        returns=dict(known.returns),
+        classes=set(known.classes),
+        names=dict(known.names),
+        fields=dict(known.fields),
+        methods=dict(known.methods),
+        records=known.records,
+    )
+    scope_types: dict[_Scope, dict[str, ast.expr]] = {}
+    for _pass in range(2):
+        for s in fn_scopes:
+            fn = _fn_node(s)
+            outer_types = scope_types.get(s.parent) if s.parent is not None else None
+            scope_types[s] = local_types_of(fn, local_known, outer_types)
+        for s in nested_fn_scopes:
+            fn = _fn_node(s)
+            if fn.returns is None:
+                inferred = (
+                    _infer_yield_return(fn, local_known, scope_types[s], ctx)
+                    if _has_yield_own(fn.body)
+                    else infer_function_return(fn, local_known, scope_types[s])
+                )
+                if inferred is not None:
+                    fn.returns = inferred
+            if fn.returns is not None:
+                local_known.returns[fn.name] = fn.returns
+    for s in nested_fn_scopes:
+        fn = _fn_node(s)
+        if fn.returns is None:
+            ctx.error(
+                fn,
+                f"cannot infer return type of nested function '{fn.name}'; "
+                "add a return type annotation",
+            )
+    _ = root
+    return scope_types
+
+
+def _select_boxed_vars(
+    scopes: list[_Scope],
+    var_caps: dict[_Scope, set[tuple[_Scope, str]]],
+    scope_types: dict[_Scope, dict[str, ast.expr]],
+    ctx: Ctx,
+) -> dict[tuple[_Scope, str], tuple[str, str]]:
+    captured_by: dict[tuple[_Scope, str], list[_Scope]] = {}
+    for s in scopes:
+        for cap in var_caps[s]:
+            captured_by.setdefault(cap, []).append(s)
+
+    boxed_all: dict[tuple[_Scope, str], tuple[str, str]] = {}
+    for (owner, var), users in captured_by.items():
+        var_type = scope_types.get(owner, {}).get(var)
+        needs_box = (
+            any(var in u.nonlocals for u in users)
+            or owner.assigned_count.get(var, 0) > 1
+            or (var in owner.params and owner.assigned_count.get(var, 0) >= 1)
+            or var in owner.assigned_in_loop
+            or var in owner.assigned_after_def
+            or (
+                var_type is not None
+                and _is_list_type(var_type)
+                and (
+                    var in owner.list_mutated
+                    or any(var in u.list_mutated for u in users)
+                )
+            )
+        )
+        if not needs_box:
+            continue
+        if var_type is None:
+            ctx.error(
+                owner.node,
+                f"cannot infer type of captured variable '{var}'; "
+                f"add a type annotation like '{var}: T = ...'",
+            )
+        field_type = _box_field_type(var_type)
+        box_cls = _get_or_create_box_class(field_type, owner.node, ctx)
+        box_name = ctx.new_name(f"box_{var}")
+        boxed_all[(owner, var)] = (box_name, box_cls)
+    return boxed_all
+
+
+def lower_closure_root(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Hoist nested functions and box mutable/nonlocal/late-bound captures."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node
+
+    root = _Scope(node, None)
+    _scan_stmts(root, node.body, in_loop=False, seen_def=False, ctx=ctx)
+    scopes = _all_scopes(root)
+    var_caps, _ = _resolve_captures(scopes)
+
+    fn_scopes = [
+        s for s in scopes if isinstance(s.node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    nested_fn_scopes = [s for s in fn_scopes if s is not root]
+    for s in nested_fn_scopes:
+        s.hoisted_name = ctx.new_name(f"{node.name}_{_fn_node(s).name}")
+
+    scope_types = _infer_scope_types_and_returns(root, fn_scopes, nested_fn_scopes, ctx)
+    boxed_all = _select_boxed_vars(scopes, var_caps, scope_types, ctx)
+    cap_order: dict[_Scope, list[tuple[_Scope, str]]] = {
+        s: sorted(var_caps[s], key=lambda item: (item[0].depth, item[1]))
+        for s in fn_scopes
+    }
+
+    scope_param_names: dict[_Scope, dict[tuple[_Scope, str], str]] = {root: {}}
+    extra_params: dict[_Scope, list[ast.arg]] = {root: []}
+    for s in nested_fn_scopes:
+        fn = _fn_node(s)
+        own_params = set(s.params)
+        param_map: dict[tuple[_Scope, str], str] = {}
+        added: list[ast.arg] = []
+        for owner, var in cap_order[s]:
+            if (owner, var) in boxed_all:
+                box_name, box_cls = boxed_all[(owner, var)]
+                param_map[(owner, var)] = box_name
+                added.append(
+                    ast.arg(arg=box_name, annotation=ast.Name(box_cls, ast.Load()))
+                )
+            else:
+                cap_type = scope_types.get(owner, {}).get(var)
+                if cap_type is None:
+                    ctx.error(
+                        fn,
+                        f"cannot infer type of captured variable '{var}'; "
+                        f"add a type annotation like '{var}: T = ...'",
+                    )
+                pname = (
+                    ctx.new_name("self")
+                    if var == "self"
+                    else (ctx.new_name(var) if var in own_params else var)
+                )
+                param_map[(owner, var)] = pname
+                added.append(
+                    ast.arg(arg=pname, annotation=_normalize_param_type(cap_type))
+                )
+        scope_param_names[s] = param_map
+        extra_params[s] = added
+
+    for s in [*nested_fn_scopes, root]:
+        fn = _fn_node(s)
+        boxed_names = {
+            var: box_name
+            for (owner, var), (box_name, _) in boxed_all.items()
+            if owner is s or (owner, var) in var_caps[s]
+        }
+        renames = {
+            var: pname
+            for (owner, var), pname in scope_param_names[s].items()
+            if (owner, var) not in boxed_all and pname != var
+        }
+        rewriter = _ClosureRewriter(
+            s,
+            boxed_names=boxed_names,
+            renames=renames,
+            visible_defs=_visible_defs_for(s),
+            cap_order=cap_order,
+            boxed_all=boxed_all,
+            scope_param_names=scope_param_names,
+            ctx=ctx,
+        )
+        new_body = rewriter.rewrite_stmts(fn.body)
+        prologue: list[ast.stmt] = []
+        for (owner, var), (box_name, box_cls) in boxed_all.items():
+            if owner is not s:
+                continue
+            prologue.append(
+                ast.Assign(
+                    [ast.Name(box_name, ast.Store())],
+                    ast.Call(ast.Name(box_cls, ast.Load()), [], []),
+                )
+            )
+            if var in s.params:
+                prologue.append(
+                    ast.Assign(
+                        [_box_attr(box_name, ast.Store())],
+                        ast.Name(var, ast.Load()),
+                    )
+                )
+        fn.body = prologue + new_body
+
+    for s in nested_fn_scopes:
+        fn = _fn_node(s)
+        fn.name = s.hoisted_name
+        fn.args.args = extra_params[s] + fn.args.args
+        ast.fix_missing_locations(ast.copy_location(fn, fn))
+        ctx.add_top_level(fn)
+
+    ast.fix_missing_locations(ast.copy_location(node, node))
+    return node

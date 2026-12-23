@@ -309,17 +309,11 @@ def _walk_assignments(
         _note_targets(node.target, in_loop=in_loop, counts=counts, looped=looped)
         _walk_assignments(node.value, in_loop=in_loop, counts=counts, looped=looped)
         return
+    if isinstance(node, ast.If | ast.Try):
+        _walk_branch_assignments(node, in_loop=in_loop, counts=counts, looped=looped)
+        return
     if isinstance(node, ast.With):
-        for item in node.items:
-            if item.optional_vars is not None:
-                _note_targets(
-                    item.optional_vars, in_loop=in_loop, counts=counts, looped=looped
-                )
-            _walk_assignments(
-                item.context_expr, in_loop=in_loop, counts=counts, looped=looped
-            )
-        for child in node.body:
-            _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
+        _walk_with_assignments(node, in_loop=in_loop, counts=counts, looped=looped)
         return
     if isinstance(node, ast.ExceptHandler):
         if isinstance(node.name, str):
@@ -328,6 +322,54 @@ def _walk_assignments(
             _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
         return
     for child in ast.iter_child_nodes(node):
+        _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
+
+
+def _walk_branch_assignments(
+    node: ast.If | ast.Try,
+    *,
+    in_loop: bool,
+    counts: dict[str, int],
+    looped: set[str],
+) -> None:
+    if isinstance(node, ast.If):
+        _walk_assignments(node.test, in_loop=in_loop, counts=counts, looped=looped)
+        branches: list[list[ast.AST]] = [list(node.body), list(node.orelse)]
+        tail: list[ast.AST] = []
+    else:
+        branches = [[*node.body, *node.orelse], *([h] for h in node.handlers)]
+        tail = list(node.finalbody)
+    base = dict(counts)
+    merged = dict(base)
+    for branch in branches:
+        counts.clear()
+        counts.update(base)
+        for child in branch:
+            _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
+        for name, count in counts.items():
+            merged[name] = max(merged.get(name, 0), count)
+    counts.clear()
+    counts.update(merged)
+    for child in tail:
+        _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
+
+
+def _walk_with_assignments(
+    node: ast.With,
+    *,
+    in_loop: bool,
+    counts: dict[str, int],
+    looped: set[str],
+) -> None:
+    for item in node.items:
+        if item.optional_vars is not None:
+            _note_targets(
+                item.optional_vars, in_loop=in_loop, counts=counts, looped=looped
+            )
+        _walk_assignments(
+            item.context_expr, in_loop=in_loop, counts=counts, looped=looped
+        )
+    for child in node.body:
         _walk_assignments(child, in_loop=in_loop, counts=counts, looped=looped)
 
 
