@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
@@ -15,14 +15,56 @@ from Py2APK.compiler_j.types import JasminCompilerError
 _STMT_LIST_FIELDS = frozenset({"body", "orelse", "finalbody"})
 
 
+def _module_has_import(tree: ast.Module | None, module: str, name: str) -> bool:
+    if tree is None:
+        return False
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.ImportFrom)
+            and stmt.module == module
+            and any(alias.name == name and alias.asname is None for alias in stmt.names)
+        ):
+            return True
+    return False
+
+
 @dataclass
 class Ctx:
     """State shared with AST processors during pass 2."""
 
     source: Path | None = None
+    module: ast.Module | None = None
     in_async_function: bool = False
+    enclosing_class: ast.ClassDef | None = None
+    func_stack: list[ast.FunctionDef | ast.AsyncFunctionDef] = field(
+        default_factory=list
+    )
+    parents: list[tuple[ast.AST, str]] = field(default_factory=list)
     processor: str = ""
     _counter: int = 0
+    _added_top_level: list[ast.stmt] = field(default_factory=list)
+    _added_imports: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def enclosing_function(self) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        """Return the innermost enclosing function, or ``None`` at module scope."""
+        return self.func_stack[-1] if self.func_stack else None
+
+    @property
+    def parent(self) -> tuple[ast.AST, str] | None:
+        """Return ``(parent_node, field_name)`` for the current node."""
+        return self.parents[-1] if self.parents else None
+
+    def add_top_level(self, stmt: ast.stmt) -> None:
+        """Queue ``stmt`` to be appended to the module after the pass-2 walk."""
+        self._added_top_level.append(stmt)
+
+    def ensure_import(self, module: str, name: str) -> None:
+        """Queue ``from <module> import <name>`` if not already in the module."""
+        key = (module, name)
+        if key in self._added_imports or _module_has_import(self.module, module, name):
+            return
+        self._added_imports.append(key)
 
     def new_name(self, prefix: str = "held") -> str:
         """Return a fresh synthetic name that no user can write."""
@@ -131,19 +173,27 @@ def _visit_children(
     ctx: Ctx,
 ) -> None:
     """Visit all child nodes of ``node`` before running processors on it."""
-    for field in node._fields:
-        value = getattr(node, field)
+    for field_name in node._fields:
+        value = getattr(node, field_name)
         if isinstance(value, ast.AST):
-            lowered = _visit_node(value, active, ctx, in_stmt_list=False)
+            ctx.parents.append((node, field_name))
+            try:
+                lowered = _visit_node(value, active, ctx, in_stmt_list=False)
+            finally:
+                ctx.parents.pop()
             if lowered is not value:
-                setattr(node, field, lowered)
+                setattr(node, field_name, lowered)
             continue
         if not isinstance(value, list):
             continue
-        if field in _STMT_LIST_FIELDS:
-            setattr(node, field, _visit_stmt_list(value, active, ctx))
-        else:
-            _visit_expr_list(value, active, ctx)
+        ctx.parents.append((node, field_name))
+        try:
+            if field_name in _STMT_LIST_FIELDS:
+                setattr(node, field_name, _visit_stmt_list(value, active, ctx))
+            else:
+                _visit_expr_list(value, active, ctx)
+        finally:
+            ctx.parents.pop()
 
 
 def _apply_processors(
@@ -180,17 +230,67 @@ def _visit_node(
     *,
     in_stmt_list: bool,
 ) -> ast.AST | list[ast.stmt]:
-    """Walk ``node`` children-first, maintaining ``in_async_function``."""
+    """Walk ``node`` children-first, maintaining enclosing scope state."""
     if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
         prev_async = ctx.in_async_function
         ctx.in_async_function = isinstance(node, ast.AsyncFunctionDef)
+        ctx.func_stack.append(node)
         try:
             _visit_children(node, active, ctx)
         finally:
+            ctx.func_stack.pop()
             ctx.in_async_function = prev_async
+    elif isinstance(node, ast.ClassDef):
+        prev_class = ctx.enclosing_class
+        ctx.enclosing_class = node
+        try:
+            _visit_children(node, active, ctx)
+        finally:
+            ctx.enclosing_class = prev_class
     else:
         _visit_children(node, active, ctx)
     return _apply_processors(node, active, ctx, in_stmt_list=in_stmt_list)
+
+
+def _import_insert_index(body: list[ast.stmt]) -> int:
+    idx = 0
+    if idx < len(body):
+        first = body[idx]
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            idx += 1
+    while idx < len(body):
+        stmt = body[idx]
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            idx += 1
+        else:
+            break
+    return idx
+
+
+def _flush_added(tree: ast.Module, ctx: Ctx, *, run_facts: bool) -> None:
+    if ctx._added_imports:
+        pos = _import_insert_index(tree.body)
+        origin: ast.AST = tree.body[0] if tree.body else tree
+        imports: list[ast.stmt] = []
+        for module, name in ctx._added_imports:
+            imp = ast.ImportFrom(module=module, names=[ast.alias(name=name)], level=0)
+            ast.fix_missing_locations(ast.copy_location(imp, origin))
+            imports.append(imp)
+        tree.body[pos:pos] = imports
+    for stmt in ctx._added_top_level:
+        tree.body.append(stmt)
+        if not run_facts:
+            continue
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+            _facts.collect_function_facts(stmt, ctx)
+        elif isinstance(stmt, ast.ClassDef):
+            for member in stmt.body:
+                if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef):
+                    _facts.collect_function_facts(member, ctx)
 
 
 def run_pass2(
@@ -202,8 +302,9 @@ def run_pass2(
     """Run pass 2 (one children-first walk) over ``tree``."""
     skip = _DISABLED | set(disabled)
     active = tuple(proc for proc in _PROCESSORS if proc.name not in skip)
-    ctx = Ctx(source=source)
+    ctx = Ctx(source=source, module=tree)
     _visit_node(tree, active, ctx, in_stmt_list=False)
+    _flush_added(tree, ctx, run_facts="function_facts" not in skip)
     return tree
 
 
@@ -221,6 +322,7 @@ def lower(
 # --- Processor registration (order here is execution order on one node) ---
 
 from Py2APK.compiler_j.passes import calls as _calls  # noqa: E402
+from Py2APK.compiler_j.passes import closures as _closures  # noqa: E402
 from Py2APK.compiler_j.passes import facts as _facts  # noqa: E402
 from Py2APK.compiler_j.passes import statements as _statements  # noqa: E402
 from Py2APK.compiler_j.passes import sugar as _sugar  # noqa: E402
@@ -266,6 +368,12 @@ register_processor(
 )
 register_processor(
     "reads_all_items", _calls.is_reads_all_items, _calls.lower_reads_all_items
+)
+register_processor(
+    "genexpr_value", _closures.is_genexpr_value, _closures.lower_genexpr_value
+)
+register_processor(
+    "enumerate_value", _closures.is_enumerate_value, _closures.lower_enumerate_value
 )
 register_processor(
     "function_facts", _facts.is_function_facts, _facts.collect_function_facts

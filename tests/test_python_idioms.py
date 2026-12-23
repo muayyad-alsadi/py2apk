@@ -629,10 +629,6 @@ _REJECTED = (
         "enumerate() needs two names",
     ),
     (
-        "def f(x: list[int]) -> None:\n    a = (i for i in x)\n",
-        "a generator expression is only supported in",
-    ),
-    (
         "def f(x: list[int]) -> None:\n    a = [i for i in x]\n    print(i)\n",
         "unknown local 'i'",
     ),

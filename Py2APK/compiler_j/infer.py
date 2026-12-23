@@ -104,6 +104,18 @@ def _subscript(name: str, items: list[ast.expr], origin: ast.AST) -> ast.expr:
     return ast.fix_missing_locations(ast.copy_location(made, origin))
 
 
+def _subscript_parts(node: ast.expr) -> tuple[str, list[ast.expr]] | None:
+    if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
+        return None
+    if isinstance(node.slice, ast.Tuple):
+        return node.value.id, list(node.slice.elts)
+    return node.value.id, [node.slice]
+
+
+def _is_ellipsis(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and node.value is Ellipsis
+
+
 def _text(node: ast.expr) -> str:
     return ast.unparse(node)
 
@@ -230,18 +242,207 @@ class _Reader:
     def _await(self, node: ast.Await) -> ast.expr | None:
         return self.type_of(node.value)
 
+    def _subscript(self, node: ast.Subscript) -> ast.expr | None:
+        receiver = self.type_of(node.value)
+        if receiver is None:
+            return None
+        text = _text(receiver)
+        if isinstance(node.slice, ast.Slice):
+            if text in {"str", "bytes"}:
+                return receiver
+            parts = _subscript_parts(receiver)
+            if parts is not None and parts[0] in {"list", GROWN_LIST, "tuple"}:
+                return receiver
+            return None
+        if text == "str":
+            return _named("str", node)
+        if text == "bytes":
+            return _named("int", node)
+        parts = _subscript_parts(receiver)
+        if parts is None:
+            return None
+        head, args = parts
+        if head in {"list", GROWN_LIST} and len(args) == 1:
+            return args[0]
+        if head == "dict" and len(args) == 2:
+            return args[1]
+        if head == "tuple" and args:
+            if len(args) == 2 and _is_ellipsis(args[1]):
+                return args[0]
+            if (
+                isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, int)
+                and not isinstance(node.slice.value, bool)
+            ):
+                idx = node.slice.value
+                if -len(args) <= idx < len(args):
+                    return args[idx]
+            return _join_all(list(args))
+        return None
+
+    def _comp_reader(self, generators: list[ast.comprehension]) -> _Reader:
+        child = dict(self.local)
+        unclear: set[str] = set()
+        for gen in generators:
+            elem = _Reader(self.known, child).iter_element_type(gen.iter)
+            _bind_target(gen.target, elem, child, unclear)
+        return _Reader(self.known, child)
+
+    def _listcomp(self, node: ast.ListComp) -> ast.expr | None:
+        item = self._comp_reader(node.generators).type_of(node.elt)
+        return None if item is None else _subscript("list", [item], node)
+
+    def _setcomp(self, node: ast.SetComp) -> ast.expr | None:
+        item = self._comp_reader(node.generators).type_of(node.elt)
+        return None if item is None else _subscript("set", [item], node)
+
+    def _dictcomp(self, node: ast.DictComp) -> ast.expr | None:
+        reader = self._comp_reader(node.generators)
+        key = reader.type_of(node.key)
+        value = reader.type_of(node.value)
+        if key is None or value is None:
+            return None
+        return _subscript("dict", [key, value], node)
+
+    def _generatorexp(self, node: ast.GeneratorExp) -> ast.expr | None:
+        item = self._comp_reader(node.generators).type_of(node.elt)
+        return None if item is None else _subscript("Iterator", [item], node)
+
+    def _iter_call_element(self, node: ast.Call) -> ast.expr | None:
+        if isinstance(node.func, ast.Name):
+            name = node.func.id
+            if name == "range":
+                return _named("int", node)
+            if name == "enumerate" and node.args:
+                elem = self.iter_element_type(node.args[0])
+                if elem is None:
+                    return None
+                return _subscript("tuple", [_named("int", node), elem], node)
+            if name == "reversed" and node.args:
+                return self.iter_element_type(node.args[0])
+            if name == "filter" and len(node.args) >= 2:
+                return self.iter_element_type(node.args[1])
+            if name == "zip" and node.args:
+                elems = [self.iter_element_type(arg) for arg in node.args]
+                found = [e for e in elems if e is not None]
+                return (
+                    _subscript("tuple", found, node)
+                    if len(found) == len(elems)
+                    else None
+                )
+            if name == "map" and len(node.args) >= 2 and isinstance(node.args[0], ast.Name):
+                return self._called_name(node.args[0])
+            return None
+        if not isinstance(node.func, ast.Attribute) or node.args or node.keywords:
+            return None
+        rec = self.type_of(node.func.value)
+        parts = None if rec is None else _subscript_parts(rec)
+        if parts is None or parts[0] != "dict" or len(parts[1]) != 2:
+            return None
+        key, value = parts[1]
+        if node.func.attr == "keys":
+            return key
+        if node.func.attr == "values":
+            return value
+        if node.func.attr == "items":
+            return _subscript("tuple", [key, value], node)
+        return None
+
+    def iter_element_type(self, node: ast.expr) -> ast.expr | None:
+        """Return the element type yielded when iterating over ``node``."""
+        if isinstance(node, ast.Call):
+            found = self._iter_call_element(node)
+            if found is not None:
+                return found
+        seq = self.type_of(node)
+        if seq is None:
+            return None
+        text = _text(seq)
+        if text == "str":
+            return _named("str", node)
+        if text == "bytes":
+            return _named("int", node)
+        parts = _subscript_parts(seq)
+        if parts is None:
+            return None
+        head, args = parts
+        if head in {"list", GROWN_LIST, "set", "Iterator", "Iterable", "Sequence"}:
+            return args[0] if len(args) == 1 else None
+        if head == "Generator" and args:
+            return args[0]
+        if head == "dict" and len(args) == 2:
+            return args[0]
+        if head == "tuple" and args:
+            if len(args) == 2 and _is_ellipsis(args[1]):
+                return args[0]
+            return _join_all(list(args))
+        return None
+
     def _call(self, node: ast.Call) -> ast.expr | None:
         func = node.func
         if isinstance(func, ast.Name):
-            return self._called_name(func)
+            return self._call_builtin_or_name(node, func)
         if not isinstance(func, ast.Attribute):
             return None
         if isinstance(func.value, ast.Name) and func.value.id == "self":
             return self.known.methods.get(func.attr)
         receiver = self.type_of(func.value)
-        if receiver is not None and _text(receiver) == "str":
-            return _named("str", node) if func.attr in _STR_RESULTS else None
+        if receiver is None:
+            return None
+        if _text(receiver) == "str":
+            if func.attr in _STR_RESULTS:
+                return _named("str", node)
+            if func.attr == "split":
+                return _subscript("list", [_named("str", node)], node)
+            return None
+        parts = _subscript_parts(receiver)
+        if parts is not None and parts[0] == "dict" and len(parts[1]) == 2:
+            val = parts[1][1]
+            if func.attr == "get":
+                if len(node.args) >= 2:
+                    return _join(val, self.type_of(node.args[1]))
+                if len(node.args) == 1:
+                    return _optional(val)
+            if func.attr == "pop":
+                if len(node.args) >= 2:
+                    return _join(val, self.type_of(node.args[1]))
+                if len(node.args) == 1:
+                    return val
+        if (
+            parts is not None
+            and parts[0] in {"list", GROWN_LIST}
+            and len(parts[1]) == 1
+            and func.attr == "pop"
+        ):
+            return parts[1][0]
         return None
+
+    def _call_builtin_or_name(self, node: ast.Call, func: ast.Name) -> ast.expr | None:
+        name = func.id
+        if name in {"max", "min"} and node.args:
+            if len(node.args) == 1:
+                elem = self.iter_element_type(node.args[0])
+                default = next(
+                    (kw.value for kw in node.keywords if kw.arg == "default"), None
+                )
+                return elem if default is None else _join(elem, self.type_of(default))
+            return _join_all([self.type_of(arg) for arg in node.args])
+        if name in {"sorted", "list"} and len(node.args) == 1:
+            elem = self.iter_element_type(node.args[0])
+            return None if elem is None else _subscript("list", [elem], node)
+        if name == "set" and len(node.args) == 1:
+            elem = self.iter_element_type(node.args[0])
+            return None if elem is None else _subscript("set", [elem], node)
+        if name == "sum" and 1 <= len(node.args) <= 2:
+            elem = self.iter_element_type(node.args[0])
+            if len(node.args) == 2:
+                return _join(elem, self.type_of(node.args[1]))
+            return elem
+        if name == "abs" and len(node.args) == 1:
+            return self.type_of(node.args[0])
+        if name in {"any", "all", "isinstance", "callable"}:
+            return _named("bool", node)
+        return self._called_name(func)
 
     def _called_name(self, func: ast.Name) -> ast.expr | None:
         if func.id in self.known.classes:
@@ -278,27 +479,88 @@ def _parameters(node: _Function, known: _Known) -> _Types:
     }
 
 
-def _local_types(node: _Function, known: _Known) -> _Types:
+def _bind_name(
+    name: str, kind: ast.expr | None, types: _Types, unclear: set[str]
+) -> None:
+    if name in unclear:
+        return
+    if name in types:
+        kind = _join(types[name], kind)
+    if kind is None:
+        unclear.add(name)
+        types.pop(name, None)
+        return
+    types[name] = kind
+
+
+def _bind_target(
+    target: ast.expr, kind: ast.expr | None, types: _Types, unclear: set[str]
+) -> None:
+    if isinstance(target, ast.Name):
+        _bind_name(target.id, kind, types, unclear)
+        return
+    if not isinstance(target, ast.Tuple | ast.List):
+        return
+    if kind is None:
+        for elt in target.elts:
+            _bind_target(elt, None, types, unclear)
+        return
+    parts = _subscript_parts(kind)
+    if parts is not None and parts[0] == "tuple":
+        args = parts[1]
+        if len(args) == 2 and _is_ellipsis(args[1]):
+            for elt in target.elts:
+                _bind_target(elt, args[0], types, unclear)
+            return
+        if len(args) == len(target.elts):
+            for elt, arg in zip(target.elts, args, strict=True):
+                _bind_target(elt, arg, types, unclear)
+            return
+    if parts is not None and parts[0] in {"list", GROWN_LIST} and len(parts[1]) == 1:
+        for elt in target.elts:
+            _bind_target(elt, parts[1][0], types, unclear)
+        return
+    if _text(kind) == "str":
+        for elt in target.elts:
+            _bind_target(elt, _named("str", target), types, unclear)
+        return
+    for elt in target.elts:
+        _bind_target(elt, None, types, unclear)
+
+
+def _local_types(
+    node: _Function, known: _Known, outer: _Types | None = None
+) -> _Types:
     """Return the types of the names that have one clear type."""
-    types = _parameters(node, known)
+    types: _Types = dict(outer) if outer else {}
+    types.update(_parameters(node, known))
+    args = node.args.posonlyargs + node.args.args
+    if "self" in known.names and "self" not in types and args and args[0].arg == "self":
+        types["self"] = known.names["self"]
     unclear: set[str] = set()
     for item in _own_nodes(node.body):
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
             types[item.target.id] = item.annotation
+            unclear.discard(item.target.id)
             continue
-        if not isinstance(item, ast.Assign):
-            continue
-        for target in item.targets:
-            if not isinstance(target, ast.Name) or target.id in unclear:
-                continue
+        if isinstance(item, ast.Assign):
             kind = _Reader(known, types).type_of(item.value)
-            if target.id in types:
-                kind = _join(types[target.id], kind)
-            if kind is None:
-                unclear.add(target.id)
-                types.pop(target.id, None)
-                continue
-            types[target.id] = kind
+            for target in item.targets:
+                _bind_target(target, kind, types, unclear)
+            continue
+        if isinstance(item, ast.For | ast.AsyncFor):
+            elem = _Reader(known, types).iter_element_type(item.iter)
+            _bind_target(item.target, elem, types, unclear)
+            continue
+        if isinstance(item, ast.With | ast.AsyncWith):
+            for witem in item.items:
+                if witem.optional_vars is not None:
+                    kind = _Reader(known, types).type_of(witem.context_expr)
+                    _bind_target(witem.optional_vars, kind, types, unclear)
+            continue
+        if isinstance(item, ast.ExceptHandler) and item.name:
+            exc_type = item.type if isinstance(item.type, ast.Name) else None
+            _bind_name(item.name, exc_type, types, unclear)
     return types
 
 
@@ -721,3 +983,73 @@ def infer_types(tree: ast.Module) -> ast.Module:
         _add_constructor(item, classes, imported)
         _mark_grown(item, grown)
     return tree
+
+
+def build_known(
+    tree: ast.Module, enclosing_class: ast.ClassDef | None = None
+) -> _Known:
+    """Build a module-level ``_Known`` table for pass-2 type queries."""
+    known = _Known(classes=_imported_classes(tree), records=_record_names(tree))
+    known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
+    known.names = {
+        item.target.id: item.annotation
+        for item in tree.body
+        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+    }
+    known.returns = {
+        item.name: item.returns
+        for item in tree.body
+        if isinstance(item, _Function) and item.returns is not None
+    }
+    if enclosing_class is not None:
+        known.names = {
+            **known.names,
+            "self": _named(enclosing_class.name, enclosing_class),
+        }
+        known.fields = _declared_fields(enclosing_class)
+        known.methods = _method_returns(enclosing_class)
+    return known
+
+
+def local_types_of(
+    node: _Function, known: _Known, outer: _Types | None = None
+) -> _Types:
+    """Return inferred local types for ``node`` given ``known`` and ``outer``."""
+    return _local_types(node, known, outer)
+
+
+def expr_type_of(
+    node: ast.expr, known: _Known, local: _Types
+) -> ast.expr | None:
+    """Return the inferred type expression of ``node``, or ``None``."""
+    return _Reader(known, local).type_of(node)
+
+
+def iter_elem_type_of(
+    node: ast.expr, known: _Known, local: _Types
+) -> ast.expr | None:
+    """Return the inferred element type yielded by iterating ``node``."""
+    return _Reader(known, local).iter_element_type(node)
+
+
+def infer_function_return(
+    node: _Function, known: _Known, outer: _Types | None = None
+) -> ast.expr | None:
+    """Return the inferred return type of ``node`` without mutating it."""
+    if node.returns is not None:
+        return node.returns
+    types = _local_types(node, known, outer)
+    values: list[ast.expr | None] = []
+    for item in _own_nodes(node.body):
+        if isinstance(item, ast.Yield | ast.YieldFrom):
+            return None
+        if isinstance(item, ast.Return):
+            values.append(item.value)
+    if all(value is None for value in values) or node.name == "__init__":
+        return _none(node)
+    reader = _Reader(known, types)
+    kinds = [
+        _none(node) if value is None else reader.type_of(value) for value in values
+    ]
+    result = _join_all(kinds)
+    return None if result is None or _is_none(result) else result
