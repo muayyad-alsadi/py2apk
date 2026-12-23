@@ -1,7 +1,8 @@
-"""Sync helpers from ``contextlib``.
+"""Context helpers from ``contextlib``.
 
 ``@contextmanager`` is a marker. The compiler rewrites one ``yield`` into
 ``__enter__`` and ``__exit__``. ``suppress`` is recognized at ``with``.
+``nullcontext`` supports both ``with`` and ``async with``.
 """
 
 from java.lang import AutoCloseable, Object, Throwable
@@ -36,3 +37,14 @@ class nullcontext:
 
     def __exit__(self, exc_type: Throwable, exc_value: Throwable, traceback: Throwable) -> bool:
         return False
+
+    async def __aenter__(self) -> Object:
+        return self.value
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> None:
+        return

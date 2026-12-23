@@ -84,6 +84,7 @@ class _Known:
     fields: _Types = field(default_factory=dict)
     methods: dict[str, ast.expr] = field(default_factory=dict)
     records: frozenset[str] = frozenset()
+    class_methods: dict[str, _Types] = field(default_factory=dict)
 
 
 def _named(name: str, origin: ast.AST) -> ast.expr:
@@ -389,6 +390,9 @@ class _Reader:
         receiver = self.type_of(func.value)
         if receiver is None:
             return None
+        methods = self.known.class_methods.get(_text(receiver))
+        if methods is not None:
+            return methods.get(func.attr)
         if _text(receiver) == "str":
             if func.attr in _STR_RESULTS:
                 return _named("str", node)
@@ -528,6 +532,19 @@ def _bind_target(
         _bind_target(elt, None, types, unclear)
 
 
+def _entered_type(
+    context: ast.expr, known: _Known, types: _Types, *, is_async: bool
+) -> ast.expr | None:
+    """Return the type that a ``with`` binds to its target, or ``None``."""
+    manager = _Reader(known, types).type_of(context)
+    if manager is None:
+        return None
+    methods = known.class_methods.get(_text(manager))
+    if methods is None:
+        return None
+    return methods.get("__aenter__" if is_async else "__enter__")
+
+
 def _local_types(
     node: _Function, known: _Known, outer: _Types | None = None
 ) -> _Types:
@@ -555,7 +572,12 @@ def _local_types(
         if isinstance(item, ast.With | ast.AsyncWith):
             for witem in item.items:
                 if witem.optional_vars is not None:
-                    kind = _Reader(known, types).type_of(witem.context_expr)
+                    kind = _entered_type(
+                        witem.context_expr,
+                        known,
+                        types,
+                        is_async=isinstance(item, ast.AsyncWith),
+                    )
                     _bind_target(witem.optional_vars, kind, types, unclear)
             continue
         if isinstance(item, ast.NamedExpr):
@@ -919,6 +941,7 @@ def _method_returns(node: ast.ClassDef) -> dict[str, ast.expr]:
 def _infer_class(node: ast.ClassDef, known: _Known) -> None:
     names = {**known.names, "self": _named(node.name, node)}
     own = _Known(known.returns, known.classes, names)
+    own.class_methods = known.class_methods
     record = _is_dataclass(node, known)
     if record:
         _complete_dataclass(node)
@@ -931,6 +954,7 @@ def _infer_class(node: ast.ClassDef, known: _Known) -> None:
             if isinstance(item, _Function):
                 _write_return(item, own)
         own.methods = _method_returns(node)
+        known.class_methods[node.name] = dict(own.methods)
         for item in node.body:
             if not isinstance(item, _Function) or method_kind(item) != "property":
                 continue
@@ -978,6 +1002,11 @@ def infer_types(tree: ast.Module) -> ast.Module:
     setattr(tree, _GLOBAL_NAMES_ATTR, _collect_global_names(tree))
     known = _Known(classes=_imported_classes(tree), records=_record_names(tree))
     known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
+    known.class_methods = {
+        item.name: _method_returns(item)
+        for item in tree.body
+        if isinstance(item, ast.ClassDef)
+    }
     for index, item in enumerate(tree.body):
         if not isinstance(item, ast.Assign) or not is_constant_value(item.value):
             continue
@@ -1017,6 +1046,11 @@ def build_known(
     """Build a module-level ``_Known`` table for pass-2 type queries."""
     known = _Known(classes=_imported_classes(tree), records=_record_names(tree))
     known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
+    known.class_methods = {
+        item.name: _method_returns(item)
+        for item in tree.body
+        if isinstance(item, ast.ClassDef)
+    }
     known.names = {
         item.target.id: item.annotation
         for item in tree.body
@@ -1034,6 +1068,7 @@ def build_known(
         }
         known.fields = _declared_fields(enclosing_class)
         known.methods = _method_returns(enclosing_class)
+        known.class_methods[enclosing_class.name] = dict(known.methods)
     return known
 
 

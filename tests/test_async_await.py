@@ -2,27 +2,22 @@
 
 from __future__ import annotations
 
-import io
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 
 from _compile_helpers import (
-    _alias_catalog,
     _assert_checkcast_before_unbox,
     _assert_positive_compile_cases,
     _assert_rejected_compile_cases,
     _compile_and_assemble,
     _compiled_host_output,
+    _compiled_project_outputs,
     _compiled_with_stdlib_outputs,
-    _promise_catalog,
     _run_verified_class,
 )
 from test_print_call_and_bytes_text import _find_jvm_tools
-
-from Py2APK.cli_compile import compile_project
 
 _LOWER_SOURCE = """\
 from py2apk import Promise
@@ -258,11 +253,98 @@ _REJECTED_CASES = {
         "        pass\n",
         "async for is only supported inside async def",
     ),
-    "async_with": (
+}
+
+_ASYNC_WITH_REJECTED_CASES = {
+    "async_with_missing_enter": (
+        "class Gate:\n"
+        "    def __exit__(self, exc_type: BaseException | None, "
+        "exc_value: BaseException | None, traceback: object) -> bool:\n"
+        "        return False\n\n"
         "async def f() -> None:\n"
-        "    async with resource():\n"
+        "    async with Gate():\n"
         "        pass\n",
-        "unsupported statement AsyncWith",
+        "requires __aenter__",
+    ),
+    "async_with_missing_exit": (
+        "class Gate:\n"
+        "    async def __aenter__(self) -> int:\n"
+        "        return 1\n\n"
+        "async def f() -> None:\n"
+        "    async with Gate():\n"
+        "        pass\n",
+        "requires __aexit__",
+    ),
+    "async_with_sync_enter": (
+        "class Gate:\n"
+        "    def __aenter__(self) -> int:\n"
+        "        return 1\n"
+        "    async def __aexit__(self, exc_type: BaseException | None, "
+        "exc_value: BaseException | None, traceback: object) -> bool:\n"
+        "        return False\n\n"
+        "async def f() -> None:\n"
+        "    async with Gate():\n"
+        "        pass\n",
+        "requires async def __aenter__",
+    ),
+    "async_with_arity": (
+        "class Gate:\n"
+        "    async def __aenter__(self, extra: int) -> int:\n"
+        "        return 1\n"
+        "    async def __aexit__(self, exc_type: BaseException | None, "
+        "exc_value: BaseException | None, traceback: object) -> bool:\n"
+        "        return False\n\n"
+        "async def f() -> None:\n"
+        "    async with Gate():\n"
+        "        pass\n",
+        "requires async def __aenter__",
+    ),
+    "async_with_exit_arity": (
+        "class Gate:\n"
+        "    async def __aenter__(self) -> int:\n"
+        "        return 1\n"
+        "    async def __aexit__(self, exc_type: BaseException | None, "
+        "exc_value: BaseException | None) -> bool:\n"
+        "        return False\n\n"
+        "async def f() -> None:\n"
+        "    async with Gate():\n"
+        "        pass\n",
+        "__aexit__",
+    ),
+    "async_with_sync_only": (
+        "class Gate:\n"
+        "    def __enter__(self) -> int:\n"
+        "        return 1\n"
+        "    def __exit__(self, exc_type: BaseException | None, "
+        "exc_value: BaseException | None, traceback: object) -> bool:\n"
+        "        return False\n\n"
+        "async def f() -> None:\n"
+        "    async with Gate():\n"
+        "        pass\n",
+        "use with",
+    ),
+    "async_with_star_exit": (
+        "class Gate:\n"
+        "    async def __aenter__(self) -> int:\n"
+        "        return 1\n"
+        "    async def __aexit__(self, *args: object) -> bool:\n"
+        "        return False\n\n"
+        "async def f() -> None:\n"
+        "    async with Gate():\n"
+        "        pass\n",
+        "async with requires async def __aexit__",
+    ),
+    "async_with_outside_async": (
+        "class Gate:\n"
+        "    async def __aenter__(self) -> int:\n"
+        "        return 1\n"
+        "    async def __aexit__(self, exc_type: BaseException | None, "
+        "exc_value: BaseException | None, traceback: object) -> bool:\n"
+        "        return False\n\n"
+        "def f() -> None:\n"
+        "    async with Gate():\n"
+        "        pass\n",
+        "async with is only supported inside async def",
     ),
 }
 
@@ -478,6 +560,9 @@ class AsyncAwaitCompileTests(unittest.TestCase):
     def test_rejection_table(self) -> None:
         _assert_rejected_compile_cases(self, _REJECTED_CASES)
 
+    def test_async_with_rejection_table(self) -> None:
+        _assert_rejected_compile_cases(self, _ASYNC_WITH_REJECTED_CASES)
+
     def test_generator_and_list_unboxing_checkcast(self) -> None:
         source = """\
 def gen() -> int:
@@ -526,31 +611,13 @@ async def inline() -> int:
 async def top() -> int:
     return await load_value()
 """
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source_root = root / "src"
-            source_root.mkdir()
-            _ = (source_root / "Helper.py").write_text(helper, encoding="utf-8")
-            _ = (source_root / "Main.py").write_text(caller, encoding="utf-8")
-            _ = (root / "AndroidManifest.xml").write_text(
-                "<manifest />", encoding="utf-8"
-            )
-            database = root / "jars.db"
-            _alias_catalog(database)
-            _promise_catalog(database)
-            with redirect_stdout(io.StringIO()):
-                status = compile_project(root)
-            self.assertEqual(status, 0)
-            task_text = "\n".join(
-                path.read_text(encoding="utf-8")
-                for path in sorted((root / ".py2apk" / "j").rglob("*.j"))
-            )
-            self.assertIn(
-                "invokevirtual Helper/Worker/calc(I)Lpy2apk/Promise;", task_text
-            )
-            self.assertIn(
-                "invokestatic Helper/value()Lpy2apk/Promise;", task_text
-            )
+        task_text = _compiled_project_outputs(
+            {"Helper.py": helper, "Main.py": caller}
+        )
+        self.assertIn(
+            "invokevirtual Helper/Worker/calc(I)Lpy2apk/Promise;", task_text
+        )
+        self.assertIn("invokestatic Helper/value()Lpy2apk/Promise;", task_text)
 
 
 class AsyncAwaitJvmTests(unittest.TestCase):

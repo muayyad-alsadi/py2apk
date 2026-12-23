@@ -52,17 +52,17 @@ possible optimizer for that Smali, not part of the current pipeline.
 
 * A Smali backend, and any ReDex pass over that Smali.
 * Resource shrinking. R8 removes code only.
-* Python `async with`, `asynccontextmanager`, and `aclosing` are not
-  implemented yet.
+* Python `asynccontextmanager` and `aclosing` are not implemented yet.
 * The rest of `asyncio`. It has `run`, `gather`, `create_task`, `sleep`,
-  and `open_connection`. These parts are missing:
+  `open_connection`, `Lock`, `Semaphore`, and `BoundedSemaphore`. These
+  parts are missing:
   * Time limits: `wait_for` and `timeout`. Today a `read` from a server
     that sends nothing waits with no end.
   * Cancellation: `task.cancel()` and `CancelledError`. Today a task that
     started runs to its end.
   * An event loop. Today each task runs on a thread of the pool, so two
     tasks can change the same object at the same moment.
-  * `TaskGroup`, `Queue`, `Lock`, and `Semaphore`.
+  * `TaskGroup`, `Queue`, `Event`, `Condition`, and `wait_for`.
 
   [The asyncio limits](docs/not-covered.md#asyncio) has the details.
   [Why our asyncio uses threads](docs/asyncio-threads.md) has the study of

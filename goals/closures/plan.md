@@ -14,7 +14,7 @@ then `global`) so each step stays reversible.
       `collect_function_facts`.
 - [x] Run `just jasmin-snapshot` before any code edit so later phases
       verify zero unintended diffs with `just jasmin-diff`.
-- [x] Extend `_local_types` (`Py2APK/compiler_j/infer.py:281`) for `for`
+- [x] Extend `_local_types` (`Py2APK/compiler_j/infer.py:548`) for `for`
       targets, `with` targets, tuple unpacking, `p[0]`, comprehensions,
       `max(p)`, `sorted(p)`, `d.get()`, and `self` (from enclosing
       `ClassDef`). Verify zero unintended diffs with `just jasmin-diff`.

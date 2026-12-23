@@ -1752,6 +1752,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         finally:
             self._current_function = previous_function
             self._body_scan = previous_scan
+        if self._born_inits:
+            self.instructions[:0] = self._born_inits
         if signature.result == "V":
             self._instruction("return")
         else:
@@ -1838,7 +1840,13 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         typed = self.project.get(owner)
         method = typed.methods.get(name) if typed is not None else None
         if method is None:
-            raise self.error(node, f"{owner} has no {name}")
+            hint = ""
+            if typed is not None and (
+                (name == "__enter__" and "__aenter__" in typed.methods)
+                or (name == "__exit__" and "__aexit__" in typed.methods)
+            ):
+                hint = "; use async with"
+            raise self.error(node, f"{owner} has no {name}{hint}")
         return method
 
     def _bind_parameters(
@@ -1855,6 +1863,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.loops = []
         self.handlers = []
         self.regions = []
+        self._born_inits = []
+        self._born_slots = set()
         if static:
             self.locals = {}
             self.next_local = 0
@@ -1875,8 +1885,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         """Store a default for locals first assigned inside a protected region.
 
         The handler joins the code after the region. A local stored only in
-        the body is undefined on that path, and D8 rejects the method.
+        the body is undefined on that path, and D8 rejects the method. Emit
+        these defaults once at the method entry, not on each loop pass.
         """
+        _ = mark
         if self.generator_fields is not None:
             return
         prefix: list[str] = []
@@ -1884,14 +1896,16 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             if name in defined:
                 continue
             slot, descriptor = self.locals[name]
+            if slot in self._born_slots:
+                continue
+            self._born_slots.add(slot)
             saved = self.instructions
             self.instructions = []
             self._emit_default(descriptor)
             self._instruction(f"{self._store_opcode(descriptor)} {slot}")
             prefix.extend(self.instructions)
             self.instructions = saved
-        if prefix:
-            self.instructions[mark:mark] = prefix
+        self._born_inits.extend(prefix)
 
     def _emit_default(self, descriptor: str) -> None:
         if descriptor in {"I", "Z"}:

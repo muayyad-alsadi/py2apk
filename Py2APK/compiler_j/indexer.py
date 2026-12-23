@@ -846,6 +846,15 @@ def _named_subscript_type(
 ) -> str | None:
     if not isinstance(node, ast.Subscript):
         return None
+    if (
+        isinstance(node.value, ast.Name)
+        and node.value.id == "type"
+        and node.value.id not in imports
+    ):
+        if isinstance(node.slice, ast.Tuple):
+            raise JasminCompilerError("type accepts one type argument")
+        _ = _type_from_expr(node.slice, imports, class_internal, class_name)
+        return _descriptor("java/lang/Class")
     if _is_promise_ref(node.value, imports):
         if isinstance(node.slice, ast.Tuple):
             raise JasminCompilerError("Promise accepts one type argument")

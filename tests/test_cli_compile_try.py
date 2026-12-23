@@ -4,12 +4,18 @@ import unittest
 
 from _compile_helpers import (
     _assert_region_default,
+    _assert_rejected_compile_cases,
     _compiled_class,
     _compiled_indexed,
+    _compiled_project_outputs,
     _compiled_with_stdlib,
 )
 
 from Py2APK.compiler_j import JasminCompilerError
+
+
+def _method(jasmin: str, name: str) -> str:
+    return jasmin.split(f".method public {name}", 1)[1].split(".end method", 1)[0]
 
 
 def _assert_try_raise_with(test: unittest.TestCase) -> None:
@@ -310,3 +316,231 @@ def _assert_try_raise_with(test: unittest.TestCase) -> None:
 class AliasLoweringTests(unittest.TestCase):
     def test_lowers_try_raise_and_with(self) -> None:
         _assert_try_raise_with(self)
+
+
+class WithExitProtocolTests(unittest.TestCase):
+    def test_exit_arguments_for_object_class_and_throwable(self) -> None:
+        source = """\
+from java.lang import Object, Throwable
+
+class ObjGate:
+    def __enter__(self) -> str:
+        return "o"
+
+    def __exit__(
+        self, exc_type: Object, exc_value: Object, traceback: Object
+    ) -> bool:
+        return False
+
+class ClsGate:
+    def __enter__(self) -> str:
+        return "c"
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> bool:
+        return False
+
+class ThrGate:
+    def __enter__(self) -> str:
+        return "t"
+
+    def __exit__(
+        self, exc_type: Throwable, exc_value: Throwable, traceback: Throwable
+    ) -> bool:
+        return False
+
+class Host:
+    def obj(self) -> None:
+        with ObjGate():
+            pass
+
+    def cls(self) -> None:
+        with ClsGate():
+            pass
+
+    def thr(self) -> None:
+        with ThrGate():
+            pass
+"""
+        text = _compiled_with_stdlib(source)
+        obj = _method(text, "obj")
+        self.assertIn(
+            "invokevirtual ObjGate/__exit__"
+            "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z",
+            obj,
+        )
+        self.assertIn(
+            "invokevirtual java/lang/Object/getClass()Ljava/lang/Class;", obj
+        )
+        self.assertGreaterEqual(obj.count("aconst_null"), 3)
+        cls = _method(text, "cls")
+        self.assertIn(
+            "invokevirtual ClsGate/__exit__"
+            "(Ljava/lang/Class;Ljava/lang/Throwable;Ljava/lang/Object;)Z",
+            cls,
+        )
+        self.assertIn(
+            "invokevirtual java/lang/Object/getClass()Ljava/lang/Class;", cls
+        )
+        thr = _method(text, "thr")
+        self.assertIn(
+            "invokevirtual ThrGate/__exit__"
+            "(Ljava/lang/Throwable;Ljava/lang/Throwable;Ljava/lang/Throwable;)Z",
+            thr,
+        )
+        self.assertNotIn("getClass", thr)
+
+    def test_bad_exit_annotations_are_rejected(self) -> None:
+        cases = (
+            (
+                "from java.lang import Exception, Object\n\n"
+                "class Gate:\n"
+                "    def __enter__(self) -> int:\n"
+                "        return 1\n"
+                "    def __exit__(self, exc_type: Exception, "
+                "exc_value: Object, traceback: Object) -> bool:\n"
+                "        return False\n",
+                "BaseException | None",
+            ),
+            (
+                "class Gate:\n"
+                "    def __enter__(self) -> int:\n"
+                "        return 1\n"
+                "    def __exit__(\n"
+                "        self,\n"
+                "        exc_type: BaseException | None,\n"
+                "        exc_value: type[BaseException] | None,\n"
+                "        traceback: object,\n"
+                "    ) -> bool:\n"
+                "        return False\n",
+                "BaseException | None",
+            ),
+            (
+                "class Gate:\n"
+                "    def __enter__(self) -> int:\n"
+                "        return 1\n"
+                "    def __exit__(self, exc_type: object, "
+                "exc_value: object, traceback: int) -> bool:\n"
+                "        return False\n",
+                "BaseException | None",
+            ),
+            (
+                "class Gate:\n"
+                "    def __enter__(self) -> int:\n"
+                "        return 1\n"
+                "    def __exit__(self, exc_type: object) -> bool:\n"
+                "        return False\n",
+                "three arguments",
+            ),
+        )
+        suffix = (
+            "\nclass Host:\n"
+            "    def run(self) -> None:\n"
+            "        with Gate():\n"
+            "            pass\n"
+        )
+        for source, expected in cases:
+            with self.subTest(source=source):
+                with self.assertRaises(JasminCompilerError) as raised:
+                    _ = _compiled_with_stdlib(source + suffix)
+                self.assertIn(expected, str(raised.exception))
+
+    def test_exit_return_kinds_compile(self) -> None:
+        bodies = {
+            "None": "        pass",
+            "bool": "        return False",
+            "bool | None": "        return None",
+            "object": "        return None",
+        }
+        for annotation, body in bodies.items():
+            with self.subTest(annotation=annotation):
+                source = (
+                    "class Gate:\n"
+                    "    def __enter__(self) -> int:\n"
+                    "        return 1\n"
+                    "    def __exit__(\n"
+                    "        self,\n"
+                    "        exc_type: BaseException | None,\n"
+                    "        exc_value: BaseException | None,\n"
+                    "        traceback: object,\n"
+                    f"    ) -> {annotation}:\n"
+                    f"{body}\n"
+                    "class Host:\n"
+                    "    def run(self) -> None:\n"
+                    "        with Gate():\n"
+                    "            pass\n"
+                )
+                text = _compiled_with_stdlib(source)
+                method = _method(text, "run")
+                self.assertIn("Gate/__exit__", method)
+                if annotation == "bool":
+                    self.assertIn("ifne", method)
+                if annotation in {"bool | None", "object"}:
+                    self.assertIn("invokestatic py2apk/truth", method)
+
+    def test_sync_with_async_only_gate_hints_async_with(self) -> None:
+        source = """\
+class Gate:
+    async def __aenter__(self) -> int:
+        return 1
+
+    async def __aexit__(
+        self,
+        exc_type: BaseException | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> bool:
+        return False
+
+class Host:
+    def run(self) -> None:
+        with Gate():
+            pass
+"""
+        _assert_rejected_compile_cases(
+            self,
+            {"sync_with_async_only": (source, "use async with")},
+        )
+
+    def test_type_baseexception_annotation_in_both_readers(self) -> None:
+        files = {
+            "Annotation.py": "\n".join(
+                (
+                    "class Annotation:",
+                    "    def __enter__(self) -> str:",
+                    '        return "h"',
+                    "",
+                    "    def __exit__(",
+                    "        self,",
+                    "        exc_type: type[BaseException] | None,",
+                    "        exc_value: BaseException | None,",
+                    "        traceback: object,",
+                    "    ) -> bool:",
+                    "        return False",
+                )
+            ),
+            "Consumer.py": "\n".join(
+                (
+                    "from Annotation import Annotation",
+                    "",
+                    "class Host:",
+                    "    def check(self, kind: type[BaseException] | None) -> bool:",
+                    "        return kind is None",
+                    "",
+                    "    def run(self) -> None:",
+                    "        with Annotation():",
+                    "            pass",
+                )
+            ),
+        }
+        jasmin = _compiled_project_outputs(files)
+        self.assertIn(
+            "__exit__(Ljava/lang/Class;Ljava/lang/Throwable;"
+            "Ljava/lang/Object;)Z",
+            jasmin,
+        )
+        self.assertIn("check(Ljava/lang/Class;)Z", jasmin)

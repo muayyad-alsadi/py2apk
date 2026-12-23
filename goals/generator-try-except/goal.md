@@ -34,7 +34,7 @@ closely related low-risk generator exception and state bugs:
   subsequent iteration stops, matching CPython.
 - Saving, resetting, and restoring generator-body and `@contextmanager`
   compiler state (`non_final_locals`, `regions`, `loops`, `handlers`,
-  `mutable_lists`, `field_list_ids`, and `local_hints`) so a prior
+  `mutable_lists`, field_list_ids, and `local_hints`) so a prior
   method cannot leak stale lambda-capture or list state.
 - Explicitly rejecting `yield` inside `finally` with
   `yield in finally is not supported` in ordinary generators, async

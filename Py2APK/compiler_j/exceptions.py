@@ -11,9 +11,12 @@ from Py2APK.compiler_j.base import _CompilerBase, _Region
 from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
+from Py2APK.compiler_j.generic import _OBJECT
 from Py2APK.compiler_j.types import (
-    JasminCompilerError,
+    _EXIT_ARG,
     _descriptor,
+    _ExcArg,
+    _ExitTrue,
     _internal_name,
     _MethodSignature,
 )
@@ -43,6 +46,14 @@ class _ExceptionsMixin(_CompilerBase):
         ast.Try: "_try_statement",
         ast.Raise: "_raise_statement",
         ast.With: "_with_statement",
+    }
+    EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
+        _ExitTrue: "_exit_true_value",
+        _ExcArg: "_exc_arg_value",
+    }
+    TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {
+        _ExitTrue: "_exit_true_type",
+        _ExcArg: "_exc_arg_type",
     }
 
     def _open_region(self, label: str, cleanup: Callable[[], None] | None) -> _Region:
@@ -247,30 +258,6 @@ class _ExceptionsMixin(_CompilerBase):
             raise self.error(cause_node, f"cause expects {field_type}, got {cause}")
         self._instruction(f"putfield {owner}/cause {field_type}")
 
-    def _is_throwable(self, descriptor: str) -> bool:
-        if not descriptor.startswith("L") or not descriptor.endswith(";"):
-            return False
-        name = _internal_name(descriptor)
-        seen: set[str] = set()
-        while name and name not in seen:
-            if name in {
-                "java/lang/Throwable",
-                "java/lang/Exception",
-                "java/lang/Error",
-                "java/lang/RuntimeException",
-            }:
-                return True
-            seen.add(name)
-            local = self.project.get(name)
-            base = local.base if local is not None else None
-            if name == self.class_internal:
-                base = base or self.super_internal
-            if base:
-                name = base
-                continue
-            name = self.catalog.super_of(name) or ""
-        return False
-
     def _with_statement(self, node: ast.With) -> None:
         self._with_items(node.items, node.body)
 
@@ -300,16 +287,18 @@ class _ExceptionsMixin(_CompilerBase):
         leave = self._protocol(owner, "__exit__", item.context_expr)
         handler = self._label("withexc")
         after = self._label("withafter")
-        _ = self._open_region("with", lambda: self._emit_exit(manager, leave, None))
+        _ = self._open_region(
+            "with", lambda: self._emit_exit(manager, leave, None, item.context_expr)
+        )
         self._run_body(lambda: self._with_body(items, body))
         self._close_region([("java/lang/Throwable", handler)])
-        self._emit_exit(manager, leave, None)
+        self._emit_exit(manager, leave, None, item.context_expr)
         self._instruction(f"goto {after}")
         self._instruction(f"{handler}:", indented=False)
         caught = self._cursor_name("exc")
         self._keep(caught, "Ljava/lang/Throwable;", item.context_expr)
         self.handlers.append(caught)
-        self._emit_exit(manager, leave, caught)
+        self._emit_exit(manager, leave, caught, item.context_expr)
         self.handlers.pop()
         self._instruction(f"{after}:", indented=False)
 
@@ -349,30 +338,82 @@ class _ExceptionsMixin(_CompilerBase):
         self._instruction(f"{after}:", indented=False)
 
     def _emit_exit(
-        self, manager: str, method: _MethodSignature, thrown: str | None
+        self,
+        manager: str,
+        method: _MethodSignature,
+        thrown: str | None,
+        node: ast.AST,
     ) -> None:
+        self._validate_exit_params(method, "__exit__", node)
         self._load_local(manager)
-        for index, parameter in enumerate(method.parameters):
-            if parameter in {"I", "Z", "F", "D", "J"}:
-                raise JasminCompilerError("__exit__ parameters must be objects")
-            if index == 1 and thrown is not None:
-                self._load_local(thrown)
-            else:
+        if thrown is None:
+            for _parameter in method.parameters:
                 self._instruction("aconst_null")
+        else:
+            self._emit_exit_arg0(
+                method.parameters[0], lambda: self._load_local(thrown), node
+            )
+            self._load_local(thrown)
+            self._load_local(thrown)
         self._instruction(f"invokevirtual {method.owner}/__exit__{method.descriptor}")
         if thrown is None:
             self._pop_result(method.result)
             return
-        if method.result == "Z":
-            skip = self._label("suppress")
-            self._instruction(f"ifne {skip}")
+        if method.result == "V":
             self._load_local(thrown)
             self._instruction("athrow")
-            self._instruction(f"{skip}:", indented=False)
             return
-        self._pop_result(method.result)
+        skip = self._label("suppress")
+        self._emit_exit_suppress_jump(method.result, skip)
         self._load_local(thrown)
         self._instruction("athrow")
+        self._instruction(f"{skip}:", indented=False)
+
+    def _emit_exit_suppress_jump(self, descriptor: str, skip: str) -> None:
+        if descriptor == "Z":
+            self._instruction(f"ifne {skip}")
+            return
+        if descriptor.startswith(("L", "[")):
+            self._instruction(f"invokestatic py2apk/truth({_OBJECT})Z")
+            self._instruction(f"ifne {skip}")
+            return
+        if descriptor == "J":
+            self._instruction("lconst_0")
+            self._instruction("lcmp")
+            self._instruction(f"ifne {skip}")
+            return
+        if descriptor in {"F", "D"}:
+            self._instruction("fconst_0" if descriptor == "F" else "dconst_0")
+            self._instruction("fcmpl" if descriptor == "F" else "dcmpl")
+            self._instruction(f"ifne {skip}")
+            return
+        self._instruction(f"ifne {skip}")
+
+    def _exit_true_type(self, node: _ExitTrue) -> str:
+        _ = node
+        return "Z"
+
+    def _exit_true_value(self, node: _ExitTrue) -> str:
+        descriptor = self._type_of(node.value)
+        if descriptor == "V":
+            _ = self._expression(node.value)
+            self._instruction("iconst_0")
+            return "Z"
+        if descriptor == "Z":
+            _ = self._expression(node.value)
+            return "Z"
+        if descriptor.startswith(("L", "[")):
+            _ = self._expression(node.value)
+            self._instruction(f"invokestatic py2apk/truth({_OBJECT})Z")
+            return "Z"
+        return self._condition_as_bool(node.value)
+
+    def _exc_arg_type(self, node: _ExcArg) -> str:
+        _ = node
+        return _EXIT_ARG
+
+    def _exc_arg_value(self, node: _ExcArg) -> str:
+        return self._expression(node.value)
 
     def _pop_result(self, descriptor: str) -> None:
         if descriptor == "V":

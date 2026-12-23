@@ -45,8 +45,11 @@ _RUNTIME_CLASSES_IN_CATALOG = {
 
 _RUNTIME_METHODS_IN_CATALOG = {
     ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+    ("java/util/concurrent/Semaphore", "<init>", "IZ", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "availablePermits", "", "I", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "tryAcquire", "", "Z", 0, "invokevirtual"),
     ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
     ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
     ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),

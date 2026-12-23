@@ -26,9 +26,11 @@ from Py2APK.compiler_j.types import (
     _SUPER_INIT_PLACEMENT,
     _UNBOXED,
     BUILTIN_CLASSES,
+    JasminCompilerError,
     LocalType,
     _converts_box,
     _descriptor,
+    _ExcArg,
     _fits_int,
     _internal_name,
     _is_function_type,
@@ -73,6 +75,8 @@ def _positional_compatible(
 
 # These builtins need a number. Python raises for None, and so does the app.
 _NUMBER_CALLS = {"abs", "chr", "double", "float", "int", "max", "min", "range"}
+_PROMISE_DESCRIPTOR = "Lpy2apk/Promise;"
+_ASYNC_PROTOCOLS = frozenset({"__aenter__", "__aexit__"})
 _UNTYPED_CASTS = {
     "I": (f"invokestatic py2apk/to_int({_OBJECT})I",),
     "F": (f"invokestatic py2apk/to_double({_OBJECT})D", "d2f"),
@@ -1323,16 +1327,28 @@ class _CallsMixin(_CompilerBase):
         lowered = _lower_string_call(self, node, receiver_type)
         if lowered is not None:
             return lowered
+        return self._emit_method_call(node, receiver_type, node.func.attr)
+
+    def _emit_method_call(
+        self, node: ast.Call, receiver_type: str, attr: str
+    ) -> str:
         owner = _internal_name(receiver_type)
-        method_name = _java_method_name(owner, node.func.attr)
+        method_name = _java_method_name(owner, attr)
+        arguments = self._argument_types(node)
         signature = self._find_method(
-            owner, method_name, self._argument_types(node), static=False, call=node
+            owner, method_name, arguments, static=False, call=node
         )
         if signature is None:
+            if method_name in _ASYNC_PROTOCOLS:
+                raise self._async_protocol_failure(
+                    node, owner, method_name, arguments
+                )
             types = _all_types(self, node)
             raise self.error(
                 node, self._unknown_method(owner, method_name, types, static=False)
             )
+        if method_name in _ASYNC_PROTOCOLS:
+            self._check_async_protocol(node, method_name, signature)
         self._emit_arguments(
             node, signature.parameters, _ordered_exprs(self, node, signature)
         )
@@ -1451,25 +1467,39 @@ class _CallsMixin(_CompilerBase):
         if self._is_type_reference(node.func):
             return _descriptor(self._resolve_type_name(node.func))
         if isinstance(node.func, ast.Attribute):
-            typed = _type_string_call(self, node)
-            if typed is not None:
-                return typed
-            receiver = self._type_of(node.func.value)
-            if receiver == "[B":
-                return _type_bytes_call(self, node)
-            if receiver.startswith("L"):
-                owner = _internal_name(receiver)
-                method_name = _java_method_name(owner, node.func.attr)
-                signature = self._find_method(
-                    owner,
-                    method_name,
-                    self._argument_types(node),
-                    static=False,
-                    call=node,
-                )
-                if signature is not None:
-                    return self._yielded_result(owner, method_name, signature.result)
+            return self._type_of_attribute_call(node, node.func)
         return None
+
+    def _type_of_attribute_call(
+        self, node: ast.Call, func: ast.Attribute
+    ) -> str | None:
+        typed = _type_string_call(self, node)
+        if typed is not None:
+            return typed
+        receiver = self._type_of(func.value)
+        if receiver == "[B":
+            return _type_bytes_call(self, node)
+        if not receiver.startswith("L"):
+            return None
+        owner = _internal_name(receiver)
+        method_name = _java_method_name(owner, func.attr)
+        arguments = self._argument_types(node)
+        signature = self._find_method(
+            owner,
+            method_name,
+            arguments,
+            static=False,
+            call=node,
+        )
+        if signature is None:
+            if method_name in _ASYNC_PROTOCOLS:
+                raise self._async_protocol_failure(
+                    node, owner, method_name, arguments
+                )
+            return None
+        if method_name in _ASYNC_PROTOCOLS:
+            self._check_async_protocol(node, method_name, signature)
+        return self._yielded_result(owner, method_name, signature.result)
 
     def _signature_for_call(
         self, node: ast.Call, arguments: tuple[str, ...]
@@ -1702,6 +1732,45 @@ class _CallsMixin(_CompilerBase):
         ]
         return fits[0] if len(fits) == 1 else None
 
+    def _async_protocol_failure(
+        self,
+        node: ast.Call,
+        owner: str,
+        name: str,
+        arguments: tuple[str, ...],
+    ) -> JasminCompilerError:
+        exists = any(self._method_levels(owner, name, arguments, False, set()))
+        if exists:
+            if name == "__aenter__":
+                return self.error(
+                    node,
+                    "async with requires async def __aenter__(self) "
+                    "with no arguments",
+                )
+            return self.error(
+                node,
+                "async with requires async def __aexit__"
+                "(self, exc_type, exc_value, traceback)",
+            )
+        sync_name = "__enter__" if name == "__aenter__" else "__exit__"
+        has_sync = any(self._method_levels(owner, sync_name, (), False, set()))
+        hint = "; use with" if has_sync else ""
+        return self.error(node, f"async with requires {name}{hint}")
+
+    def _check_async_protocol(
+        self,
+        node: ast.Call,
+        name: str,
+        signature: _MethodSignature,
+    ) -> None:
+        if signature.result != _PROMISE_DESCRIPTOR:
+            raise self.error(node, f"async with requires async def {name}")
+        if name == "__aenter__":
+            if signature.parameters:
+                raise self.error(node, "__aenter__ takes no arguments")
+            return
+        self._validate_exit_params(signature, name, node)
+
     def _unknown_method(
         self, owner: str, name: str, arguments: tuple[str, ...], *, static: bool
     ) -> str:
@@ -1783,6 +1852,11 @@ class _CallsMixin(_CompilerBase):
             self._emit_expected_argument(argument, wanted)
 
     def _emit_expected_argument(self, argument: ast.expr, wanted: str) -> None:
+        if isinstance(argument, _ExcArg):
+            self._emit_exit_arg0(
+                wanted, lambda: self._expression(argument.value), argument
+            )
+            return
         if isinstance(argument, ast.Lambda) and _is_function_type(wanted):
             _ = self._emit_function_lambda(argument, wanted)
             return

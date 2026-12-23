@@ -313,6 +313,7 @@ _BUILTIN_TYPES = {
     "long": "J",
     "str": _STRING,
     "bytes": "[B",
+    "type": "Ljava/lang/Class;",
     "None": "V",
 }
 
@@ -1106,6 +1107,26 @@ class _TextOf(ast.expr):
         self.value = value
         self.quoted = quoted
         ast.copy_location(self, value)
+
+
+_EXIT_ARG = "exit:arg"
+"""The type of the first argument of an async exit call."""
+
+
+class _ExitTrue(ast.expr):
+    """The truth of an exit result, where a void result is ``False``."""
+
+    value: ast.expr
+    _fields = ("value",)
+    _attributes = ("lineno", "col_offset", "end_lineno", "end_col_offset")
+
+
+class _ExcArg(ast.expr):
+    """The error argument of an exit call, as a class or an error."""
+
+    value: ast.expr
+    _fields = ("value",)
+    _attributes = ("lineno", "col_offset", "end_lineno", "end_col_offset")
 
 
 def _is_none(node: ast.expr) -> bool:

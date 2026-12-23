@@ -90,9 +90,9 @@ slot design.
 - [x] **Step 1 (Cause 6 — State isolation):** Save, set
       (`_non_final_names(node)`), and restore `self.non_final_locals` in
       `_compile_generator_body` and `_compile_context_generator` (or
-      once in `_compile_special_method` at `module.py:1574`). Save,
+      once in `_compile_special_method` at `module.py:1687`). Save,
       reset, and restore `regions`, `loops`, `handlers`,
-      `mutable_lists`, `field_list_ids`, and `local_hints` in
+      `mutable_lists`, field_list_ids, and `local_hints` in
       `_compile_generator_body` and `_context_body` inside `try`/`finally`.
 - [x] **Step 2 (Cause 4 — Reject `yield` in `finally`):** Walk
       `ast.Try.finalbody` (including nested `if`, `for`, `while`, `with`,

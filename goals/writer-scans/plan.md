@@ -7,7 +7,7 @@ Read [facts.md](facts.md) first. Both prerequisites (`ast-passes` and
 ## Phase 1 — Fix baseline check and collect reference
 
 - [x] Run `sila prime` and record the time. Run `sila recall` for
-      `mutable_lists`, `local_hints`, and `non_final_locals`. Record each
+      `mutable_lists`, `local_hints`, and non_final_locals. Record each
       query and its match count. Run `ripwire . --impact=` for
       `_non_final_names`, `_classify_lists`, `_hint_locals`,
       `_note_list_assignments`, `_note_list_uses`, and `_unclear_names`.
@@ -30,7 +30,7 @@ Read [facts.md](facts.md) first. Both prerequisites (`ast-passes` and
       rather than `ctx.in_async_function`). Start with non-final names.
 - [x] Update the writer to read non-final names from the attached facts
       (raising a clear internal error if facts are missing, e.g. under
-      `processor_off`). Remove `non_final_locals` from `base.py` and all
+      `processor_off`). Remove non_final_locals from `base.py` and all
       save/restore sites (`module.py:1691`, `async_await.py:740`,
       `generators.py:650`, `generators.py:839`). Confirm
       `ripwire . --grep="non_final_locals"` has zero hits in `Py2APK/`.

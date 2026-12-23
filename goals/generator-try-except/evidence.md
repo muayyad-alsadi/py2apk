@@ -33,7 +33,7 @@ rejection.
   `_compile_special_method` saves, sets (`_non_final_names(node)`), and
   restores `self.non_final_locals`; `_compile_generator_body` and
   `_context_body` save, reset, and restore `regions`, `loops`,
-  `handlers`, `mutable_lists`, `field_list_ids`, and `local_hints`.
+  `handlers`, `mutable_lists`, field_list_ids, and `local_hints`.
 
 ## Verification Receipts
 

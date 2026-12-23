@@ -431,6 +431,200 @@ def main(args: list[str]) -> None:
     none().get()
 '''
 
+_SYNC_PROTOCOLS = '''class NoneGate:
+    name: str
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __enter__(self) -> str:
+        print("enter", self.name)
+        return self.name
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> None:
+        print("none", self.name, "none" if exc_type is None else "error")
+
+
+class BoolGate:
+    name: str
+    stop: bool
+
+    def __init__(self, name: str, stop: bool) -> None:
+        self.name = name
+        self.stop = stop
+
+    def __enter__(self) -> str:
+        print("enter", self.name)
+        return self.name
+
+    def __exit__(
+        self,
+        exc_type: BaseException | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> bool:
+        print("bool", self.name, "none" if exc_type is None else "error")
+        return self.stop
+
+
+class OptionalGate:
+    name: str
+    choice: int
+
+    def __init__(self, name: str, choice: int) -> None:
+        self.name = name
+        self.choice = choice
+
+    def __enter__(self) -> str:
+        print("enter", self.name)
+        return self.name
+
+    def __exit__(
+        self,
+        exc_type: BaseException | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> bool | None:
+        print("opt", self.name, "none" if exc_type is None else "error")
+        if self.choice == 0:
+            return None
+        if self.choice == 1:
+            return False
+        return True
+
+
+class ObjectGate:
+    name: str
+    flag: bool
+
+    def __init__(self, name: str, flag: bool) -> None:
+        self.name = name
+        self.flag = flag
+
+    def __enter__(self) -> str:
+        print("enter", self.name)
+        return self.name
+
+    def __exit__(
+        self,
+        exc_type: BaseException | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> object:
+        print("obj", self.name, "none" if exc_type is None else "error")
+        return self.flag
+
+
+class ClassGate:
+    name: str
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __enter__(self) -> str:
+        print("enter", self.name)
+        return self.name
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> bool:
+        print("class", self.name, "none" if exc_type is None else "error")
+        return False
+
+
+def main(args: list[str]) -> None:
+    with NoneGate("n"):
+        print("body n")
+    try:
+        with NoneGate("ne"):
+            print("body ne")
+            raise ValueError("x")
+    except ValueError:
+        print("caught ne")
+    with BoolGate("b", False):
+        print("body b")
+    try:
+        with BoolGate("be", False):
+            raise ValueError("x")
+    except ValueError:
+        print("caught be")
+    with BoolGate("bs", True):
+        raise ValueError("x")
+    print("after bs")
+    with OptionalGate("on", 0):
+        print("body on")
+    try:
+        with OptionalGate("of", 1):
+            raise ValueError("x")
+    except ValueError:
+        print("caught of")
+    with OptionalGate("ot", 2):
+        raise ValueError("x")
+    print("after ot")
+    try:
+        with ObjectGate("xf", False):
+            raise ValueError("x")
+    except ValueError:
+        print("caught xf")
+    with ObjectGate("xt", True):
+        raise ValueError("x")
+    print("after xt")
+    with ClassGate("cn"):
+        print("body cn")
+    try:
+        with ClassGate("cf"):
+            raise ValueError("x")
+    except ValueError:
+        print("caught cf")
+'''
+
+_SYNC_PROTOCOLS_OUTPUT = '''enter n
+body n
+none n none
+enter ne
+body ne
+none ne error
+caught ne
+enter b
+body b
+bool b none
+enter be
+bool be error
+caught be
+enter bs
+bool bs error
+after bs
+enter on
+body on
+opt on none
+enter of
+opt of error
+caught of
+enter ot
+opt ot error
+after ot
+enter xf
+obj xf error
+caught xf
+enter xt
+obj xt error
+after xt
+enter cn
+body cn
+class cn none
+enter cf
+class cf error
+caught cf
+'''
+
 
 class TryExitTests(unittest.TestCase):
     def _check(self, source: str, expected: str) -> None:
@@ -442,6 +636,9 @@ class TryExitTests(unittest.TestCase):
 
     def test_an_async_return_runs_the_cleanup(self) -> None:
         self._check(_ASYNC, "finally\nfinally\n20\nclosed\n")
+
+    def test_sync_exit_parameters_and_return_kinds(self) -> None:
+        self._check(_SYNC_PROTOCOLS, _SYNC_PROTOCOLS_OUTPUT)
 
 
 if __name__ == "__main__":

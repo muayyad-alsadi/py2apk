@@ -33,7 +33,7 @@
   `_field_place` (`places.py:158`) does not check properties on `self`.
 - Local lists (`items = [1, 2, 3]`) compile as fixed Java arrays (`[I`)
   unless marked grown by `_changed_names` / `_classify_lists`
-  (`collections.py:775`) and `_grown_fields` (`infer.py:590`). List
+  (`collections.py:775`) and `_grown_fields` (`infer.py:890`). List
   parameters are also fixed arrays.
 - `lower()` (`Py2APK/compiler_j/compiler.py:72`) receives only the AST
   and source path (no `project`, `catalog`, or storage kind).

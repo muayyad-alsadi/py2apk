@@ -440,7 +440,10 @@ _RUNTIME_EXCEPTION_METHODS = (
 _RUNTIME_EXTRA_METHODS = (
     ("java/lang/NullPointerException", "<init>", _STRING, "V", 0, "invokespecial"),
     ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/util/concurrent/Semaphore", "<init>", "IZ", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "availablePermits", "", "I", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "tryAcquire", "", "Z", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
     *_RUNTIME_FORMAT_METHODS,
     *_RUNTIME_DECIMAL_METHODS,

@@ -50,7 +50,7 @@ Commit each phase by itself so every step stays reversible.
       `issubset`, `issuperset`, `isdisjoint`, `*_update`) in
       `Py2APK/stdlib/py2apk.py` and `Py2APK/compiler_j/containers.py`,
       then run `touch Py2APK/stdlib`.
-- [x] Update `_sequence_pair` (`Py2APK/compiler_j/collections.py:1083`)
+- [x] Update `_sequence_pair` (`Py2APK/compiler_j/collections.py:966`)
       so `sorted(set)` (including `sorted(a | b)`, `sorted(a.union(b))`)
       and `sorted(dict)` convert to a list before sorting.
 
@@ -72,8 +72,8 @@ Commit each phase by itself so every step stays reversible.
 ## Phase 4 — Slice assignment and slice deletion
 
 - [x] Mark slice-assigned local lists and list fields as grown in
-      `_changed_names` / `_classify_lists` (`collections.py:848`) and
-      `_grown_fields` (`infer.py:590`), so local `items = [1, 2, 3]`
+      `_changed_names` / `_classify_lists` (`collections.py:816`) and
+      `_grown_fields` (`infer.py:890`), so local `items = [1, 2, 3]`
       compiles as `ArrayList`.
 - [x] Add the in-place slice-assignment helper in
       `Py2APK/stdlib/py2apk.py` (reusing `slice_start` and `slice_stop`,

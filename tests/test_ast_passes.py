@@ -19,6 +19,7 @@ from Py2APK.compiler_j.passes import (
     register_processor,
     run_pass2,
 )
+from Py2APK.compiler_j.types import _ExcArg, _ExitTrue
 
 _IDIOMS = Path(__file__).parent / "idioms"
 _TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
@@ -225,6 +226,8 @@ class AstPassesTests(unittest.TestCase):
         names = processor_names()
         self.assertLess(names.index("builtin_key"), names.index("made_container"))
         self.assertLess(names.index("made_container"), names.index("reads_all_items"))
+        self.assertLess(names.index("async_with"), names.index("closures_nested"))
+        self.assertLess(names.index("async_with"), names.index("function_facts"))
         self.assertEqual(names[-1], "function_facts")
 
     def test_assert_messages_match_cpython(self) -> None:
@@ -378,6 +381,66 @@ def main(args: list[str]) -> None:
             ):
                 lower(ast.parse(source))
             self.assertIn(expected, str(raised.exception))
+
+
+class AsyncWithPassTests(unittest.TestCase):
+    def test_async_with_lowers_to_nested_try_and_finally(self) -> None:
+        source = (
+            "async def f(a: int, b: int) -> None:\n"
+            "    async with open_a(a) as x, open_b(b) as y:\n"
+            "        print(x, y)\n"
+        )
+        tree = lower(ast.parse(source))
+        _validate_ast(self, tree)
+        func = tree.body[0]
+        assert isinstance(func, ast.AsyncFunctionDef)
+        stmts = func.body
+        self.assertEqual(len(stmts), 4)
+        outer = stmts[3]
+        assert isinstance(outer, ast.Try)
+        self.assertIsInstance(outer.body[0], ast.Assign)
+        inner = next(item for item in outer.body if isinstance(item, ast.Try))
+        assert isinstance(inner, ast.Try)
+        self.assertIsInstance(inner.body[0], ast.Assign)
+        self.assertEqual(len(outer.handlers), 1)
+        name = outer.handlers[0].name
+        assert name is not None
+        self.assertEqual(name[:1], "$")
+        kind = outer.handlers[0].type
+        assert isinstance(kind, ast.Name)
+        self.assertEqual(kind.id, "BaseException")
+        self.assertTrue(outer.finalbody)
+        self.assertTrue(inner.finalbody)
+        self.assertTrue(any(isinstance(node, _ExitTrue) for node in ast.walk(tree)))
+        self.assertTrue(any(isinstance(node, _ExcArg) for node in ast.walk(tree)))
+        names = {
+            node.id
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and node.id.startswith("$")
+        }
+        self.assertTrue({"$mgr1", "$entered2", "$ok3", "$exc4"} <= names)
+        dump = ast.dump(tree)
+        run_pass2(tree)
+        self.assertEqual(dump, ast.dump(tree))
+
+    def test_async_with_negative_and_scope_errors(self) -> None:
+        source = "async def f() -> None:\n    async with open_a():\n        pass\n"
+        off_tree = lower(ast.parse(source), disabled=("async_with",))
+        self.assertTrue(
+            any(isinstance(node, ast.AsyncWith) for node in ast.walk(off_tree))
+        )
+        with (
+            self.subTest(case="outside_async"),
+            self.assertRaises(JasminCompilerError) as raised,
+        ):
+            _ = lower(
+                ast.parse(
+                    "def f() -> None:\n    async with open_a():\n        pass\n"
+                )
+            )
+        self.assertIn(
+            "async with is only supported inside async def", str(raised.exception)
+        )
 
 
 if __name__ == "__main__":

@@ -112,6 +112,11 @@ Typed decisions (`_accepts_list_array` overload checks and `_walk_types`
 type inference) remain in the Jasmin writer, which stores per-body typed
 results in `_BodyScanState`.
 
+`statements.py` also holds the `async_with` processor. It lowers each
+`async with` item to `try`/`except`/`finally` with `await`, and passes the
+exit truth test and first exit argument through the `_ExitTrue` and
+`_ExcArg` writer intrinsics.
+
 ## Adding a processor
 
 1. Put the predicate and lowering function in the right module under

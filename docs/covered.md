@@ -1152,13 +1152,31 @@ assignment, `return`, call argument, or `typing.cast(...)` narrows it.
 
 `async def __init__`, decorated `async def`, nested async definitions,
 missing annotations, and storing a `None` await are rejected with
-source locations. `async with` and awaited `Callable` values stay out of
-scope.
+source locations. Awaited `Callable` values stay out of scope.
+
+### async with
+
+`async with` compiles only inside an `async def`. Each item awaits
+`__aenter__` before its target is bound, and awaits `__aexit__` once on
+every way out: the end of the block, an error, `return`, `break`, and
+`continue`. The target binding stays inside the protected range, so a
+failed tuple unpack still calls `__aexit__` with the error. `__aexit__`
+may return `None`, `bool`, `bool | None`, or `object`; a truthy result
+suppresses the error. `__aenter__` and `__aexit__` must be `async def`
+methods, and `__aexit__` takes the three exception arguments. Multiple
+items nest from left to right. The lowering is a `try`/`except`/`finally`
+form, so `async with` also works with `yield` in an async generator.
+`asynccontextmanager` and `aclosing` remain rejected.
 
 ### asyncio
 
 `asyncio` uses the same threads, with no event loop. A call to an
 `async def` starts at once, so `create_task(load())` is the same as `load()`.
+`Lock`, `Semaphore`, and `BoundedSemaphore` use fair Java semaphores.
+`Lock` raises `RuntimeError` on a double release without increasing the
+permit count. `Semaphore` and `BoundedSemaphore` raise `ValueError` for a
+negative count or an over-release, and `async with` releases the permit.
+`contextlib.nullcontext` also works with `async with`.
 
 ```python
 import asyncio
@@ -1233,8 +1251,8 @@ definitions and calls `__anext__` directly without calling `__aiter__`
 on each step. Keyword arguments, `AsyncIterable[T]` annotations, and
 non-async iterators are rejected. `async for` over arrays, lists,
 strings, synchronous generators, or objects without a usable async
-iterator is rejected. `async with`, `asynccontextmanager`, and `aclosing`
-remain rejected.
+iterator is rejected. `asynccontextmanager` and `aclosing` remain
+rejected.
 
 ## Function values
 

@@ -647,6 +647,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.loops,
             self.handlers,
             self.regions,
+            self._born_inits,
+            self._born_slots,
             self._body_scan,
         )
         self.instructions = []
@@ -656,6 +658,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.loops = []
         self.handlers = []
         self.regions = []
+        self._born_inits = []
+        self._born_slots = set()
         self._body_scan = _BodyScanState()
         slot = base_slot
         for name, descriptor in captures:
@@ -684,6 +688,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                         yielded, f"yield has type {actual}, expected {result}"
                     )
                 self._instruction(_return_opcode(result))
+            if self._born_inits:
+                self.instructions[:0] = self._born_inits
             return list(self.instructions), self.next_local
         finally:
             (
@@ -696,6 +702,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.loops,
                 self.handlers,
                 self.regions,
+                self._born_inits,
+                self._born_slots,
                 self._body_scan,
             ) = saved
 

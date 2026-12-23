@@ -38,7 +38,7 @@ The same day, a processor for `await` was tested by hand. See
 
 - `compile_py2j` (`Py2APK/compiler_j/compiler.py:75`) runs
   `tree = rewrite_calls(infer_types(tree))`.
-- `infer_types` (`Py2APK/compiler_j/infer.py:669`) keeps no side table.
+- `infer_types` (`Py2APK/compiler_j/infer.py:1000`) keeps no side table.
   It writes the types into the tree as normal annotations. It also writes
   `$grown[T]` on each list field that grows (`_mark_grown`,
   `infer.py:612`).
@@ -51,7 +51,7 @@ The same day, a processor for `await` was tested by hand. See
   the JSON calls of a dataclass, and `key=` of builtins.
 - `_read_tree` (`Py2APK/compiler_j/indexer.py:112`) runs `infer_types`
   only. No processor of this goal changes a signature, so it stays so.
-- `_bind_math_from_import` (`Py2APK/compiler_j/module.py:993`) already
+- `_bind_math_from_import` (`Py2APK/compiler_j/module.py:1079`) already
   handles `from math import <func>` and respects local shadowing.
 - `tests/test_pythonic_types.py` currently lists `print(1, *[2, 3])` in
   its `_REJECTED` table.

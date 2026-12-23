@@ -1333,6 +1333,7 @@ def _infer_scope_types_and_returns(
         fields=dict(known.fields),
         methods=dict(known.methods),
         records=known.records,
+        class_methods=dict(known.class_methods),
     )
     scope_types: dict[_Scope, dict[str, ast.expr]] = {}
     for _pass in range(2):

@@ -14,7 +14,7 @@
    on HEAD). Adding `"."` fixes it and snapshots 218 files cleanly.
 2. **`_compile_async_method` omits `local_hints` save/restore.**
    `Py2APK/compiler_j/async_await.py:740` saves/restores
-   `non_final_locals`, `mutable_lists`, and `field_list_ids`, but omits
+   non_final_locals, `mutable_lists`, and field_list_ids, but omits
    `local_hints`.
 3. **Five valid programs are refused today because of scan gaps:**
    - List made in `try`, then `append` -> refused.
@@ -27,18 +27,18 @@
 
 ## Current State
 
-- `_classify_lists` (`Py2APK/compiler_j/collections.py:848`) has three
+- `_classify_lists` (`Py2APK/compiler_j/collections.py:816`) has three
   callers, all on function bodies (`module.py:1747`,
   `async_await.py:893`, `generators.py:852`). It calls `_hint_locals`
   at `collections.py:884`, and `hints.py` reads `mutable_lists` at
   lines 161, 205, and 217.
-- `_accepts_list_array` (`collections.py:959`) calls
+- `_accepts_list_array` (`collections.py:842`) calls
   `_signature_for_call` (`calls.py:1474`) and `_preview_type`
   (`collections.py:1014`), which need `preview_locals`,
   `class_internal`, `imports`, `project`, and `_find_method`.
-- `_walk_types` (`hints.py:111`) uses `_type_of`, `_declare`,
+- `_walk_types` (`hints.py:90`) uses `_type_of`, `_declare`,
   `_inner_scope`, and `method_result`.
-- `_mark_grown` (`infer.py:632`) writes `$grown[T]` on list fields in
+- `_mark_grown` (`infer.py:920`) writes `$grown[T]` on list fields in
   pass 1. For locals, `$grown[T]` cannot annotate tuple targets
   (`a, n = [1], 2`), `:=`, or `for` targets, and `field_list_ids`
   tracks inline `self.x = [1, 2]` literals (`collections.py:630`).

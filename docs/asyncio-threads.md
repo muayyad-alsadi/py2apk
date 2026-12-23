@@ -17,7 +17,8 @@ tested the important ones on an Android 35 emulator.
   yet. It is planned in two goals: `async-suspend`, which is very
   challenging, and `async-nio`.
 
-Until then, `await` keeps a real thread while it waits.
+Until then, `await` keeps a real thread while it waits. A task that waits
+for a `Lock` or `Semaphore` also keeps its thread.
 
 ## Each way that we studied
 

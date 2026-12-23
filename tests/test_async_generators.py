@@ -336,12 +336,6 @@ _REJECTED_CASES = {
         "async def f() -> int:\n    yield 1\n    return 2\n",
         "a generator return cannot carry a value",
     ),
-    "async_with": (
-        "async def f() -> None:\n"
-        "    async with resource():\n"
-        "        pass\n",
-        "unsupported statement AsyncWith",
-    ),
     "asynccontextmanager": (
         "from contextlib import asynccontextmanager\n\n"
         "@asynccontextmanager\n"
@@ -351,9 +345,9 @@ _REJECTED_CASES = {
     "aclosing": (
         "from contextlib import aclosing\n\n"
         "async def f() -> None:\n"
-        "    async with aclosing(source()) as item:\n"
+        "    async with aclosing(None) as item:\n"
         "        pass\n",
-        "unsupported statement AsyncWith",
+        "aclosing",
     ),
 }
 

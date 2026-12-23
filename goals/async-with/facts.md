@@ -18,7 +18,7 @@ probe ran on an Android device.
     `-> bool` does.
 - Annotation readers: `type[BaseException] | None` (and bare `type | None`)
   fails in both `_named_subscript_type` (`indexer.py:841`) and
-  `_named_subscript_annotation` (`base.py:726`). Importing
+  `_named_subscript_annotation` (`base.py:805`). Importing
   `types.TracebackType` fails in the host `functools.py`.
 - Pass 1 (`infer.py:555`) wrongly gives a `with`/`async with` `as` target
   the manager's type (`String; does not match LMain/M;` on untyped

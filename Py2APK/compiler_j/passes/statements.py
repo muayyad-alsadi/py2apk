@@ -6,6 +6,8 @@ import ast
 import copy
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.types import _ExcArg, _ExitTrue
+
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes import Ctx
 
@@ -294,3 +296,88 @@ def lower_divmod_call(node: ast.AST, ctx: Ctx) -> ast.AST:
         ],
         ast.Load(),
     )
+
+
+def is_async_with(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    return isinstance(node, ast.AsyncWith)
+
+
+def _async_with_item(
+    item: ast.withitem, body: list[ast.stmt], ctx: Ctx
+) -> list[ast.stmt]:
+    has_target = item.optional_vars is not None
+    mgr = ctx.new_name("mgr")
+    entered = ctx.new_name("entered") if has_target else ""
+    ok = ctx.new_name("ok")
+    exc = ctx.new_name("exc")
+    manager_assign = ast.Assign([ast.Name(mgr, ast.Store())], item.context_expr)
+    enter_call = ast.Call(
+        ast.Attribute(ast.Name(mgr, ast.Load()), "__aenter__", ast.Load()), [], []
+    )
+    entered_await = ast.Await(enter_call)
+    ok_assign = ast.Assign([ast.Name(ok, ast.Store())], ast.Constant(True))
+    target_stmts: list[ast.stmt] = []
+    if has_target:
+        entered_assign: ast.stmt = ast.Assign(
+            [ast.Name(entered, ast.Store())], entered_await
+        )
+        target_stmts.append(
+            ast.Assign([item.optional_vars], ast.Name(entered, ast.Load()))
+        )
+    else:
+        entered_assign = ast.Expr(entered_await)
+    exit_call = ast.Call(
+        ast.Attribute(ast.Name(mgr, ast.Load()), "__aexit__", ast.Load()),
+        [
+            _ExcArg(value=ast.Name(exc, ast.Load())),
+            ast.Name(exc, ast.Load()),
+            ast.Name(exc, ast.Load()),
+        ],
+        [],
+    )
+    suppress = ast.UnaryOp(
+        ast.Not(), _ExitTrue(value=ast.Await(exit_call))
+    )
+    handler = ast.ExceptHandler(
+        type=ast.Name("BaseException", ast.Load()),
+        name=exc,
+        body=[
+            ast.Assign([ast.Name(ok, ast.Store())], ast.Constant(False)),
+            ast.If(suppress, [ast.Raise(None, None)], []),
+        ],
+    )
+    none_exit = ast.Call(
+        ast.Attribute(ast.Name(mgr, ast.Load()), "__aexit__", ast.Load()),
+        [ast.Constant(None), ast.Constant(None), ast.Constant(None)],
+        [],
+    )
+    final_block = ast.If(
+        ast.Name(ok, ast.Load()),
+        [ast.Expr(ast.Await(none_exit))],
+        [],
+    )
+    try_node = ast.Try(
+        body=target_stmts + body,
+        handlers=[handler],
+        orelse=[],
+        finalbody=[final_block],
+    )
+    return [manager_assign, entered_assign, ok_assign, try_node]
+
+
+def _async_with_items(
+    items: list[ast.withitem], body: list[ast.stmt], ctx: Ctx
+) -> list[ast.stmt]:
+    if not items:
+        return body
+    nested = _async_with_items(items[1:], body, ctx)
+    return _async_with_item(items[0], nested, ctx)
+
+
+def lower_async_with(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
+    if not isinstance(node, ast.AsyncWith):
+        return node
+    if not ctx.in_async_function:
+        ctx.error(node, "async with is only supported inside async def")
+    return _async_with_items(node.items, node.body, ctx)

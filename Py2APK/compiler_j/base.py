@@ -24,6 +24,7 @@ from Py2APK.compiler_j.types import (
     _ARRAY_LOAD,
     _BOX_METHODS,
     _BUILTIN_TYPES,
+    _EXIT_ARG,
     _JAVA_ITERATOR,
     _STRING,
     _STRING_BUILDER,
@@ -304,6 +305,8 @@ class _CompilerCore:
         self.loops: list[tuple[str, str]] = []
         self.handlers: list[str] = []
         self.regions: list[_Region] = []
+        self._born_inits: list[str] = []
+        self._born_slots: set[int] = set()
 
     def _leaving(self, depth: int) -> AbstractContextManager[None]:
         raise NotImplementedError(depth)
@@ -502,7 +505,83 @@ class _CompilerCore:
             return False
         return self._related(_internal_name(actual), _internal_name(wanted), set())
 
+    def _is_throwable(self, descriptor: str) -> bool:
+        if not descriptor.startswith("L") or not descriptor.endswith(";"):
+            return False
+        name = _internal_name(descriptor)
+        seen: set[str] = set()
+        while name and name not in seen:
+            if name in {
+                "java/lang/Throwable",
+                "java/lang/Exception",
+                "java/lang/Error",
+                "java/lang/RuntimeException",
+            }:
+                return True
+            seen.add(name)
+            local = self.project.get(name)
+            base = local.base if local is not None else None
+            if name == self.class_internal:
+                base = base or self.super_internal
+            if base:
+                name = base
+                continue
+            name = self.catalog.super_of(name) or ""
+        return False
+
+    def _exit_param_kind(self, descriptor: str) -> str | None:
+        if descriptor == _OBJECT:
+            return "object"
+        if descriptor == "Ljava/lang/Class;":
+            return "class"
+        if descriptor == "Ljava/lang/Throwable;":
+            return "throwable"
+        return None
+
+    def _validate_exit_params(
+        self, method: _MethodSignature, name: str, node: ast.AST
+    ) -> None:
+        if len(method.parameters) != 3:
+            raise self.error(node, f"{name} must take three arguments")
+        first = self._exit_param_kind(method.parameters[0])
+        second = self._exit_param_kind(method.parameters[1])
+        third = self._exit_param_kind(method.parameters[2])
+        if (
+            first is None
+            or second not in {"object", "throwable"}
+            or third not in {"object", "throwable"}
+        ):
+            raise self.error(
+                node,
+                f"{name} parameters must be object, type[BaseException] | None "
+                "(BaseException | None), or BaseException",
+            )
+
+    def _emit_exit_arg0(
+        self,
+        descriptor: str,
+        push: Callable[[], object],
+        node: ast.AST,
+    ) -> None:
+        kind = self._exit_param_kind(descriptor)
+        if kind == "throwable":
+            _ = push()
+            return
+        if kind in {"object", "class"}:
+            _ = push()
+            self._instruction(
+                "invokevirtual java/lang/Object/getClass()Ljava/lang/Class;"
+            )
+            return
+        raise self.error(
+            node,
+            "exit parameters must be object, type[BaseException] | None "
+            "(BaseException | None), or BaseException",
+        )
+
     def _argument_compatible(self, actual: str, wanted: str) -> bool:
+        if actual == _EXIT_ARG:
+            return self._exit_param_kind(wanted) is not None
         if self._compatible(actual, wanted) or (actual, wanted) in _WIDEN:
             return True
         if _converts_box(actual, wanted):
@@ -726,6 +805,15 @@ class _CompilerCore:
     def _named_subscript_annotation(self, node: ast.expr) -> str | None:
         if not isinstance(node, ast.Subscript):
             return None
+        if (
+            isinstance(node.value, ast.Name)
+            and node.value.id == "type"
+            and node.value.id not in self.imports
+        ):
+            if isinstance(node.slice, ast.Tuple):
+                raise self.error(node, "type accepts one type argument")
+            _ = self._annotation(node.slice)
+            return _descriptor("java/lang/Class")
         special = self._named_async_annotation(node)
         if special is not None:
             return special

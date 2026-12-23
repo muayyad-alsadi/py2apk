@@ -13,7 +13,7 @@
 
 - `_MATH_VALUES` (`Py2APK/compiler_j/comprehensions.py:79`) currently
   maps `math.pi`, `math.e`, and `math.tau`.
-- `_bind_math_from_import` (`Py2APK/compiler_j/module.py:993`) binds
+- `_bind_math_from_import` (`Py2APK/compiler_j/module.py:1079`) binds
   `from math import ...` names.
 - Double literals in Jasmin need valid JVM instructions (for example
   `getstatic java/lang/Double/POSITIVE_INFINITY D`,

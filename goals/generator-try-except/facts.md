@@ -55,7 +55,7 @@ Found by reading `Py2APK/compiler_j/base.py`,
    `_emit_rethrow` for clean local state.
 2. **Field descriptor collision on reused names.**
    `self.generator_fields` (`base.py:243`, updated in
-   `_track_generator_local` at `module.py:1945`) is keyed only by
+   `_track_generator_local` at `module.py:2085`) is keyed only by
    variable name. Reusing `e` with a different type in another `except`
    or shadowing a parameter/local `e` crashes with
    `cannot change local 'e' from ... to ...`. Also,
@@ -116,8 +116,8 @@ Found by reading `Py2APK/compiler_j/base.py`,
    `self.mutable_lists`, `self.field_list_ids`, and `self.local_hints`.
    `_context_body` (`generators.py:622`) saves `loops`/`handlers`/
    `regions`, but has no `node` argument and does not save/reset
-   `non_final_locals`, `mutable_lists`, `field_list_ids`, or
-   `local_hints`. `_compile_special_method` (`module.py:1574`)
+   non_final_locals, `mutable_lists`, field_list_ids, or
+   `local_hints`. `_compile_special_method` (`module.py:1687`)
    dispatches generator, async generator, and context manager methods
    before `_compile_method` sets `self.non_final_locals =
    _non_final_names(node)`.
@@ -125,7 +125,7 @@ Found by reading `Py2APK/compiler_j/base.py`,
    `self.non_final_locals` in `_compile_generator_body` and
    `_compile_context_generator` (or once in `_compile_special_method`),
    and save/reset/restore `regions`, `loops`, `handlers`,
-   `mutable_lists`, `field_list_ids`, and `local_hints` in
+   `mutable_lists`, field_list_ids, and `local_hints` in
    `_compile_generator_body` and `_context_body` inside `try`/`finally`.
 
 ## Constraints

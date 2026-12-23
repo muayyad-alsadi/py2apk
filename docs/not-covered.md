@@ -212,11 +212,14 @@ def __anext__`, or separate iterable and iterator classes work in
 `async for`, and `AsyncIterator[T]`/`AsyncIterable[T]` annotations carry
 the element type. `anext(it)` and `anext(it, default)` work in and
 outside async definitions; `anext` calls `__anext__` directly and does
-not call `__aiter__` on each step. `async with`, `asynccontextmanager`,
-and `aclosing` stay rejected. Awaiting a raw or unknown `Promise`, awaiting a plain
-`Callable` value, `async def __init__`, decorated async definitions,
-nested async definitions, `yield from` in an async generator, `-> None`
-with `yield`, and a return value from an async generator stay rejected.
+not call `__aiter__` on each step. `async with` compiles for classes
+with an async `__aenter__` and `__aexit__`; `asynccontextmanager` and
+`aclosing` stay rejected. `__aexit__(self, *args)` stays rejected until
+`call-forms`, and there is no traceback object. Awaiting a raw or unknown
+`Promise`, awaiting a plain `Callable` value, `async def __init__`,
+decorated async definitions, nested async definitions, `yield from` in
+an async generator, `-> None` with `yield`, and a return value from an
+async generator stay rejected.
 `anext()` rejects keyword arguments, non-async iterators, and
 `AsyncIterable[T]` annotations. `async for` rejects arrays, lists,
 strings, synchronous generators, objects without a usable async
@@ -233,9 +236,11 @@ cancellation argument on `await`.
 
 ### asyncio
 
-`asyncio` has `run`, `gather`, `create_task`, `sleep`, and
-`open_connection`. The streams have `read`, `readline`, `write`, `drain`,
-`close`, `is_closing`, and `wait_closed`. The rest does not exist.
+`asyncio` has `run`, `gather`, `create_task`, `sleep`, `open_connection`,
+`Lock`, `Semaphore`, and `BoundedSemaphore`. The streams have `read`,
+`readline`, `write`, `drain`, `close`, `is_closing`, and `wait_closed`.
+`contextlib.nullcontext` also supports `async with`. The rest does not
+exist.
 
 - Tasks run on threads. There is no event loop.
   [Why our asyncio uses threads](asyncio-threads.md) says why we do not use
@@ -249,8 +254,12 @@ cancellation argument on `await`.
   the connection and sends nothing, `read` waits with no end and keeps its
   thread. When you need a limit, use `urllib.request.urlopen` with `timeout=`,
   or OkHttp.
-- No `TaskGroup`, `Queue`, `Lock`, `Semaphore`, `Event`, `to_thread`,
-  `readexactly`, `readuntil`, or `start_server`.
+- No `TaskGroup`, `Queue`, `Event`, `Condition`, `wait_for`, `task.cancel()`,
+  `asyncio.TimeoutError`, `to_thread`, `readexactly`, `readuntil`, or
+  `start_server`.
+- `Semaphore` limits the tasks in the block, not the threads. Each wait
+  keeps a real thread, as [Why our asyncio uses threads](asyncio-threads.md)
+  says.
 
 ## Classes
 

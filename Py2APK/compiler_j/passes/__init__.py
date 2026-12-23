@@ -390,6 +390,9 @@ register_processor(
     "global_refs", _closures.is_global_refs, _closures.lower_global_refs
 )
 register_processor(
+    "async_with", _statements.is_async_with, _statements.lower_async_with
+)
+register_processor(
     "closures_nested", _closures.is_closure_root, _closures.lower_closure_root
 )
 register_processor(

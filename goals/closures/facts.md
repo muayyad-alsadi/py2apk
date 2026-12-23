@@ -23,7 +23,7 @@
   all implemented. `get_function_facts` (`Py2APK/compiler_j/passes/facts.py:37`)
   raises `RuntimeError` if any function lacks facts, so every function
   added at top level MUST have `collect_function_facts` run on it.
-- `_local_types` (`Py2APK/compiler_j/infer.py:281`) currently types only
+- `_local_types` (`Py2APK/compiler_j/infer.py:548`) currently types only
   parameters and plain `Name` `Assign`/`AnnAssign`. It misses `for`
   targets, `with` targets, tuple unpacking, `p[0]`, comprehensions,
   `max(p)`, `sorted(p)`, `d.get()`, and `self` in methods.

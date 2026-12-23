@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
@@ -124,6 +124,33 @@ def _compiled_host_output(source_text: str, *, promise: bool = True) -> str:
 
 def _compiled_with_stdlib(source_text: str, *, promise: bool = False) -> str:
     return _compiled_with_stdlib_outputs(source_text, promise=promise)["Host.j"]
+
+
+def _compiled_project_outputs(
+    files: Mapping[str, str], *, promise: bool = True
+) -> str:
+    """Compile a small project and return all of its Jasmin text."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        source_root = root / "src"
+        source_root.mkdir()
+        for name, text in files.items():
+            _ = (source_root / name).write_text(text, encoding="utf-8")
+        _ = (root / "AndroidManifest.xml").write_text(
+            "<manifest />", encoding="utf-8"
+        )
+        database = root / "jars.db"
+        _alias_catalog(database)
+        if promise:
+            _promise_catalog(database)
+        with redirect_stdout(io.StringIO()):
+            status = compile_project(root)
+        if status != 0:
+            raise AssertionError("compile_project failed")
+        return "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted((root / ".py2apk" / "j").rglob("*.j"))
+        )
 
 
 def _run_verified_class(
@@ -290,11 +317,12 @@ def _assert_region_default(
     start: str,
     after: str,
 ) -> None:
-    region = method[method.index(start) : method.index(after)]
-    store = region.split("aconst_null", 1)[1].strip().splitlines()[0].strip()
+    prefix = method[: method.index(start)]
+    test.assertIn("aconst_null", prefix)
+    store = prefix.split("aconst_null", 1)[1].strip().splitlines()[0].strip()
     test.assertTrue(store.startswith("astore "))
     slot = store.split()[1]
-    test.assertGreaterEqual(region.count(f"astore {slot}"), 2)
+    test.assertGreaterEqual(method.count(f"astore {slot}"), 2)
     test.assertIn(f"aload {slot}", method[method.index(after) :])
 
 
@@ -405,8 +433,11 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/System", "currentTimeMillis", "", "J", 1, "invokestatic"),
         ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
         ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+        ("java/util/concurrent/Semaphore", "<init>", "IZ", "V", 0, "invokespecial"),
         ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
         ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
+        ("java/util/concurrent/Semaphore", "availablePermits", "", "I", 0, "invokevirtual"),
+        ("java/util/concurrent/Semaphore", "tryAcquire", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
         ("java/lang/Thread", "currentThread", "", "Ljava/lang/Thread;", 1, "invokestatic"),
         ("java/lang/Thread", "interrupt", "", "V", 0, "invokevirtual"),
@@ -425,6 +456,7 @@ def _alias_catalog(database: Path) -> None:
         "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
         (
             ("java/lang/Exception", "java/lang/Throwable", 0),
+            ("java/lang/RuntimeException", "java/lang/Exception", 0),
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
             ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
             ("java/util/Locale", "java/lang/Object", 0),
@@ -711,9 +743,14 @@ _PROMISE_METHODS = (
     ("java/util/concurrent/FutureTask", "get", "", "Ljava/lang/Object;", 0, "invokevirtual"),
     ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
     ("java/util/concurrent/Semaphore", "<init>", "I", "V", 0, "invokespecial"),
+    ("java/util/concurrent/Semaphore", "<init>", "IZ", "V", 0, "invokespecial"),
     ("java/util/concurrent/Semaphore", "acquire", "", "V", 0, "invokevirtual"),
     ("java/util/concurrent/Semaphore", "acquireUninterruptibly", "", "V", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "availablePermits", "", "I", 0, "invokevirtual"),
+    ("java/util/concurrent/Semaphore", "tryAcquire", "", "Z", 0, "invokevirtual"),
     ("java/util/concurrent/Semaphore", "release", "", "V", 0, "invokevirtual"),
+    ("java/lang/RuntimeException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/lang/RuntimeException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
     ("java/util/concurrent/atomic/AtomicBoolean", "<init>", "Z", "V", 0, "invokespecial"),
     ("java/util/concurrent/atomic/AtomicBoolean", "compareAndSet", "ZZ", "Z", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),

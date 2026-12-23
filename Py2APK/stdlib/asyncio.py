@@ -1,8 +1,9 @@
-"""Tasks, sleep, and network streams.
+"""Tasks, sleep, locks, and network streams.
 
 ``async def`` starts its work at the call, on a thread of the ``py2apk`` pool,
 and ``await`` waits for the result. There is no event loop. The compiler writes
 ``run``, ``create_task``, and ``gather`` itself, so a result keeps its type.
+Each wait keeps a thread. See ``docs/asyncio-threads.md`` for why.
 """
 
 from __future__ import annotations
@@ -12,12 +13,111 @@ from ssl import SSLContext
 from java.io import BufferedInputStream, ByteArrayOutputStream, OutputStream
 from java.lang import Thread, Throwable
 from java.net import InetSocketAddress, Socket
+from java.util.concurrent import Semaphore as JavaSemaphore
+from java.util.concurrent.atomic import AtomicBoolean
 from py2apk import Promise
 
 
 async def sleep(delay: float) -> None:
     if delay > 0:
         Thread.sleep(int(delay * 1000.0))
+
+
+class Semaphore:
+    sem: JavaSemaphore
+
+    def __init__(self, value: int = 1) -> None:
+        if value < 0:
+            raise ValueError("Semaphore initial value must be >= 0")
+        self.sem = JavaSemaphore(value, True)
+
+    async def acquire(self) -> bool:
+        self.sem.acquireUninterruptibly()
+        return True
+
+    def release(self) -> None:
+        self.sem.release()
+
+    def locked(self) -> bool:
+        return self.sem.availablePermits() == 0
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> None:
+        self.release()
+
+
+class BoundedSemaphore:
+    sem: JavaSemaphore
+    bound: int
+
+    def __init__(self, value: int = 1) -> None:
+        if value < 0:
+            raise ValueError("BoundedSemaphore initial value must be >= 0")
+        self.sem = JavaSemaphore(value, True)
+        self.bound = value
+
+    async def acquire(self) -> bool:
+        self.sem.acquireUninterruptibly()
+        return True
+
+    def release(self) -> None:
+        if self.sem.availablePermits() >= self.bound:
+            raise ValueError("Semaphore released too many times")
+        self.sem.release()
+
+    def locked(self) -> bool:
+        return self.sem.availablePermits() == 0
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> None:
+        self.release()
+
+
+class Lock:
+    sem: JavaSemaphore
+    held: AtomicBoolean
+
+    def __init__(self) -> None:
+        self.sem = JavaSemaphore(1, True)
+        self.held = AtomicBoolean(False)
+
+    async def acquire(self) -> bool:
+        self.sem.acquireUninterruptibly()
+        self.held.set(True)
+        return True
+
+    def release(self) -> None:
+        if not self.held.compareAndSet(True, False):
+            raise RuntimeError("Lock is not acquired.")
+        self.sem.release()
+
+    def locked(self) -> bool:
+        return self.held.get()
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> None:
+        self.release()
 
 
 class StreamReader:

@@ -127,7 +127,7 @@ plus one companion binding in `module.py`.
       and lambdas.
 - [x] `filter(None, items)`: lower to `[$x for $x in items if $x]`.
 - [x] `from math import pi, e, tau` (and `as` aliases): bind math
-      constants in `_bind_math_from_import` (`module.py:993`) rather
+      constants in `_bind_math_from_import` (`module.py:1079`) rather
       than walking the module in pass 2, so mixed imports (`from math
       import pi, sqrt`), function-scope imports, and local/parameter
       shadowing all work without breaking rules 3 and 4. Keep errors for

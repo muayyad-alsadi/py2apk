@@ -864,6 +864,8 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.loops = []
         self.handlers = []
         self.regions = []
+        self._born_inits = []
+        self._born_slots = set()
         self.method_result = element
         self.in_async = True
         self.discard_expression = False
@@ -896,6 +898,8 @@ class _AsyncMixin(_AsyncIteratorMixin):
         else:
             self._emit_default(element)
             self._instruction(_return_opcode(element))
+        if self._born_inits:
+            self.instructions[:0] = self._born_inits
         return list(self.instructions), self.next_local
 
     def _async_task_class(
