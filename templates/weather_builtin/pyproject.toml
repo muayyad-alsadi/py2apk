@@ -7,7 +7,7 @@ extra-paths = ["typings"]
 
 [tool.ty.rules]
 # A call to an `async def` starts it. The app does not have to await it.
-unused-awaitable = "ignore"
+unused-coroutine = "ignore"
 
 [tool.ruff]
 target-version = "py313"

@@ -59,7 +59,7 @@ need to run it yourself.
 it. `ty`, `ruff`, and the editor do:
 
 * `extra-paths = ["typings"]` is where `ty` finds the types of Android.
-* `unused-awaitable = "ignore"`, because a call to an `async def` starts it.
+* `unused-coroutine = "ignore"`, because a call to an `async def` starts it.
   The app does not have to await it.
 * `extend-exclude = ["typings"]`, because `ruff` lints `.pyi` files too and
   would rewrite the files that `check` wrote.
