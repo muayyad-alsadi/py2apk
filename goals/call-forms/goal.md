@@ -29,7 +29,9 @@ and adds `ctx.project` to the context of `ast-passes`.
 **This also opens the standard library.** Many pure Python modules use
 `*args`. Today only the modules without it compile.
 
-This goal needs `ast-passes`.
+This goal needs `ast-passes`. Note: `closures` (#27) also edits `Ctx`,
+so do not run `call-forms` and `closures` in parallel; whichever lands
+second must test both together.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)

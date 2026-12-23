@@ -12,14 +12,14 @@ def outer(k: int) -> int:
     return inner(3)
 ```
 
-becomes:
+becomes (using `$` names from `ctx.new_name`, per Rule 8):
 
 ```python
-def _py2apk_outer_inner(k: int, a: int) -> int:
+def $outer_inner1(k: int, a: int) -> int:
     return a * k
 
 def outer(k: int) -> int:
-    return _py2apk_outer_inner(k, 3)
+    return $outer_inner1(k, 3)
 ```
 
 The forms, in one goal, because they use the same two parts: move a
@@ -27,15 +27,18 @@ function to the top level, and keep a shared variable in a box.
 
 | Form | What the processor writes |
 |---|---|
-| A function in a function | A top-level function. The locals it reads become its first parameters. |
-| The same function as a value | `lambda a: _py2apk_outer_inner(k, a)`. A lambda can already capture `k`. |
-| `nonlocal n` | `n` goes in a box. Both functions read and write the box. |
-| A lambda that captures a local that gets a new value | The same box. |
-| `global count` | The module name goes in one box for the module. |
-| `g = (x * 2 for x in items)` | A top-level generator function. `g` is its call. |
-| `e = enumerate(items)` | The same, with `for i, x in enumerate(items): yield i, x`. |
+| A function in a function (including recursive, sibling-calling, nested generators, nested `async def`, and inside a method with renamed `self`) | A top-level `$` function. The locals it reads become its first parameters. |
+| The same function as a value | Plain function name if no captures; `Callable` annotation + `lambda a: $inner(k, a)` when capturing. |
+| `nonlocal n` and mutable captures (including captured lists that mutate with `append` and names assigned once after `def`) | `n` goes in a generated single-field box class (one class per type). Both functions read and write `box.v`. |
+| A lambda that captures a reassigned local, parameter, or loop variable | The same single-field box class. |
+| `global count` | Pass 1 collects `global` names; Pass 2 lowers all module reads and writes (including functions without `global`) to a 1-item module list. |
+| `g = (x * 2 for x in items)`, `for y in (genexpr)`, `return (genexpr)`, genexpr as project-fn arg | A top-level generator function (`-> Iterator[T]`, adding `from collections.abc import Iterator` if missing). Existing fused consumers (`dict`, `sorted`, `join`, `list`, `extend`, `sum`, `any`, `all`, `min`, `max`, `for enumerate`) stay untouched. |
+| `e = enumerate(items, start=k)` as a value | A top-level generator function forwarding optional `start`. |
 
-This goal needs `ast-passes`.
+Prerequisites (`ast-passes`, `typed-rewrites`, `writer-scans`) are all
+already implemented. Note: `call-forms` (#28) also edits `Ctx` and runs
+Pass 2 in the indexer, so do not run `closures` and `call-forms` in
+parallel; whichever lands second must test both together.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -48,11 +51,19 @@ This goal needs `ast-passes`.
 ## Files to Touch
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/closures.py
+- Py2APK/compiler_j/passes/facts.py
 - Py2APK/compiler_j/infer.py
 - tests/test_ast_passes.py
-- tests/idioms/closures.py
+- tests/test_python_idioms.py
+- tests/test_cli_compile_lambda.py
+- tests/test_writer_scans.py
+- tests/idioms/closures_genexpr.py
+- tests/idioms/closures_nested.py
+- tests/idioms/closures_global.py
+- docs/ast-passes.md
 - docs/covered.md
 - docs/not-covered.md
+- ROADMAP.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/closures/facts.md`](facts.md)

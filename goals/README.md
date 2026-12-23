@@ -27,12 +27,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 24
-- 🟡 **Ready to Execute (Pending)**: 15 (10 independent ⚡, 5 unblocked 🔗)
+- **Total Goals**: 25
+- 🟡 **Ready to Execute (Pending)**: 16 (11 independent ⚡, 5 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 3
 - 🟢 **Implemented**: 6 (1 verified 📜, 5 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 2 immediate (Tier 1), 21 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 159/404 completed (39%)
+- 🎯 **By Tier**: 2 immediate (Tier 1), 22 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 159/416 completed (38%)
 
 ---
 
@@ -50,6 +50,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`set-comparisons`](set-comparisons/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#39)` | - | Support set comparison operators <=, <, >=, > — Support subset and superset comparisons (a <= b, a < b, a >= b, a > b) on sets m... | `/goal goals/set-comparisons/goal.md` |
 | [`dict-merge-op`](dict-merge-op/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#40)` | - | Support dict merge operators d1 | d2 and d1 |= d2 — Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) instead... | `/goal goals/dict-merge-op/goal.md` |
 | [`chained-list-assign`](chained-list-assign/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#41)` | - | Support chained list assignment with mutation (a = b = [1]; a.append(2)) — Allow chained assignment of a list literal (a = b = [1]) followed by append or o... | `/goal goals/chained-list-assign/goal.md` |
+| [`list-param-alias`](list-param-alias/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#42)` | - | Preserve aliasing when passing an ArrayList to a list parameter — Fix silent wrong output when a growable local list (ArrayList) is passed to a fu... | `/goal goals/list-param-alias/goal.md` |
 | [`async-with`](async-with/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#23)` | Deps met: ast-passes | Compile async with, and add asyncio.Lock and Semaphore — Compile `async with` in `Py2APK/compiler_j`, for any class with an async `__aent... | `/goal goals/async-with/goal.md` |
 | [`closures`](closures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#27)` | Deps met: ast-passes | Functions in functions, nonlocal, global, and generator values — These forms do not compile today. Processors of `ast-passes` move each one to th... | `/goal goals/closures/goal.md` |
 | [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
@@ -70,4 +71,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
 | [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d15107e` |
-| [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `bafd247` |
+| [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `ae972e3` |
