@@ -70,8 +70,7 @@ Verdict: PASS
   "schema": "sila/memory-writes/v1",
   "goal_slug": "text-formats",
   "prime": {
-    "ran": true,
-    "timestamp": "2026-12-24T01:49:40+03:00"
+    "ran": true
   },
   "recall": [
     {"query": "format spec", "matches": 5},

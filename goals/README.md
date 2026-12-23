@@ -29,10 +29,10 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 ## Summary
 - **Total Goals**: 27
 - 🟡 **Ready to Execute (Pending)**: 15 (12 independent ⚡, 3 unblocked 🔗)
-- ⛔ **Blocked on Prerequisites**: 4
-- 🟢 **Implemented**: 8 (1 verified 📜, 7 stale ⚠️, 0 unverified)
+- ⛔ **Blocked on Prerequisites**: 3
+- 🟢 **Implemented**: 9 (1 verified 📜, 8 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 24 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 206/441 completed (46%)
+- 📋 **Execution Tasks Progress**: 227/441 completed (51%)
 
 ---
 
@@ -53,9 +53,8 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`list-param-alias`](list-param-alias/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#42)` | - | Preserve aliasing when passing an ArrayList to a list parameter — Fix silent wrong output when a growable local list (ArrayList) is passed to a fu... | `/goal goals/list-param-alias/goal.md` |
 | [`dynamic-format-spec`](dynamic-format-spec/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#43)` | - | Support dynamic format spec strings in format(x, spec) and f-strings — Allow non-literal string format specs (format(x, spec_var) and f'{x:{spec_var}}'... | `/goal goals/dynamic-format-spec/goal.md` |
 | [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
-| [`text-formats`](text-formats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#29)` | Deps met: ast-passes | `str.format`, `format()`, `format_map`, and `%` forms as f-strings — f-strings compile now, with the full format mini-language. These other formattin... | `/goal goals/text-formats/goal.md` |
 | [`generator-close`](generator-close/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#37)` | Deps met: generator-try-except | Support generator close() and consumer early-break cleanup — Run a generator's active finally and with cleanup when close() is called or when... | `/goal goals/generator-close/goal.md` |
-| [`const-format-templates`](const-format-templates/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#44)` | Prereqs: text-formats | Support module-constant format templates (FMT.format(...) and FMT % x) — Allow str.format() and % formatting when the template is a module-level string c... | `/goal goals/const-format-templates/goal.md` |
+| [`const-format-templates`](const-format-templates/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#44)` | Deps met: text-formats | Support module-constant format templates (FMT.format(...) and FMT % x) — Allow str.format() and % formatting when the template is a module-level string c... | `/goal goals/const-format-templates/goal.md` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#24)` | Prereqs: async-pool | Implement an aiohttp client on top of requests — Make normal `aiohttp` client code compile, and run on the JVM and on Android. Th... | `/goal goals/aiohttp-client/goal.md` |
 | [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
 | [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP ⛔ Blocked (#26)` | Prereqs: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |
@@ -71,6 +70,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
 | [`closures`](closures/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `fb9dc00` |
+| [`text-formats`](text-formats/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `f74bdd6` |
 | [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d15107e` |
 | [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ae972e3` |
-| [`async-with`](async-with/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `d13c7a4` |
+| [`async-with`](async-with/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d13c7a4` |
