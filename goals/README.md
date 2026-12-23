@@ -28,11 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 25
-- 🟡 **Ready to Execute (Pending)**: 16 (11 independent ⚡, 5 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 15 (11 independent ⚡, 4 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 3
-- 🟢 **Implemented**: 6 (1 verified 📜, 5 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 7 (1 verified 📜, 6 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 22 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 159/416 completed (38%)
+- 📋 **Execution Tasks Progress**: 182/416 completed (43%)
 
 ---
 
@@ -52,7 +52,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`chained-list-assign`](chained-list-assign/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#41)` | - | Support chained list assignment with mutation (a = b = [1]; a.append(2)) — Allow chained assignment of a list literal (a = b = [1]) followed by append or o... | `/goal goals/chained-list-assign/goal.md` |
 | [`list-param-alias`](list-param-alias/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#42)` | - | Preserve aliasing when passing an ArrayList to a list parameter — Fix silent wrong output when a growable local list (ArrayList) is passed to a fu... | `/goal goals/list-param-alias/goal.md` |
 | [`async-with`](async-with/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#23)` | Deps met: ast-passes | Compile async with, and add asyncio.Lock and Semaphore — Compile `async with` in `Py2APK/compiler_j`, for any class with an async `__aent... | `/goal goals/async-with/goal.md` |
-| [`closures`](closures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#27)` | Deps met: ast-passes | Functions in functions, nonlocal, global, and generator values — These forms do not compile today. Processors of `ast-passes` move each one to th... | `/goal goals/closures/goal.md` |
 | [`call-forms`](call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: ast-passes | `*args`, `**kwargs`, keyword-only parameters, and other defaults — These parameter forms do not compile today. Processors of `ast-passes` write eac... | `/goal goals/call-forms/goal.md` |
 | [`text-formats`](text-formats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#29)` | Deps met: ast-passes | `str.format`, `format()`, and more `%` forms, as f-strings — f-strings compile now, with the full format mini-language. These other forms do ... | `/goal goals/text-formats/goal.md` |
 | [`generator-close`](generator-close/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#37)` | Deps met: generator-try-except | Support generator close() and consumer early-break cleanup — Run a generator's active finally and with cleanup when close() is called or when... | `/goal goals/generator-close/goal.md` |
@@ -70,5 +69,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `72bb133` |
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
+| [`closures`](closures/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `fb9dc00` |
 | [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d15107e` |
-| [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `ae972e3` |
+| [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ae972e3` |

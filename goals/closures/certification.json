@@ -1,0 +1,22 @@
+{
+  "goal_slug": "closures",
+  "certified_at": "2026-12-23T13:29:38.672166889Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/closures/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "fb9dc00b1ebb5b1d51e44a06a9c6a6b410e641ff",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

@@ -90,4 +90,5 @@
 
 ## Git Pin Points
 - goal created: `903184c`
-- plan refined from multi-model critique: 2026-12-23
+- goal first verification passed: `fb9dc00`
+- goal last verification passed: `fb9dc00`
