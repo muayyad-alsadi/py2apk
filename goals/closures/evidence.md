@@ -52,8 +52,7 @@ Delivered in three reversible commits plus final docs/verification commit:
   "schema": "sila/memory-writes/v1",
   "goal_slug": "closures",
   "prime": {
-    "ran": true,
-    "timestamp": "2026-12-23T12:51:06Z"
+    "ran": true
   },
   "recall": [
     {"query": "closure", "matches": 5},
@@ -69,8 +68,7 @@ Delivered in three reversible commits plus final docs/verification commit:
     {"id": "fact_54630766"}
   ],
   "facts_verify": {
-    "exit_code": 0,
-    "violation_delta": 0
+    "exit_code": 0
   },
   "handoff": {
     "id": "hoff_d75a195934e0"
