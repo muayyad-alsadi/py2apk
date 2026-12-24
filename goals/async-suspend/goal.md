@@ -33,8 +33,10 @@ the pieces.
 What we get:
 
 - The ceiling of the pool cannot lead to a deadlock, also when tasks wait
-  for a signal or sleep in a loop that never ends. This closes the two
-  open cases of `async-pool`.
+  for a signal or sleep in a loop that never ends. This closes the first
+  two open cases of `async-pool`, and the regression with `Semaphore(0)`
+  and with a `Lock` that another task releases. The third case, a raw Java
+  `Future`, still keeps its thread.
 - A long `asyncio.sleep` costs no thread.
 - `async-nio` becomes possible. `asyncio.Event`, `Queue`, `wait_for`, and
   `task.cancel()` also become possible, as their own goals.

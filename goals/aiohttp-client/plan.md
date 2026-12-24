@@ -124,8 +124,10 @@ What this means for the work here:
       Say to use `ClientSession`, or `aiohttp.request`, for `get` and
       `post`.
       Run `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`, the full test suite one time, and
-      `ripwire . --quality-delta --legend=compact`. Fix all failures.
+- [ ] Run `just check`, `just lint`, `just test` with
+      `tests/test_pythonic_types.py` and each test file of this goal, and
+      `ripwire . --quality-delta --format=lines`. Do not run the full
+      suite. Fix all failures.
 - [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
       this goal. Run `sila facts verify`, and record the exit code and the
       violation delta. Write `goals/aiohttp-client/evidence.md` with

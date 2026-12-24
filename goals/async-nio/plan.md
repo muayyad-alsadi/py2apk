@@ -42,8 +42,10 @@ Read [facts.md](facts.md) first. Start when `async-suspend` and
 - [ ] Update `docs/asyncio-threads.md`, `docs/covered.md`,
       `docs/not-covered.md`, and `ROADMAP.md`. Run
       `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`, the full test suite one time, and
-      `ripwire . --quality-delta --legend=compact`. Fix all failures.
+- [ ] Run `just check`, `just lint`, `just test` with
+      `tests/test_pythonic_types.py` and each test file of this goal, and
+      `ripwire . --quality-delta --format=lines`. Do not run the full
+      suite. Fix all failures.
 - [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
       this goal. Run `sila facts verify`, and record the exit code and the
       violation delta. Write `goals/async-nio/evidence.md` with

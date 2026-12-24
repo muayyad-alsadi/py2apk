@@ -35,8 +35,11 @@ done. Commit each phase by itself.
       `or`, a loop, a condition, `try`, `finally`, `async with`, `return`,
       and `gather`.
 - [ ] `async for`, `anext`, and an `await` in an async generator.
-- [ ] `asyncio.sleep` on one timer thread. If `asyncio.Lock` and
-      `Semaphore` exist, they keep a list of waiters and block no thread.
+- [ ] `asyncio.sleep` on one timer thread. `asyncio.Lock`, `Semaphore`,
+      and `BoundedSemaphore` keep a list of waiters and block no thread.
+      Test 20 tasks that wait for `Semaphore(0)`, and a `Lock` that another
+      task releases, with a ceiling of 1. Then remove this case from
+      `docs/not-covered.md`.
 - [ ] Remove "a waiter helps" from `async-pool` if no code needs it.
 
 ## Phase 3 — Optional: a long loop gives others a turn
@@ -74,8 +77,10 @@ Start this only when Phase 2 works. Read "Optional" in
 - [ ] Update `docs/asyncio-threads.md`, `docs/covered.md`,
       `docs/not-covered.md`, and `ROADMAP.md`. Run
       `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`, the full test suite one time, and
-      `ripwire . --quality-delta --legend=compact`. Fix all failures.
+- [ ] Run `just check`, `just lint`, `just test` with
+      `tests/test_pythonic_types.py` and each test file of this goal, and
+      `ripwire . --quality-delta --format=lines`. Do not run the full
+      suite. Fix all failures.
 - [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
       this goal. Run `sila facts verify`, and record the exit code and the
       violation delta. Write `goals/async-suspend/evidence.md` with

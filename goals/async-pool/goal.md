@@ -18,7 +18,7 @@ raises an error, because it would stop the app (ANR).
 | No ANR | `asyncio.run` can block the UI thread | It raises an error there |
 | Ready threads, not zero at start | Zero at start, and zero again after 60 free seconds | 4 threads start with the first class that has an `async def`, and they stay |
 | A ceiling | None. 338 threads in a test | A hard 16, and then a queue |
-| The ceiling makes no deadlock | No ceiling | Safe for `await`, `gather`, `create_task`, `async for`, and `Lock`. Not safe when 16 tasks wait for a signal, or never end |
+| The ceiling makes no deadlock | No ceiling | Safe for `await`, `gather`, `create_task`, `async for`, and a `Lock` that its holder releases. Not safe when 16 tasks wait for a signal or a Java `Future` in our queue, or never end |
 
 After this goal:
 
@@ -30,6 +30,10 @@ After this goal:
 4. An `await` does not lock the pool. A thread that must wait takes that
    task out of the queue and runs it itself. This is safe also with a
    ceiling of 1.
+5. `async for` over an async generator uses no queue and no second thread.
+6. `await super().m()`, `super().m() + 1`, and `await` of an inherited
+   method compile.
+7. An error in a task that nobody awaits is printed, and not lost.
 
 The last row of the table needs a second goal: `await` gives its thread
 back. [facts.md](facts.md#what-this-goal-does-not-solve) has the test. Do
@@ -45,8 +49,14 @@ async def load(self) -> None:               # pool thread
     self.runOnUiThread(lambda: self.show(page))
 ```
 
-Programs do not change, except one that calls `asyncio.run` on the UI
-thread. No template does this.
+Three kinds of program change:
+
+- `asyncio.run` on the UI thread raises an error. No template does this.
+- `asyncio.run` inside an `async def` raises an error, as in CPython.
+- 16 or more tasks that wait for a signal from a queued task now lock:
+  `Semaphore(0)`, a `Lock` that another task releases, a `Promise`
+  completed by hand, or a Java `Future`. `async-suspend` repairs all but
+  the raw Java calls.
 
 | Android 35 emulator | Now | This goal, tested with a ceiling of 8 |
 |---|---|---|
@@ -61,11 +71,12 @@ This also prepares `java.nio`. Later, one thread waits in `select` for all
 sockets, and these ready threads do the work. [facts.md](facts.md) has the
 design, the deadlock tests, and what is missing for `java.nio`.
 
-This goal needs no other goal. `aiohttp-client` needs this one.
+This goal needs `compiler-rebuild-stamp`: without it, a new caller meets
+an old `.j` file with no `m$direct`. `aiohttp-client` needs this goal.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
-- **Depends On**: none
+- **Mode**: Dependent (requires prerequisite goals)
+- **Depends On**: compiler-rebuild-stamp
 - **Sequence**: 21
 - **Shape**: ship
 - **Tier**: roadmap
@@ -73,13 +84,19 @@ This goal needs no other goal. `aiohttp-client` needs this one.
 
 ## Files to Touch
 - Py2APK/compiler_j/async_await.py
+- Py2APK/compiler_j/calls.py
+- Py2APK/compiler_j/comprehensions.py
+- Py2APK/compiler_j/generators.py
 - Py2APK/compiler_j/indexer.py
+- Py2APK/compiler_j/loops.py
 - Py2APK/compiler_j/module.py
 - Py2APK/stdlib/py2apk.py
 - Py2APK/stdlib/asyncio.py
 - tests/idioms/await_chain.py
 - tests/test_async_await.py
+- tests/test_async_generators.py
 - tests/test_async_runtime.py
+- docs/asyncio-threads.md
 - docs/covered.md
 - docs/not-covered.md
 - ROADMAP.md

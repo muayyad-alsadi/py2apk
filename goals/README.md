@@ -27,12 +27,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 30
+- **Total Goals**: 32
 - 🟡 **Ready to Execute (Pending)**: 4 (4 independent ⚡, 0 unblocked 🔗)
-- ⛔ **Blocked on Prerequisites**: 3
+- ⛔ **Blocked on Prerequisites**: 5
 - 🟢 **Implemented**: 23 (8 verified 📜, 15 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 2 immediate (Tier 1), 27 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 429/549 completed (78%)
+- 🎯 **By Tier**: 3 immediate (Tier 1), 28 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 429/574 completed (74%)
 
 ---
 
@@ -40,10 +40,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#21)` | - | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
+| [`compiler-rebuild-stamp`](compiler-rebuild-stamp/goal.md) | `🎯 Immediate` | `🚢 SHIP ⚡ Independent (#20)` | - | Compile again when the compiler changes, and after a failed stdlib build — Now a new Py2APK keeps the old `.j` files of a project and of the stdlib cache. ... | `/goal goals/compiler-rebuild-stamp/goal.md` |
 | [`sequence-ordering`](sequence-ordering/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#45)` | - | Support lexicographical ordering <, <=, >, >= on list, tuple, and bytes — Implement item-by-item lexicographical comparisons (<, <=, >, >=) on lists, tupl... | `/goal goals/sequence-ordering/goal.md` |
 | [`object-number-equality`](object-number-equality/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#46)` | - | Fix boxed numeric equality (1 == 1.0), >2^53 int order, and wide int pow — Fix silent wrong answers on boxed numeric equality (1 == 1.0 and {1} == {1.0}), ... | `/goal goals/object-number-equality/goal.md` |
 | [`collection-pop-and-views`](collection-pop-and-views/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#47)` | - | Support dict.popitem(), set.pop(), and dict.keys() set operations — Implement missing dict.popitem(), set.pop(), and dict.keys() set operations (d.k... | `/goal goals/collection-pop-and-views/goal.md` |
+| [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#21)` | Prereqs: compiler-rebuild-stamp | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
+| [`async-call-forms`](async-call-forms/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#27)` | Prereqs: async-pool | Compile more async forms: module-level run, captured locks, and kept tasks that fail — Three forms of normal asyncio code differ from CPython after `async-pool`: 1. `X... | `/goal goals/async-call-forms/goal.md` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#24)` | Prereqs: async-pool | Implement an aiohttp client on top of requests — Make normal `aiohttp` client code compile, and run on the JVM and on Android. Th... | `/goal goals/aiohttp-client/goal.md` |
 | [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
 | [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP ⛔ Blocked (#26)` | Prereqs: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |

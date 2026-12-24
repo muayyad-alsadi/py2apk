@@ -230,7 +230,12 @@ The general reasons:
   ceiling of 1, 2, 3, and 8. 500 programs also passed on Android, with a
   ceiling of 1 and 8. The simple pool locked in the first program.
 - `asyncio.Lock` is safe for the same reason: the task that holds it
-  already has a thread. The same task must release it.
+  already has a thread. The same task must release it. Waiters cannot fill
+  the pool before the holder: the first one that runs is the holder.
+- **Help uses the stack of the waiter.** 3000 tasks, each made and awaited
+  by the one before it, work now. In a Java model (OpenJDK 25,
+  2026-12-25) with the default stack, a ceiling of 1 passed 900 and
+  overflowed at 1500. With a stack of 8 MB, 50000 passed.
 - A program can still lock itself: A waits for B, and B waits for A. It
   also locks in CPython. No pool can repair it.
 
@@ -247,9 +252,19 @@ when they take all threads of the pool at the same time:
    `while True: await asyncio.sleep(60)`. The other tasks wait for all
    time. Tested with sleeps of 5 s: a short task waited 5 s.
 
+3. **They wait for a Java `Future` whose work is in our queue.** The
+   waiter cannot find the task, so it cannot help. In the model, two such
+   tasks with a ceiling of 2 **locked**. Use an `async def`, or run the
+   `Future` on another pool. Do not call `run()` on the `Future` from the
+   waiter: it can belong to a pool with its own thread rules.
+
 With an `await` that blocks, a hard ceiling cannot avoid this. Our
-`asyncio` has no `Event`, `Queue`, or `Condition` now, so normal code does
-not reach case 1. Do not add them before the next goal.
+`asyncio` has no `Event`, `Queue`, or `Condition` now. Do not add them
+before the next goal. But `Semaphore(0)`, and a `Lock` that another task
+releases, are also signals, and they came with `async-with`. 20 tasks that
+wait for a `Semaphore(0)` finish now (JVM and CPython, 2026-12-25), and
+lock with a ceiling of 16. This is a regression that we accept until
+`async-suspend`, which gives `Lock` and `Semaphore` a list of waiters.
 
 **The real solution: `await` gives its thread back.** Then a task that
 waits holds memory, and no thread. The compiler makes a state machine, as
@@ -347,7 +362,20 @@ have the full comparison.
 - The pool is one `Executors.newCachedThreadPool`, made on first use
   (`_EXECUTOR_HOLDER_JASMIN` in `Py2APK/compiler_j/module.py`). It has no
   ceiling, and it ends each thread after 60 free seconds.
-
+- `submit` has four callers: `_emit_async_wrapper`,
+  `_async_generator_class`, `_async_generator_aclose_lines`, and
+  `anext_default`. The two generator callers send the same object for each
+  step, so the "started" flag cannot be on that object.
+- `await super().m()`, `super().m() + 10`, and `await self.m()` with `m`
+  only in a base class do not compile (tested 2026-12-25).
+- A `def` that returns a `Promise` can replace an `async def`, and the
+  right method runs. `m$direct` must keep this.
+- An error in a task that nobody awaits prints nothing. CPython prints the
+  traceback to `stderr`.
+- `_emit_clinit` writes nothing for a class with no static fields.
+  `weather_builtin` has such a class.
+- `LinkedTransferQueue.put` does not call `offer`, so the handler cannot
+  loop (checked with `javap`, OpenJDK 25).
 - No template blocks the UI thread. All slow work in `templates/` is in an
   `async def`, and no template calls `asyncio.run`. Checked by reading, on
   2026-12-20.
@@ -372,7 +400,8 @@ have the full comparison.
 - A subclass can replace an `async def` with another one, or with a `def`
   that returns a `Promise`. The method of the real class must run.
 - Old `.j` files do not have the new methods. A project and the stdlib
-  cache that an older Py2APK compiled must compile again.
+  cache that an older Py2APK compiled must compile again. The goal
+  `compiler-rebuild-stamp` does this, so it comes first.
 - Deep chains now use one stack. CPython stops at 1000 levels with
   `RecursionError`.
 - A `ThreadPoolExecutor` with a normal queue does not grow above its core
@@ -384,10 +413,10 @@ have the full comparison.
 
 - A monitor, or any other way to go above the ceiling.
 - `await` as a state machine. It is the next goal.
-- `Selector` and cancellation.
-- `async for` over an async generator with no queue. Each step still goes
-  through the queue, and the waiter must help. Without the queue, it would
-  be faster. That is a good next goal.
+- `Selector` (the goal `async-nio`) and cancellation (it needs
+  `async-suspend`).
+- `asyncio.run` at module level, and a nested `async def` that uses an
+  outer `Semaphore`. The goal `async-call-forms` has them.
 
 ## Git Pin Points
 - goal created: `a84d388`
