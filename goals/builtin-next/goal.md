@@ -1,10 +1,19 @@
-# Goal: Support next(it) and next(it, default) builtin
+# Goal: Support `next()`, `iter()`, and PEP 479 generator exhaustion
 
 ## Goal Description
-Implement Python's sync next(iterator) and next(iterator, default) builtin for iterators and generators, raising StopIteration when exhausted without a default.
+Implement Python's sync `next(iterator[, default])`, `iter(iterable)`, and
+`iter(callable, sentinel)` builtins across sync generators, generator
+expressions, `Iterator[T]`, `itertools`, `re.finditer`, and built-in
+containers (`list`, `set`, `dict`, `str`, `tuple`, `range`, `Iterable`, and
+`__iter__`). Fixes `_note_iterator` element-type collisions across multiple
+`Iterator[T]` types, PEP 479 (`StopIteration` leaking from a generator body
+becomes `RuntimeError`), `None` defaults (including `anext(g, None)`), Pass 1
+inference, and lambda builtin recognition.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
+- **Mode**: Independent (coordinates with `keyerror-message`, `print-eval-order`,
+  and `math-special-floats` — do not run in parallel if editing `builtins.py`
+  or `calls.py`)
 - **Depends On**: none
 - **Sequence**: 35
 - **Shape**: ship
@@ -13,10 +22,23 @@ Implement Python's sync next(iterator) and next(iterator, default) builtin for i
 
 ## Files to Touch
 - Py2APK/compiler_j/builtins.py
+- Py2APK/compiler_j/calls.py
 - Py2APK/compiler_j/generators.py
+- Py2APK/compiler_j/loops.py
+- Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/lambdas.py
+- Py2APK/compiler_j/async_await.py
+- Py2APK/compiler_j/passes/calls.py
+- Py2APK/compiler_j/passes/__init__.py
+- Py2APK/stdlib/py2apk.py
 - tests/idioms/builtin_next.py
+- tests/test_builtin_next.py
+- tests/test_cli_compile_generator.py
+- tests/test_async_generators.py
+- tests/test_ast_passes.py
 - docs/covered.md
 - docs/not-covered.md
+- docs/ast-passes.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/builtin-next/facts.md`](facts.md)
@@ -31,7 +53,7 @@ Implement Python's sync next(iterator) and next(iterator, default) builtin for i
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
