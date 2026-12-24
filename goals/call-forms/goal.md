@@ -1,37 +1,38 @@
-# Goal: `*args`, `**kwargs`, keyword-only parameters, and other defaults
+# Goal: `*args`, `**kwargs`, keyword-only parameters, and constant defaults
 
 ## Goal Description
 
-These parameter forms do not compile today. Processors of `ast-passes`
-write each one as a plain parameter, and change each call to match.
+These parameter forms do not compile today. A small signature normalizer
+runs before `infer_types` (in both `_read_tree` and `lower`), and the
+call binder in `calls.py` packs `*args` and `**kwargs` using metadata on
+`_MethodSignature` (departing from the processor guideline because
+method/constructor/inherited calls need receiver types that Pass 2 does
+not have; document this departure in `evidence.md`).
 
 ```python
-def total(*numbers: int) -> int:        # numbers: list[int]
+def total(*numbers: int) -> int:        # numbers: tuple[int, ...]
     return sum(numbers)
 
-total(1, 2, 3)                          # total([1, 2, 3])
+total(1, 2, 3)                          # packs into tuple
 ```
 
-| Form | What the processor writes |
+| Form | How it compiles |
 |---|---|
-| `*numbers: int` | `numbers: list[int]`. A call packs its extra arguments in a list. |
-| `**options: str` | `options: dict[str, str]`. A call packs its extra keywords in a dict. |
-| `*, fast: bool = False` | A plain parameter. Calls already use the keyword. |
-| `x: int, /, y: int` | Plain parameters. |
-| `b: int = base()` | A module value, made one time at start, as CPython does. A call that leaves out `b` passes it. |
-| `f(*items)`, `f(**options)` | When `f` has `*args` or `**kwargs`, the list or the dict goes in as it is. |
+| `*numbers: int` | `tuple[int, ...]` parameter (including empty `total()`). Binder packs extra positional args. |
+| `**options: str` | `dict[str, str]` parameter preserving call order. Binder packs extra keywords into a fresh dict. |
+| `*, fast: bool = False` and `def f(a=1, *, b)` | Defaults stored by parameter name (not trailing position), so required kwonly after defaults works. |
+| `x: int, /, y: int` (and `def f(a, /, **kw)` called as `f(1, a=2)`) | Positional-only enforced by binder; `a=2` routes to `**kw`. |
+| `LIMIT`, `60 * 60`, `(1, 2)` as defaults | Constant-folded into literal/tuple defaults in `_MethodSignature`. |
+| `f(1, *items)`, `f(*a, *b)`, `f(**options, k=1)` | Always builds a fresh sequence/dict (`[*items]`, `{**options}`) so callee mutations cannot alias caller's dict. |
+| Methods, `__init__`, `@staticmethod`, `async def`, generators, nested `def`, `__aexit__(self, *args)` | All share the normalized signature and binder path. |
 
-One goal, because each form changes a signature and its calls in the
-same way. The index of the project must see the new signatures. So this
-goal makes `_read_tree` (`Py2APK/compiler_j/indexer.py:112`) run pass 2,
-and adds `ctx.project` to the context of `ast-passes`.
+Also fixes an existing silent keyword evaluation-order bug
+(`f(b=s(1), a=s(2))` currently evaluates `s(2)` before `s(1)` on the
+JVM) as a standalone `fix:` commit.
 
-**This also opens the standard library.** Many pure Python modules use
-`*args`. Today only the modules without it compile.
-
-This goal needs `ast-passes`. Note: `closures` (#27) also edits `Ctx`,
-so do not run `call-forms` and `closures` in parallel; whichever lands
-second must test both together.
+Prerequisites `ast-passes` and `closures` are already implemented. Note:
+do not run in parallel with `list-param-alias`, which also edits
+`calls.py` and `module.py`.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -45,10 +46,17 @@ second must test both together.
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/call_forms.py
 - Py2APK/compiler_j/indexer.py
+- Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/types.py
+- Py2APK/compiler_j/calls.py
+- Py2APK/compiler_j/module.py
 - tests/test_ast_passes.py
+- tests/test_function_defaults.py
 - tests/idioms/call_forms.py
+- docs/ast-passes.md
 - docs/covered.md
 - docs/not-covered.md
+- ROADMAP.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/call-forms/facts.md`](facts.md)
@@ -63,7 +71,7 @@ second must test both together.
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`, `.py2apk/jasmin-baseline.json`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 

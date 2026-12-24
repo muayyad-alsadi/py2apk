@@ -1,59 +1,88 @@
-# Plan: `*args`, `**kwargs`, keyword-only parameters, and other defaults
+# Plan: `*args`, `**kwargs`, keyword-only parameters, and constant defaults
 
-Read [facts.md](facts.md) first. Start when `ast-passes` is done.
+Read [facts.md](facts.md) first. Prerequisites `ast-passes` and
+`closures` are already complete. Commit each logical step separately.
 
-## Phase 1 — Tests first, and the open questions
+## Phase 1 — Baseline and tests
 
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
-      `varargs`, `kwargs`, and `default parameter`. Record each query and
-      its match count. Run `ripwire . --impact=_index_source` and
-      `--impact=_module_constant_literal`.
-- [ ] Add `tests/idioms/call_forms.py` with each form of the goal table,
-      also from a second module. It fails now.
-- [ ] Answer the two open questions of facts. Write each answer in facts.
+      `varargs`, `kwargs`, `default parameter`, and `indexer`. Record
+      each query and its match count. Run `ripwire . --impact=` for
+      `_index_source`, `_module_constant_literal`,
+      `_parameter_default_map`, `_parameters`, `_order_arguments`, and
+      `_parameter_signature`.
+- [ ] Run `just jasmin-snapshot` before any code edit so Phase 3 can
+      verify zero unintended diffs with `just jasmin-diff` (allowlisting
+      only the keyword evaluation-order fix).
+- [ ] Add `tests/idioms/call_forms.py` covering: `*args` (including
+      empty `total()`, `len`, indexing, iteration, `sum`, forwarding
+      `wrapper(*args, **kwargs)`), `**kwargs` (call-order iteration,
+      dict isolation on `f(**d)`), `def f(a=1, *, b)`, `def f(a, /, **kw)`
+      called as `f(1, a=2)`, mixed `f(1, *xs, *ys, x=2, **d)`, methods /
+      `__init__` / `@staticmethod` / `async def` / generators / nested
+      `def`, `async def __aexit__(self, *args: object)`, `LIMIT` /
+      `60 * 60` / `(1, 2)` defaults, and `f(b=s(1), a=s(2))` evaluation
+      order.
+- [ ] Add cross-module tests (both file orders) and rejection table in
+      `tests/test_function_defaults.py` (updating lines 274–277):
+      unannotated `*args`/`**kwargs`, unknown/duplicate keyword, missing
+      required kwonly, keyword for posonly, calling `*args` through a
+      function value, `f(*items)` on fixed-arity, `f(**d)` without
+      `**kwargs`, non-literal call defaults (`base()`), and Java varargs.
 
-## Phase 2 — The processors
+## Phase 2 — Implementation (in order)
 
-All in `passes/call_forms.py`. Register them in `passes/__init__.py`.
-
-- [ ] Make `_read_tree` call `lower` of `ast-passes`, so the index sees
-      the new signatures. Add `ctx.project`, the index of the other
-      modules. The Jasmin of the test programs does not change.
-- [ ] The signature: `*args`, `**kwargs`, keyword-only, and
-      positional-only become plain parameters. The index keeps the place
-      of `*args` and `**kwargs`.
-- [ ] The calls: pack the extra arguments in a list, and the extra
-      keywords in a dict. Use the index for a function of another module.
-      `f(*items)` and `f(**options)` pass the value as it is.
-- [ ] A default that is not a literal: a module value, and the call sites
-      pass it. A tuple of literals is also a module value.
-- [ ] Each case that cannot work gives one clear error at the user's line.
-      Add these rows to `tests/test_ast_passes.py`.
-- [ ] Find one module of the standard library that fails now only because
-      of `*args`. Show that it compiles. Write its name in `evidence.md`.
+- [ ] **Step 1 (Signature normalization & Pass 1):** Add a lightweight
+      signature normalizer called before `infer_types` in `_read_tree`
+      and `lower` (do NOT run full `lower` in `_read_tree`). Teach
+      `_parameters` (`infer.py:484`) and `_local_types` (`infer.py:566`)
+      to bind `kwonlyargs`, `vararg`, and `kwarg`.
+- [ ] **Step 2 (Metadata & name-keyed defaults):** Extend
+      `_MethodSignature` (`types.py:33`) with `vararg`, `kwarg`,
+      `posonly_count`, and name-keyed defaults (handling `def f(a=1, *, b)`
+      across functions, methods, and constructors).
+- [ ] **Step 3 (Keyword evaluation order — standalone `fix:` commit):**
+      Hold call arguments in source left-to-right order in `calls.py`
+      before reordering for the JVM call, fixing `f(b=s(1), a=s(2))`.
+- [ ] **Step 4 (`*args` packing & empty `()`):** Pack extra positional
+      args and `f(1, *xs, *ys)` into a fresh `tuple[T, ...]` in
+      `calls.py`; fix passing `()` to a `tuple[T, ...]` parameter.
+- [ ] **Step 5 (`**kwargs` packing):** Pack extra keywords and
+      `f(**d, k=1)` into a fresh `LinkedHashMap` preserving call order
+      (copying `d` so caller's dict is never mutated). Handle `posonly`
+      + `**kwargs` name clash (`f(1, a=2)`).
+- [ ] **Step 6 (Constant & tuple defaults):** Fold module constant
+      names (`LIMIT`), constant expressions (`60 * 60`), and literal
+      tuples `(1, 2)` in `_parameter_default_map` / index.
+- [ ] Verify joint tests with `closures` (nested `def` with `*args` and
+      kwonly, `tests/test_ast_passes.py` idempotence and order tests).
 
 ## Phase 3 — Verification
 
-- [ ] Update `docs/covered.md` and `docs/not-covered.md`. Run
+- [ ] Run `just jasmin-diff` (allowlisting only the evaluation-order
+      fix).
+- [ ] Update `docs/ast-passes.md`, `docs/covered.md`,
+      `docs/not-covered.md`, and `ROADMAP.md`. Run
       `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`, the full test suite one time, and
+- [ ] Run `just check` (no new `ty` failures beyond baseline),
+      `just lint`, full tests, and
       `ripwire . --quality-delta --legend=compact`. Fix all failures.
-- [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
-      this goal. Run `sila facts verify`, and record the exit code and the
-      violation delta. Write `goals/call-forms/evidence.md` with
-      `Verdict: PASS` on its own line and a `sila/memory-writes/v1` block.
-- [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
-      nothing from this goal. Run `sila handoff "<summary>" --open="..."`
-      and record the ID.
+- [ ] Record a `sila case` for signature metadata and call-site packing
+      (plus a `lesson` for the keyword evaluation-order bug). Run
+      `sila facts verify` and `sila sync`, and write
+      `goals/call-forms/evidence.md` with `Verdict: PASS`, the
+      documented departure from the processor guideline, and a
+      `sila/memory-writes/v1` block.
+- [ ] Remove `.py2apk/jasmin-baseline.json` and temp files. Verify
+      `sila clean --repo --dry-run` is clean. Run `sila handoff` and
+      record the ID.
 
 ## Phase 4 — Closure
 
 - [ ] Check all completed tasks in `goals/call-forms/plan.md`.
-- [ ] Run `sila gate` before the commit.
+- [ ] Run `sila gate` before the final commit.
 - [ ] Commit with `(goals/call-forms/goal.md)` under `feat:`.
 - [ ] Certify: `sila goals certify call-forms --evidence=goals/call-forms/evidence.md`,
       or `sila goals audit call-forms`.
-- [ ] Run `sila goals`, commit the receipts, and check that
-      `sila goals --json` reports `status: "implemented"`,
-      `verification_status: "verified"`, `unverified_count: 0`, and that
-      `git status` is clean.
+- [ ] Run `sila goals`, commit the receipts, and verify `sila goals --json`
+      and clean `git status`.
