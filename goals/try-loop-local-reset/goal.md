@@ -1,7 +1,13 @@
-# Goal: Stop _run_body from resetting try-born locals in loops
+# Goal: Initialize conditionally born locals once at method entry
 
 ## Goal Description
-Fix silent wrong output in ordinary functions where _run_body/_define_born resets a local first assigned inside a try block to 0/null on every loop iteration.
+Commit `967b0f7` (`async-with`) already moved `try`-born local defaults to
+method entry, fixing the original loop-reset bug. However, no sync regression
+tests lock in that fix, dead `mark` plumbing remains in `_run_body` and
+`_define_born`, and locals first assigned in `except`, `else`, `finally`, `if`,
+or loop bodies still trigger JVM `VerifyError`. This goal adds the missing
+sync/async/context-manager regression tests and initializes all conditionally
+born locals once at method entry via `_new_local`.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
@@ -12,10 +18,15 @@ Fix silent wrong output in ordinary functions where _run_body/_define_born reset
 - **Memory Protocol**: required
 
 ## Files to Touch
-- Py2APK/compiler_j/exceptions.py
 - Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/exceptions.py
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/async_await.py
+- Py2APK/compiler_j/generators.py
 - tests/idioms/try_loop_locals.py
 - tests/test_try_exits.py
+- docs/covered.md
+- docs/not-covered.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/try-loop-local-reset/facts.md`](facts.md)
@@ -30,7 +41,7 @@ Fix silent wrong output in ordinary functions where _run_body/_define_born reset
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
