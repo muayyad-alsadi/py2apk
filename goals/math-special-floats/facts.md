@@ -70,3 +70,5 @@ critique):
 ## Git Pin Points
 - goal created: `903184c`
 - goal claimed: `9ac6feb`
+- goal first verification passed: `b12cdbb`
+- goal last verification passed: `b12cdbb`

@@ -73,5 +73,5 @@ critique):
 
 ## Git Pin Points
 - goal created: `903184c`
-- `py2apk.KeyError` added by `generator-close`: `8a2b216`
-- goal plan refined: `9f25f86`
+- goal first verification passed: `b12cdbb`
+- goal last verification passed: `b12cdbb`

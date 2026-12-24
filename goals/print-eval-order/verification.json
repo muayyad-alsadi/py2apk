@@ -1,0 +1,87 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "print-eval-order",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "fcac581410ea773fbf8bed64e134f0e9dd23074f16c29a8be62db2720287cbe0",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "a15fa8fab5b4e0c09f12923434dd322906a79f73c8304138e630d0418dff680b",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/calls.py",
+        "kind": "file",
+        "hash": "9338c13e323d25dd0b888359840b435e07ab5e24e1c125f6db631771022ad85b"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/statements.py",
+        "kind": "file",
+        "hash": "4b920444aaff60e69c30cedc5c899f20559c980292e4fed6289ea996f8fdd88e"
+      },
+      {
+        "path": "Py2APK/stdlib_cache.py",
+        "kind": "file",
+        "hash": "8f97c02851661b6073acbc39d251eff7e94ebb182600ce1f63aaa803e4a549b2"
+      },
+      {
+        "path": "docs/ast-passes.md",
+        "kind": "file",
+        "hash": "acb2fec9e6fc2b1f7c9356170ee8d5bd2083b80025e9a690d61011b9a991132e"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "6f5c68e2e444fc58bee7915aa0d41e961fcd5c5bba27d6de90c9eda41d5cfc12"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "fb7557cd1d0a2cf6f5608dc2dddb7ea42d4530655e64b56503830062c781a5e8"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/print_eval_order.py",
+        "kind": "file",
+        "hash": "39e656f5f376316fbfbb6cecd651afb15b171f5e7660cd4378575e6e47e25189"
+      },
+      {
+        "path": "tests/test_ast_passes.py",
+        "kind": "file",
+        "hash": "ac25e5a457978e513738f890d600b404ca650caaecd684f31825feca15d45d7c"
+      },
+      {
+        "path": "tests/test_print_call_and_bytes_text.py",
+        "kind": "file",
+        "hash": "4838703fa321bf58dceff59db9f45972b960339c69e45ddee8cb9a95dd463e03"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T13:15:05Z"
+}

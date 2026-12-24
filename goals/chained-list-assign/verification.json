@@ -1,0 +1,117 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "chained-list-assign",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "0fcad1a631006647174d951de8a73e5eebc7eccb322740f031577eabcad85c38",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "87783ccf73c1a776b53e2751e9ed8b72c9da143bcc70f7a31ea69c11eb8765cd",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/collections.py",
+        "kind": "file",
+        "hash": "65ea40855f11e6424823d9dff8a1fec6a5aeeb7c30a273c647cf63835e8b8e27"
+      },
+      {
+        "path": "Py2APK/compiler_j/expr.py",
+        "kind": "file",
+        "hash": "49d0433de94cb6b6d26ef938edbabcacf62269ff6ebba571848749059223717a"
+      },
+      {
+        "path": "Py2APK/compiler_j/hints.py",
+        "kind": "file",
+        "hash": "77b3bc93a03136d165372c6a1842a94430fd5d2c664304f62134adf77917891b"
+      },
+      {
+        "path": "Py2APK/compiler_j/infer.py",
+        "kind": "file",
+        "hash": "703d69d08191872cacf46c428925d6bee5a784f1d0e123df7b15d9bf44250d47"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/__init__.py",
+        "kind": "file",
+        "hash": "bca6c4f996c0271449a1ffebe5384f0c345624861ed938fa1a7c0e5a69c07c8f"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/facts.py",
+        "kind": "file",
+        "hash": "dd01e886c2a8af7d17b4a09b5e76ff963299f988469cfc0f14ae7e21ad0a2801"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/statements.py",
+        "kind": "file",
+        "hash": "4b920444aaff60e69c30cedc5c899f20559c980292e4fed6289ea996f8fdd88e"
+      },
+      {
+        "path": "Py2APK/compiler_j/places.py",
+        "kind": "file",
+        "hash": "388490384deabf551da957d098399c0ec60a9df4673eab3ea68f67eeb42e7913"
+      },
+      {
+        "path": "docs/ast-passes.md",
+        "kind": "file",
+        "hash": "acb2fec9e6fc2b1f7c9356170ee8d5bd2083b80025e9a690d61011b9a991132e"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "6f5c68e2e444fc58bee7915aa0d41e961fcd5c5bba27d6de90c9eda41d5cfc12"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "fb7557cd1d0a2cf6f5608dc2dddb7ea42d4530655e64b56503830062c781a5e8"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/chained_list_assign.py",
+        "kind": "file",
+        "hash": "f79d8dd9a60922ec17f250e240b270bd327b1908f51263c5535a1593d067a96b"
+      },
+      {
+        "path": "tests/test_ast_passes.py",
+        "kind": "file",
+        "hash": "ac25e5a457978e513738f890d600b404ca650caaecd684f31825feca15d45d7c"
+      },
+      {
+        "path": "tests/test_cli_compile_collections.py",
+        "kind": "file",
+        "hash": "33ad1dfea0c641ec195e5f7d15145f3d4a27e472efc65f740a9a17b0c394bea4"
+      },
+      {
+        "path": "tests/test_writer_scans.py",
+        "kind": "file",
+        "hash": "55687a97ea51e01a2976ca24378e42f34ccac18183d96aabf8a6412e6ffc8867"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T13:15:16Z"
+}

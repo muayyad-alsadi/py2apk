@@ -64,4 +64,5 @@ critique):
 
 ## Git Pin Points
 - goal created: `98ca567`
-- goal plan refined: `ea2e340`
+- goal first verification passed: `b12cdbb`
+- goal last verification passed: `b12cdbb`

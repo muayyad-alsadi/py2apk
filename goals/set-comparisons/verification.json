@@ -1,0 +1,72 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "set-comparisons",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "8ba5c04c57467128b85cefd60514934a643dfb06268742bc361b70199c3f2876",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "a1cf41abc51b8914bb59ac5b6d4c0984114b0d3d62b48a29db163d3661de040e",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/compare.py",
+        "kind": "file",
+        "hash": "8ac9ccbe7bc0c45668870c94f7cd7cd6ee770a40543123549062c94d5238e292"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "480d73b3774eada8a20f9f17d760db6a54d6b5c5756b522cd1c6117e9c5b2749"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "6f5c68e2e444fc58bee7915aa0d41e961fcd5c5bba27d6de90c9eda41d5cfc12"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "fb7557cd1d0a2cf6f5608dc2dddb7ea42d4530655e64b56503830062c781a5e8"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/set_comparisons.py",
+        "kind": "file",
+        "hash": "0f64403fea707747b049ae11007c6eeb46cded9da38c9bcdcac26ced5b9e115b"
+      },
+      {
+        "path": "tests/test_cli_compile_compare.py",
+        "kind": "file",
+        "hash": "b08f1dc080d6eb001cc6ce11419149d24b79c921f267ac96b7d953d653dbcc29"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T13:15:13Z"
+}

@@ -1,0 +1,132 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "builtin-next",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "466def24a10812f5a289c0f973b1d7c483581f86d5c0b32370d499f65843870e",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "b614781ddc28c082cc8f69bc824e6eb85a041266746464822b94e9721b9b633e",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/async_await.py",
+        "kind": "file",
+        "hash": "c2c4f97695c1d6a41d4c5a105dcffd2eb61a822c418d10d39204710828ce1b15"
+      },
+      {
+        "path": "Py2APK/compiler_j/builtins.py",
+        "kind": "file",
+        "hash": "f3767ec068c4237eab345d34f27ca3bd1b615d9171f9832859e0b544e4d21e0b"
+      },
+      {
+        "path": "Py2APK/compiler_j/calls.py",
+        "kind": "file",
+        "hash": "9338c13e323d25dd0b888359840b435e07ab5e24e1c125f6db631771022ad85b"
+      },
+      {
+        "path": "Py2APK/compiler_j/generators.py",
+        "kind": "file",
+        "hash": "f584c31561ca0856f3f34397928bc70d7252b30a45f61768ada96bd4c60414e2"
+      },
+      {
+        "path": "Py2APK/compiler_j/infer.py",
+        "kind": "file",
+        "hash": "703d69d08191872cacf46c428925d6bee5a784f1d0e123df7b15d9bf44250d47"
+      },
+      {
+        "path": "Py2APK/compiler_j/lambdas.py",
+        "kind": "file",
+        "hash": "2cc03baeabfa1dfc6b760183884d086c6404fb26b130c7c8c2819fe446080e1e"
+      },
+      {
+        "path": "Py2APK/compiler_j/loops.py",
+        "kind": "file",
+        "hash": "98a76c87e7bd9bed62b2fbf02dccef80d790da14f4ae3d3a43b588596b66a6cd"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/__init__.py",
+        "kind": "file",
+        "hash": "bca6c4f996c0271449a1ffebe5384f0c345624861ed938fa1a7c0e5a69c07c8f"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/calls.py",
+        "kind": "file",
+        "hash": "4bdb8a155bfadcb1a711d21e5785705c6f62c7bb9bc89e31b3f3196d60be5080"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "480d73b3774eada8a20f9f17d760db6a54d6b5c5756b522cd1c6117e9c5b2749"
+      },
+      {
+        "path": "docs/ast-passes.md",
+        "kind": "file",
+        "hash": "acb2fec9e6fc2b1f7c9356170ee8d5bd2083b80025e9a690d61011b9a991132e"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "6f5c68e2e444fc58bee7915aa0d41e961fcd5c5bba27d6de90c9eda41d5cfc12"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "fb7557cd1d0a2cf6f5608dc2dddb7ea42d4530655e64b56503830062c781a5e8"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/builtin_next.py",
+        "kind": "file",
+        "hash": "a8599551a0c425c0df89c1d0c654844445c1450f5e088bfc32fde0793cd2f3ab"
+      },
+      {
+        "path": "tests/test_ast_passes.py",
+        "kind": "file",
+        "hash": "ac25e5a457978e513738f890d600b404ca650caaecd684f31825feca15d45d7c"
+      },
+      {
+        "path": "tests/test_async_generators.py",
+        "kind": "file",
+        "hash": "27fac1ef2e6142bb9a7bf6aadbf2958c613d30ff76fa97aaab767e66079c6c19"
+      },
+      {
+        "path": "tests/test_builtin_next.py",
+        "kind": "file",
+        "hash": "5b64677794018b73dfae992e75fb511ad82e25a31dd2af760b086fa085e65eb6"
+      },
+      {
+        "path": "tests/test_cli_compile_generator.py",
+        "kind": "file",
+        "hash": "d51532bbad11bc03d41dd96b258400ec257dbcdbe594271d4b4e9d00a9e1af43"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T13:15:08Z"
+}
