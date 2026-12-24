@@ -1,0 +1,24 @@
+{
+  "goal_slug": "collection-pop-and-views",
+  "certified_at": "2026-12-24T23:40:40.509404421Z",
+  "certified_by": "claude-code",
+  "self_certified": true,
+  "self_certify_reason": "Single session with no second reviewer: 16 test files, the idiom on the JVM and CPython, and the Jasmin comparison passed",
+  "evidence_file": "goals/collection-pop-and-views/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "6a12046c6c07ee9f74eb9ce915fa23c6e17addd1",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}
