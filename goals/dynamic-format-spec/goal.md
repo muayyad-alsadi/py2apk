@@ -1,10 +1,18 @@
-# Goal: Support dynamic format spec strings in format(x, spec) and f-strings
+# Goal: Support dynamic and composed format specs and fix format helper bugs
 
 ## Goal Description
-Allow non-literal string format specs (format(x, spec_var) and f'{x:{spec_var}}') by parsing format specs at runtime instead of failing with 'nested format width requires int'.
+Support runtime and composed format specs (`format(x, spec_var)`,
+`f"{x:{spec_var}}"`, `f"{x:{align}{w}.{p}f}"`, `"{:{spec}}".format(...)`,
+`format_map`, mutable-global specs) across `int`, `long`, `float`, `double`,
+`bool`, `str`, `None`, and `object` (with `!s`/`!r`/`!a` conversions, `z`,
+and `n`), and fix existing formatting helper bugs (`f"{n:0d}"` crash,
+`0=15_.1f` grouping, `05c`/`=5c`, `int | None` width VerifyError, `None`
+NPE, strict `object` spec checks, and `"%.*f"` precision).
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
+- **Mode**: Independent (do not run in parallel with `math-special-floats`,
+  `builtin-next`, `keyerror-message`, or `set-comparisons`; run after
+  `math-special-floats` if possible)
 - **Depends On**: none
 - **Sequence**: 43
 - **Shape**: ship
@@ -12,12 +20,19 @@ Allow non-literal string format specs (format(x, spec_var) and f'{x:{spec_var}}'
 - **Memory Protocol**: required
 
 ## Files to Touch
+- Py2APK/compiler_j/passes/text_formats.py
 - Py2APK/compiler_j/types.py
 - Py2APK/compiler_j/expr.py
 - Py2APK/stdlib/py2apk.py
+- Py2APK/stdlib_cache.py
 - tests/idioms/dynamic_format_spec.py
+- tests/test_ast_passes.py
+- tests/test_cli_compile_fstring.py
 - docs/covered.md
 - docs/not-covered.md
+- docs/ast-passes.md
+- README.md
+- ROADMAP.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/dynamic-format-spec/facts.md`](facts.md)
@@ -32,7 +47,7 @@ Allow non-literal string format specs (format(x, spec_var) and f'{x:{spec_var}}'
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
