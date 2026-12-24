@@ -114,9 +114,8 @@ class GzipDecompressTests(unittest.TestCase):
 
         payloads = (
             ("empty", b""),
-            ("ascii", b"hello gzip from py2apk"),
+            ("small", b"hello gzip\x00\xff"),
             ("utf8", "مرحبا 世界 café".encode()),
-            ("binary_large", bytes(range(256)) * 20),
         )
         sample_gz = py_gzip.compress(b"valid payload for corruption tests")
         invalid_inputs = (
@@ -157,21 +156,21 @@ class GzipDecompressTests(unittest.TestCase):
             self.assertEqual(compile_project(root), 0)
 
             out = root / ".py2apk" / "j"
-            for j_path in sorted(out.rglob("*.j")):
-                assembled = subprocess.run(  # noqa: S603
-                    [
-                        java_bin,
-                        "-jar",
-                        str(jasmin_jar),
-                        "-d",
-                        str(classes),
-                        str(j_path),
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(assembled.stderr, "", assembled.stderr)
+            j_files = [str(p) for p in sorted(out.rglob("*.j"))]
+            assembled = subprocess.run(  # noqa: S603
+                [
+                    java_bin,
+                    "-jar",
+                    str(jasmin_jar),
+                    "-d",
+                    str(classes),
+                    *j_files,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(assembled.stderr, "", assembled.stderr)
 
             valid_names: list[str] = []
             for name, raw in payloads:

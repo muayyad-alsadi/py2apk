@@ -22,6 +22,8 @@ housekeeping through `just`. If no recipe covers a task, add one first.
 ```bash
 just check
 just lint
+just test
+just full-test
 just publish
 ```
 
@@ -266,13 +268,20 @@ just lint
 `just check` typechecks `Py2APK` with ty. `just lint` runs Ruff on the
 repository, including `Py2APK/stdlib` and `templates`.
 
-For quick edits, use fast checks (`just check`, `just lint`, or one
-targeted test file) instead of the full suite. Run the full test suite
-once before finishing:
+You MUST ONLY selectively run tests related to the changes you made.
+You MUST NOT run a full sweep of unit tests (not `just full-test`, not
+unittest discovery across the whole suite, and not unrelated test files).
+
+Use `just test` (the default incremental selector) or pass specific test
+files to `just test`:
 
 ```sh
-python3 -m unittest discover -s tests -v
+just test
+just test tests/test_gzip_decompress.py
 ```
+
+`just full-test` is reserved for major releases only. For `sila gate`, use
+`sila gate --pre-commit` (or `sila gate`, which uses `just test`).
 
 For packaging changes, also validate with:
 

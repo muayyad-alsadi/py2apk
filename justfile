@@ -12,6 +12,46 @@ check:
 lint:
     ruff check .
 
+# run only unit tests related to changed files (or explicit test paths)
+test *args:
+    #!/usr/bin/env python3
+    import os, re, shutil, subprocess, sys
+    from pathlib import Path
+
+    explicit = [a for a in "{{args}}".split() if a]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = "tests" + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    if explicit:
+        raise SystemExit(subprocess.call([sys.executable, "-m", "unittest", "-v", *explicit], env=env))
+
+    status = subprocess.check_output(["git", "status", "--porcelain"], text=True)
+    changed = [line[3:].split(" -> ")[-1].strip() for line in status.splitlines() if line.strip()]
+    selected: list[str] = []
+    seen: set[str] = set()
+    for p in changed:
+        if p.startswith("tests/test_") and p.endswith(".py") and Path(p).is_file():
+            if p not in seen:
+                seen.add(p)
+                selected.append(p)
+    py_changed = [p for p in changed if p.endswith(".py") and not p.startswith("tests/") and Path(p).is_file()]
+    if py_changed and shutil.which("ripwire"):
+        out = subprocess.run(["ripwire", ".", "--affected", "--legend=compact"], capture_output=True, text=True, check=False).stdout
+        skip = {"tests/test_python_idioms.py", "tests/test_pythonic_types.py", "tests/test_cli_build.py"}
+        for m in re.finditer(r'p="(tests/test_[^"]+\.py)"', out):
+            tf = m.group(1)
+            if tf not in skip and tf not in seen and Path(tf).is_file():
+                seen.add(tf)
+                selected.append(tf)
+    if not selected:
+        print("No related unit tests selected.")
+        raise SystemExit(0)
+    print("Running selected tests:", " ".join(selected))
+    raise SystemExit(subprocess.call([sys.executable, "-m", "unittest", "-v", *selected], env=env))
+
+# run the full test suite (major releases only; MUST NOT be used for incremental changes)
+full-test:
+    python3 -m unittest discover -s tests -v
+
 # build an sdist and wheel, then upload them to PyPI
 publish:
     rm -rf dist build *.egg-info
