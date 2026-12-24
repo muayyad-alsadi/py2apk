@@ -2,9 +2,11 @@
 
 ## Goal Description
 Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) on
-typed dicts, matching CPython on key order, mixed value types, empty dict
-operands, and in-place alias mutation (Name, Attribute, Subscript, and
-nonlocal/global targets).
+typed dicts and untyped `object | object` values (such as dicts from
+`json.loads`), matching CPython on key order, mixed value types, empty dict
+operands, in-place alias mutation (Name, Attribute, Subscript, and
+nonlocal/global targets), and `@property` setter store-back (with compile
+errors on read-only properties).
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (coordinates with `list-iadd-inplace` — do not run in
@@ -18,9 +20,11 @@ nonlocal/global targets).
 ## Files to Touch
 - Py2APK/compiler_j/containers.py
 - Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/places.py
 - Py2APK/compiler_j/expr.py
 - Py2APK/compiler_j/infer.py
 - Py2APK/compiler_j/passes/closures.py
+- Py2APK/stdlib/py2apk.py
 - tests/idioms/dict_merge.py
 - tests/test_cli_compile_collections.py
 - docs/covered.md

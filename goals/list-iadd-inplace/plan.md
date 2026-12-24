@@ -14,7 +14,9 @@ Read [facts.md](facts.md) first.
       - `b = a; a += [2]`, `b = a; b += [2]`, `a += a`, `a += []`,
         `a += (3, 4)`, `a += range(2)`, `a = []; a += range(2)`.
       - `b = a; a *= 2`, `a *= 1`, `a *= 0`, `a *= -1`.
-      - Fields (class-annotated, inferred, dataclass, side-effecting
+      - Fields (class-annotated, `__init__`-annotated
+        `self.items: list[int] = [1]`, inferred, dataclass, local alias
+        `b = t.items; b.append(2)`, side-effecting
         `get_box().items += [2]`), subscript `xs[0] += [2]`, and
         `nonlocal` list `+=` / set `|=`.
       - Regression guards that MUST still rebind: tuples (`a = (1, 2);
@@ -32,6 +34,9 @@ Read [facts.md](facts.md) first.
       and always rebinds. Verify `_changed_names` (`passes/facts.py:229`)
       and `_grown_fields` (`infer.py:902`) cover list `+=` / `*=`
       targets, and update `hints.py:97` for `a = []; a += range(2)`.
+      Fix annotated `__init__` list field handling (`self.items: list[int] = [1]`)
+      and local-alias growth propagation (`b = t.items; b.append(2)`) in
+      `collections.py`, `hints.py`, and `passes/facts.py`.
 - [ ] In `Py2APK/compiler_j/passes/statements.py:218` (`is_aug_assign`),
       skip `ast.Add` and `ast.Mult` for `Attribute` and `Subscript`
       targets so they reach `_place_augmented_assign`.

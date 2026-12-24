@@ -15,6 +15,9 @@
   keeping rebind for `list[T]` parameters avoids breaking working code
   until `list-param-alias` (#42) lands.
 - `d['k'] += [2]` and `g[0] += [5]` store inner lists as arrays today.
+- `self.items: list[int] = [1]` in `__init__` fails to compile when
+  grown (`append`/`+=`), and `b = t.items; b.append(2)` fails to mark
+  `items` as a growable `ArrayList`.
 
 ## Current State
 
@@ -56,9 +59,6 @@
 
 ## Non-Goals
 
-- `self.items: list[int] = [1]` in `__init__` failing when grown and
-  `b = t.items; b.append(2)` missing the field: tracked in
-  [init-field-list-growth](../init-field-list-growth/goal.md).
 - `list[T]` parameter aliasing: tracked in
   [list-param-alias](../list-param-alias/goal.md).
 - `a = b = [1]; a.append(2)`: tracked in

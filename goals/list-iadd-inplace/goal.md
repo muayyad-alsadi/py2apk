@@ -7,7 +7,9 @@ Fix the silent aliasing bug where `b = a; a += [2]` (and `a *= 2`,
 aliases unchanged on the JVM (`[1]` instead of `[1, 2]`), by mutating
 growable `ArrayList` targets in place while preserving rebinding for
 tuples, `bytes`, `str`, numbers, and `list[T]` parameters (until
-`list-param-alias` #42).
+`list-param-alias` #42). Also fix list field growth detection for
+annotated `__init__` fields (`self.items: list[int] = [1]`) and local
+aliases (`b = t.items; b.append(2)`).
 
 Note: do not run in parallel with `dict-merge-op` or
 `chained-list-assign`, which edit the same files.
@@ -25,6 +27,8 @@ Note: do not run in parallel with `dict-merge-op` or
 - Py2APK/compiler_j/passes/statements.py
 - Py2APK/compiler_j/passes/closures.py
 - Py2APK/compiler_j/hints.py
+- Py2APK/compiler_j/collections.py
+- Py2APK/compiler_j/passes/facts.py
 - Py2APK/compiler_j/containers.py
 - Py2APK/stdlib/py2apk.py
 - tests/idioms/list_iadd.py

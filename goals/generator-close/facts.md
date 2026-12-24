@@ -42,7 +42,9 @@ verified with `-Xverify:all` and D8):
 | `for x in bag` where `Bag.__iter__` is a generator (even if `bag` is a name) | Yes |
 | Named generator variable, field, or stored-generator getter | No (CPython parity) |
 | `yield from <anything>` (when outer generator closes) | Yes (marked by `lower_yield_from`) |
-| `range(...)` and `async for` | Never |
+| `async for x in agen():` (temporary async generator) | Yes (`await agen.aclose()`) |
+| `async for x in named_agen:` (named async generator) | No (CPython parity) |
+| `range(...)` | Never |
 
 ## Lowering design (prototyped on JVM + D8)
 
@@ -65,31 +67,38 @@ verified with `-Xverify:all` and D8):
    `close()` in `_generator_method`, and support `.close()` on
    `Iterator[T]` / `Generator[T, None, None]` via an `AutoCloseable`
    checked-cast helper.
-6. In `_emit_for_caught` (for auto-closing sync loops only): open a
-   cleanup region *before* `self.loops.append` (covering `return` and
-   exceptions, while `continue` stays inside), and close at the `break`
-   label after `orelse`. Use a helper that logs errors to stderr on
-   implicit close and continues.
+6. In `_emit_for_caught`: for auto-closing sync loops (and temporary
+   `async for` loops), open a cleanup region *before*
+   `self.loops.append` (covering `return` and exceptions, while
+   `continue` stays inside), and close at the `break` label after
+   `orelse`. Use a helper that logs errors to stderr on implicit close
+   and continues.
+7. Separate `KeyError` from `StopIteration` in `exceptions.py`,
+   `generators.py`, `loops.py`, and `Py2APK/stdlib/py2apk.py` so a
+   `KeyError` raised inside a generator propagates out of `for` /
+   `async for` / `list(gen())` instead of ending iteration silently.
+8. Emit `gen.throw(exc)` reusing the `$inject` slot: if caught and the
+   generator yields, return the yielded value; if it returns/exits,
+   raise `StopIteration`; if uncaught, propagate `exc`; on state `0` or
+   `-1`, raise `exc` immediately without entering the body.
+9. Emit `aclose()` on async generator classes using the same `$inject`
+   + `GeneratorExit` mechanism, close temporary async generators on
+   early exit from `async for`, and add `aclosing` in
+   `Py2APK/stdlib/contextlib.py`.
 
 ## Constraints
 
-- `close()` on state `0` or `-1` is an idempotent no-op.
-- Explicit `close()` propagates cleanup errors (`KeyError`, etc.);
-  implicit loop close logs to stderr and continues.
-- `just jasmin-diff` confirms `range` loops and async classes are
-  unchanged.
+- `close()` / `aclose()` on state `0` or `-1` is an idempotent no-op.
+- Explicit `close()` / `aclose()` propagates cleanup errors (`KeyError`,
+  etc.); implicit loop close logs to stderr and continues.
+- `KeyError` inside a generator always propagates out of `for` /
+  `async for` loops instead of ending iteration.
+- `just jasmin-diff` confirms `range` loops are unchanged.
 - `just check`, `just lint`, `-Xverify:all`, and optional D8 stay green.
 - No new dependency.
 
 ## Non-Goals
 
-- Existing `KeyError`-ends-generator-loop bug: tracked in
-  [generator-keyerror-stop](../generator-keyerror-stop/goal.md).
-- Async generator `aclose()`, `async for` cleanup, and
-  `contextlib.aclosing`: tracked in
-  [async-generator-close](../async-generator-close/goal.md).
-- `gen.throw(exc)` (uses the same `$inject` field): tracked in
-  [generator-throw](../generator-throw/goal.md).
 - `gen.send(val)`, GC-time finalization of unclosed named generators,
   and `close()` from another thread.
 - `islice(gen(), 1)` and `any(... for x in gen())` early-exit cleanup

@@ -22,13 +22,15 @@ total(1, 2, 3)                          # packs into tuple
 | `**options: str` | `dict[str, str]` parameter preserving call order. Binder packs extra keywords into a fresh dict. |
 | `*, fast: bool = False` and `def f(a=1, *, b)` | Defaults stored by parameter name (not trailing position), so required kwonly after defaults works. |
 | `x: int, /, y: int` (and `def f(a, /, **kw)` called as `f(1, a=2)`) | Positional-only enforced by binder; `a=2` routes to `**kw`. |
-| `LIMIT`, `60 * 60`, `(1, 2)` as defaults | Constant-folded into literal/tuple defaults in `_MethodSignature`. |
+| `LIMIT`, `60 * 60`, `(1, 2)`, `base()` as defaults | Constant-folded when literal; non-literal module values and call defaults evaluated once in `<clinit>` in source order. |
 | `f(1, *items)`, `f(*a, *b)`, `f(**options, k=1)` | Always builds a fresh sequence/dict (`[*items]`, `{**options}`) so callee mutations cannot alias caller's dict. |
 | Methods, `__init__`, `@staticmethod`, `async def`, generators, nested `def`, `__aexit__(self, *args)` | All share the normalized signature and binder path. |
 
-Also fixes an existing silent keyword evaluation-order bug
-(`f(b=s(1), a=s(2))` currently evaluates `s(2)` before `s(1)` on the
-JVM) as a standalone `fix:` commit.
+Also fixes two closely related compiler gaps:
+- Silent keyword evaluation-order bug (`f(b=s(1), a=s(2))` currently
+  evaluates `s(2)` before `s(1)` on the JVM) as a standalone `fix:` commit.
+- Stale caller bytecode during incremental compile when a callee's
+  defaults or `*args`/`**kwargs` signature change (`Py2APK/cli_compile.py`).
 
 Prerequisites `ast-passes` and `closures` are already implemented. Note:
 do not run in parallel with `list-param-alias`, which also edits
@@ -50,8 +52,10 @@ do not run in parallel with `list-param-alias`, which also edits
 - Py2APK/compiler_j/types.py
 - Py2APK/compiler_j/calls.py
 - Py2APK/compiler_j/module.py
+- Py2APK/cli_compile.py
 - tests/test_ast_passes.py
 - tests/test_function_defaults.py
+- tests/test_cli_compile.py
 - tests/idioms/call_forms.py
 - docs/ast-passes.md
 - docs/covered.md

@@ -20,11 +20,16 @@ Read [facts.md](facts.md) first.
         subscript (`rows[k()] |= x`), `d1 |= d1`, and `nonlocal` dict
       - single evaluation of `get_recv().d |= rhs` and `rows[idx()] |= rhs`,
         plus generator and `await` RHS
+      - `@property` with setter (including copy-returning getter) for dict
+        `|=` and set `|=`
+      - runtime `object | object` merge on dicts and sets (including values
+        from `json.loads`)
       Confirm it fails today.
 - [ ] Add table-driven tests in `tests/test_cli_compile_collections.py`:
-      - verify `|=` emits `Map/putAll` with no rebind
+      - verify `|=` emits `Map/putAll` with no rebind on non-property targets
       - verify clear compile errors for `a & b`, `a - b`, `a ^ b`, `a | 3`,
-        `3 | a`, mixed key types, and incompatible `d |= rhs` value types.
+        `3 | a`, mixed key types, incompatible `d |= rhs` value types, and
+        read-only `@property` targets on `|=`.
 
 ## Phase 2 — Implement dict merge and in-place update
 
@@ -50,6 +55,14 @@ Read [facts.md](facts.md) first.
 - [ ] Teach Pass 1 `_binop` (`Py2APK/compiler_j/infer.py:205`) and `_dict`
       (`Py2APK/compiler_j/infer.py:239`) to join dict types (and `set | set`)
       so inferred fields like `self.d = a | b` compile.
+- [ ] Detect `@property` targets in `_place_augmented_assign`
+      (`Py2APK/compiler_j/module.py:497`) and `Py2APK/compiler_j/places.py`,
+      reject read-only properties at compile time, and store the mutated
+      container back through the setter while evaluating the receiver once
+      (covering both dicts and sets).
+- [ ] Add runtime `Map` / `Set` `|` dispatch in `Py2APK/stdlib/py2apk.py`
+      (then `touch Py2APK/stdlib`) and wire `object | object` in
+      `Py2APK/compiler_j/containers.py`.
 
 ## Phase 3 — Verification and closure
 

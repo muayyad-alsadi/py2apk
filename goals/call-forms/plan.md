@@ -9,8 +9,8 @@ Read [facts.md](facts.md) first. Prerequisites `ast-passes` and
       `varargs`, `kwargs`, `default parameter`, and `indexer`. Record
       each query and its match count. Run `ripwire . --impact=` for
       `_index_source`, `_module_constant_literal`,
-      `_parameter_default_map`, `_parameters`, `_order_arguments`, and
-      `_parameter_signature`.
+      `_parameter_default_map`, `_parameters`, `_order_arguments`,
+      `_parameter_signature`, and `_modified_sources`.
 - [ ] Run `just jasmin-snapshot` before any code edit so Phase 3 can
       verify zero unintended diffs with `just jasmin-diff` (allowlisting
       only the keyword evaluation-order fix).
@@ -21,14 +21,18 @@ Read [facts.md](facts.md) first. Prerequisites `ast-passes` and
       called as `f(1, a=2)`, mixed `f(1, *xs, *ys, x=2, **d)`, methods /
       `__init__` / `@staticmethod` / `async def` / generators / nested
       `def`, `async def __aexit__(self, *args: object)`, `LIMIT` /
-      `60 * 60` / `(1, 2)` defaults, and `f(b=s(1), a=s(2))` evaluation
+      `60 * 60` / `(1, 2)` / `base()` defaults, non-literal module-level
+      values (`b: int = base()`), and `f(b=s(1), a=s(2))` evaluation
       order.
 - [ ] Add cross-module tests (both file orders) and rejection table in
       `tests/test_function_defaults.py` (updating lines 274–277):
       unannotated `*args`/`**kwargs`, unknown/duplicate keyword, missing
       required kwonly, keyword for posonly, calling `*args` through a
       function value, `f(*items)` on fixed-arity, `f(**d)` without
-      `**kwargs`, non-literal call defaults (`base()`), and Java varargs.
+      `**kwargs`, and Java varargs.
+- [ ] Add a multi-module incremental compile test in
+      `tests/test_cli_compile.py` where module B's default value or
+      `*args` signature changes and module A is recompiled automatically.
 
 ## Phase 2 — Implementation (in order)
 
@@ -54,6 +58,15 @@ Read [facts.md](facts.md) first. Prerequisites `ast-passes` and
 - [ ] **Step 6 (Constant & tuple defaults):** Fold module constant
       names (`LIMIT`), constant expressions (`60 * 60`), and literal
       tuples `(1, 2)` in `_parameter_default_map` / index.
+- [ ] **Step 7 (Non-literal module values & call defaults in `<clinit>`):**
+      Emit non-literal module-level initializers (`b: int = base()`) and
+      non-literal parameter defaults once in `<clinit>` in source order
+      in `module.py`, `types.py`, and `calls.py`.
+- [ ] **Step 8 (Incremental caller invalidation):** Update
+      `Py2APK/cli_compile.py` (`_modified_sources`) to track module
+      signatures/defaults (or reverse imports) and schedule dependent
+      callers for recompilation when a callee signature or default
+      changes, keeping clean builds fast.
 - [ ] Verify joint tests with `closures` (nested `def` with `*args` and
       kwonly, `tests/test_ast_passes.py` idempotence and order tests).
 

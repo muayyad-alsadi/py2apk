@@ -6,8 +6,9 @@ method entry, fixing the original loop-reset bug. However, no sync regression
 tests lock in that fix, dead `mark` plumbing remains in `_run_body` and
 `_define_born`, and locals first assigned in `except`, `else`, `finally`, `if`,
 or loop bodies still trigger JVM `VerifyError`. This goal adds the missing
-sync/async/context-manager regression tests and initializes all conditionally
-born locals once at method entry via `_new_local`.
+sync/async/context-manager regression tests, initializes all conditionally
+born locals once at method entry via `_new_local`, and emits a compile-time
+warning when a conditionally born local may be read before assignment.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
@@ -19,6 +20,7 @@ born locals once at method entry via `_new_local`.
 
 ## Files to Touch
 - Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/passes/facts.py
 - Py2APK/compiler_j/exceptions.py
 - Py2APK/compiler_j/base.py
 - Py2APK/compiler_j/async_await.py

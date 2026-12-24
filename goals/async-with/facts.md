@@ -132,8 +132,8 @@ In short:
 
 Write these in `docs/not-covered.md`:
 
-- `asynccontextmanager` and `aclosing` (tracked in `async-generator-close`,
-  which depends on `generator-close`). They stay compile errors.
+- `asynccontextmanager` and `aclosing` (needs `generator-close`). They
+  stay compile errors.
 - `asyncio.Event`, `Queue`, `Condition`, `TaskGroup`, `wait_for`, and
   `task.cancel()`.
 - `__aexit__(self, *args)` (waits for `call-forms`).

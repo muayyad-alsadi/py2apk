@@ -37,8 +37,19 @@ already complete.
         when the outer generator closes.
       - `with contextlib.closing(gen()) as g:` and `close()` on a
         `Generator[T, None, None]` / `Iterator[T]` parameter.
+      - `KeyError` raised inside a generator (both `d[k]` and explicit
+        `raise KeyError()`) propagating out of a `for` loop into
+        `except KeyError`.
+      - `gen.throw(exc)`: caught and yields a value, uncaught
+        propagates, hits `finally`, and `throw()` on fresh/closed
+        generators raises immediately.
+      - Async generator `await agen.aclose()`, `async for` early break
+        on temporary vs named async generators (running `finally` and
+        `async with` cleanup), and `async with contextlib.aclosing(agen()):`
+        (in `tests/idioms/generator_close.py` and
+        `tests/test_async_generators.py`).
 
-## Phase 2 — Implement `$inject`, `close()`, loop cleanup, and `closing()`
+## Phase 2 — Implement `$inject`, `close()`, `aclose()`, `throw()`, `KeyError` fix, and loop cleanup
 
 - [ ] **Step 1 (`GeneratorExit` + `$inject` + `close()`):** Add
       `GeneratorExit` (`Throwable`, not `Exception`) in
@@ -62,20 +73,36 @@ already complete.
 - [ ] **Step 4 (`contextlib.closing`):** Ensure `with closing(gen()) as g:`
       accepts generator types (`base.py` `_compatible` / `AutoCloseable`)
       and preserves `g`'s generator type.
+- [ ] **Step 5 (Separate `KeyError` from `StopIteration`):** Distinguish
+      `KeyError` from `StopIteration` in `exceptions.py`, `generators.py`,
+      `loops.py`, and `Py2APK/stdlib/py2apk.py` so `KeyError` inside a
+      generator propagates out of `for` / `async for` loops instead of
+      ending iteration silently.
+- [ ] **Step 6 (`gen.throw(exc)`):** Reuse `$inject` in `generators.py`
+      and wire `throw` dispatch in `calls.py` (caught+yield returns
+      value, return/exit raises `StopIteration`, uncaught propagates,
+      state `0`/`-1` raises immediately).
+- [ ] **Step 7 (Async generator `aclose()`, `async for` break, and
+      `contextlib.aclosing`):** Reuse `$inject` + `GeneratorExit` for
+      `aclose()` in `async_await.py` and `generators.py`, close
+      temporary async generators on early exit from `async for` in
+      `loops.py`, and add `aclosing` in `Py2APK/stdlib/contextlib.py`
+      (then `touch Py2APK/stdlib`).
 - [ ] Add compile, bytecode-verifier (`-Xverify:all`), and optional D8
-      tests in `tests/test_cli_compile_generator.py`.
+      tests in `tests/test_cli_compile_generator.py` and
+      `tests/test_async_generators.py`.
 
 ## Phase 3 — Verification and closure
 
-- [ ] Run `just jasmin-diff` (`range` loops and async classes unchanged),
+- [ ] Run `just jasmin-diff` (`range` loops unchanged),
       targeted tests (`test_cli_compile_generator.py`,
       `test_async_generators.py`, `test_try_exits.py`,
       `test_pythonic_types.py`), `just check`, `just lint`, full tests,
       and `ripwire . --quality-delta --legend=compact`.
 - [ ] Update `docs/covered.md` and `docs/not-covered.md` (narrowing the
-      caveat: keep `send()`, `throw()`, `aclose()`, named-generator GC,
-      and `islice`/`any` limits documented). Run
-      `ripwire . --doc-drift --legend=compact` until `drift="0"`.
+      caveat: keep `send()`, named-generator GC, and `islice`/`any`
+      limits documented). Run `ripwire . --doc-drift --legend=compact`
+      until `drift="0"`.
 - [ ] Record a `sila case` for `$inject` + `AutoCloseable` generator
       close, run `sila facts verify`, write
       `goals/generator-close/evidence.md` with `Verdict: PASS` and

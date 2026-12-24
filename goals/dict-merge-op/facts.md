@@ -38,16 +38,24 @@
 
 ## Constraints
 
-- Lower `d1 | d2` in `_container_binop` by delegating to the existing dict
-  literal unpacking form (`ast.Dict([None, None], [left, right])`) for both
-  emit and type paths. Do not add a `Py2APK/stdlib/py2apk.py` helper (avoids
-  type-loss `ClassCastException` and stdlib cache churn).
+- Lower typed `d1 | d2` in `_container_binop` by delegating to the existing
+  dict literal unpacking form (`ast.Dict([None, None], [left, right])`) for
+  both emit and type paths (keeps zero-overhead typed maps and joins mixed
+  value types cleanly).
+- For untyped `object | object` (e.g. values from `json.loads`), dispatch at
+  runtime through `py2apk.operate` in `Py2APK/stdlib/py2apk.py` (supporting
+  `Map` and `Set` union, raising `TypeError` otherwise; run
+  `touch Py2APK/stdlib`).
 - Accept both `LinkedHashMap` and `Map` (`_is_map`), not only `LinkedHashMap`.
 - Handle `{}` on either side of `|` (copy the non-empty dict) and on the right
   of `|=` (no-op).
 - `d1 |= d2` mutates `d1` in place via `Map/putAll` for `Name`, `Attribute`,
   `Subscript`, and boxed `nonlocal`/`global` targets. Evaluate the receiver
-  and index once. Do not rebind the target.
+  and index once. Do not rebind non-property targets.
+- For `@property` targets (`t.d |= x`, `t.s |= x`), evaluate the receiver
+  once, mutate the container in place, and invoke the `@property` setter with
+  the mutated reference (so copy-returning getters do not lose updates);
+  reject read-only `@property` targets at compile time.
 - Reject unsupported dict operators (`&`, `-`, `^`), non-dict operands
   (`d | 3`, `3 | d`), mixed key types, and incompatible `d |= rhs` value types
   with a clear compile error instead of `arithmetic needs int or float`.
@@ -63,12 +71,8 @@ Write these in `docs/not-covered.md`:
 - `d |= [("a", 1)]` (iterable-of-pairs RHS): `dict.update()` rejects it today.
 - Mixing `int` and `float` values (`({"x": 1} | {"y": 2.5})["x"]` prints `1.0`
   on the JVM vs `1` on CPython, matching `{**a, **b}` today).
-- `object | object` runtime dispatch (for example values from `json.loads`):
-  tracked as a separate goal.
 - Unannotated `a = {}; a |= {...}`: the current error already tells the user
   to annotate the dict.
-- `@property` setter store-back on `t.d |= x` (sets have the same lost-update
-  issue when a getter returns a copy): tracked as a separate goal.
 - Custom `__or__` / `__ior__` on user classes and dict subclasses (`Counter`,
   `OrderedDict`).
 

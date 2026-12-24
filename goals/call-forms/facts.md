@@ -61,13 +61,19 @@
    Constant-fold `LIMIT`, `60 * 60`, and tuple literals in the index.
 6. **Keyword evaluation order:** Evaluate call arguments left-to-right
    into temporaries in source order before reordering for the JVM call.
+7. **Non-literal module values and call defaults (`<clinit>`):** Emit
+   non-literal module-level initializers (e.g. `b: int = base()`) and
+   non-literal parameter defaults once in `<clinit>` in source order,
+   keeping existing literal constants unchanged.
+8. **Incremental caller invalidation:** `_modified_sources`
+   (`Py2APK/cli_compile.py`) currently recompiles only files whose own
+   mtime changed, leaving callers stale when a callee signature or
+   default changes. Track module interface signatures (or reverse
+   imports) so dependent callers recompile when a callee signature or
+   default changes, without slowing clean incremental builds.
 
 ## Non-Goals
 
-- Non-literal call defaults (`b: int = base()`): tracked in
-  [module-values](../module-values/goal.md).
-- Incremental recompilation when a callee's default or `*args` changes:
-  tracked in [stale-callers](../stale-callers/goal.md).
 - `f(*items)` into a fixed-arity function with omitted required params,
   and `f(**options)` into a function without `**kwargs`.
 - Java varargs and `*args`/`**kwargs` on builtins (other than `print`).

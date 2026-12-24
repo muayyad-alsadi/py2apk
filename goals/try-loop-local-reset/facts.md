@@ -48,17 +48,19 @@
 - Reset nesting depth for each method, async body, and context body.
 - Every valid Python program in the test suite must pass `-Xverify:all` and
   D8, and print the same text on CPython and the JVM.
+- Emit a clear compile-time warning (not a hard error) when a conditionally
+  born local is read along a path where it may not have been assigned, with
+  no false positives when all branches assign it.
 - Run tests from the repository root and record `Py2APK.__file__` inside the
   repo in `evidence.md` (avoid stale `site-packages/Py2APK`).
 - No new dependency.
 
 ## Non-Goals
 
-- Raising `UnboundLocalError` when a never-assigned local is read: the JVM
-  reads the default (`0`/`None`). Document this in `docs/not-covered.md`; do
-  not put an unassigned-first-iteration read in a CPython-parity idiom test.
-- Compile-time warning for "maybe not assigned" locals: tracked as a separate
-  goal.
+- Raising runtime `UnboundLocalError` when a never-assigned local is read:
+  the JVM reads the default (`0`/`None`). Document this in
+  `docs/not-covered.md`; do not put an unassigned-first-iteration read in a
+  CPython-parity idiom test.
 
 ## Git Pin Points
 - goal created: `98ca567`

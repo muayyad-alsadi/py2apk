@@ -1,20 +1,22 @@
-# Goal: Support sync generator `close()` and temporary-generator loop cleanup
+# Goal: Support generator `close()`, `aclose()`, `throw()`, and loop cleanup
 
 ## Goal Description
 
-Support explicit `gen.close()` (and `with contextlib.closing(gen()):`)
-on sync generators, plus automatic cleanup on early exit (`break`,
-`return`, or exception) from a `for` loop over a **temporary** generator
-(matching CPython, where a named generator `g` stays paused after
-`for x in g: break` and can be resumed).
+Support explicit `gen.close()`, `gen.throw(exc)`, `await agen.aclose()`,
+`contextlib.closing(gen())`, and `contextlib.aclosing(agen())`, plus
+automatic cleanup on early exit (`break`, `return`, or exception) from a
+`for` or `async for` loop over a **temporary** generator (matching
+CPython, where a named generator `g` stays paused after `break` and can
+be resumed). Also fixes the silent bug where `KeyError` and
+`StopIteration` share `java.util.NoSuchElementException` and end
+generator `for` loops cleanly instead of propagating `KeyError`.
 
-`close()` injects a `GeneratorExit` (`Throwable`, not `Exception`) at
-the paused `resume:` label via a `$inject` field (or `$step(Z closing)`
-wrapper), reusing all existing `finally`, `with`, nested-loop, and
-`except BaseException` / bare `except` / `except GeneratorExit`
+`close()`, `aclose()`, and `throw(exc)` all reuse one `$inject` field
+(`Throwable`) checked at the paused `resume:` label, reusing all
+existing `finally`, `with`, `async with`, nested-loop, and `except`
 handlers without duplicating cleanup blocks.
 
-Also includes three low-risk, high-reward additions:
+Also includes:
 - Sync generator classes implement `java.lang.AutoCloseable`, enabling
   `contextlib.closing(gen())` and `close()` on `Iterator[T]` /
   `Generator[T, None, None]` parameters.
@@ -34,15 +36,20 @@ Prerequisite `generator-try-except` (Seq #20) is already implemented.
 
 ## Files to Touch
 - Py2APK/compiler_j/generators.py
+- Py2APK/compiler_j/async_await.py
 - Py2APK/compiler_j/loops.py
+- Py2APK/compiler_j/exceptions.py
+- Py2APK/compiler_j/calls.py
 - Py2APK/compiler_j/base.py
 - Py2APK/compiler_j/types.py
 - Py2APK/compiler_j/passes/calls.py
 - Py2APK/stdlib/py2apk.py
+- Py2APK/stdlib/contextlib.py
 - Py2APK/stdlib_cache.py
 - tests/_compile_helpers.py
 - tests/idioms/generator_close.py
 - tests/test_cli_compile_generator.py
+- tests/test_async_generators.py
 - docs/covered.md
 - docs/not-covered.md
 

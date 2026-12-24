@@ -20,7 +20,9 @@ Read [facts.md](facts.md) first.
         (confirm `try`/`with` rows pass today and the other 5 fail with
         `VerifyError`).
 - [ ] Add async-function and `@contextmanager` loop-carried local tests in
-      `tests/test_try_exits.py` under `-Xverify:all`.
+      `tests/test_try_exits.py` under `-Xverify:all`, plus unit tests
+      verifying a compile-time warning is emitted for a maybe-unassigned
+      conditionally born local and NOT emitted when all branches assign it.
 - [ ] Run `just jasmin-snapshot` before editing compiler files.
 
 ## Phase 2 — Unify prologue defaults in `_new_local` and remove dead plumbing
@@ -34,6 +36,10 @@ Read [facts.md](facts.md) first.
       once `_new_local` covers all conditionally born locals; keep prologue
       insertion working across `_compile_method`, `_compile_async_body`, and
       `_context_body`.
+- [ ] Add lightweight definite-assignment tracking in
+      `Py2APK/compiler_j/passes/facts.py` and emit the compile-time warning
+      from `Py2APK/compiler_j/module.py` when a conditionally born local may
+      be read before assignment.
 - [ ] Verify `-Xverify:all` passes on all cases in `tests/idioms/try_loop_locals.py`
       and `tests/test_try_exits.py`, and that output matches CPython.
 
