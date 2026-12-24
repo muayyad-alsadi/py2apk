@@ -32,7 +32,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 - ⛔ **Blocked on Prerequisites**: 4
 - 🟢 **Implemented**: 24 (1 verified 📜, 23 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 28 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 444/589 completed (75%)
+- 📋 **Execution Tasks Progress**: 444/591 completed (75%)
 
 ---
 

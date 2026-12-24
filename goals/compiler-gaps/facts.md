@@ -2,7 +2,8 @@
 
 ## Measured
 
-2026-12-25, commit `7931c01`, JVM and CPython. "Error" is a compile error.
+2026-12-25, commit `7931c01` (part 7: `d6899ce`), JVM and CPython. "Error" is
+a compile error.
 
 | Part | Program | Now | CPython |
 |---|---|---|---|
@@ -30,6 +31,10 @@
 | 6 | `d.items() == {("x", 1)}` | `False` | `True` |
 | 6 | `[1] == (1,)` | `True` | `False` |
 | 6 | `print(("b", 2), (1,))` | `['b', 2] [1]` | `('b', 2) (1,)` |
+| 7 | `P(1.5)`, a `@dataclass` with `x: double` | `VerifyError` | works |
+| 7 | the same with `x: double = 1.5` or `x: double \| None` | `VerifyError` | works |
+| 7 | `json.dumps(P(5))` with `x: long` | error | see "Decisions" |
+| 7 | `P.from_json(text)` with `x: long` | error | see "Decisions" |
 
 A reviewer also reported `d.setdefault(k)` with no default. It is not tested
 again.
@@ -79,6 +84,16 @@ million `tuple[int, int]`, and use the first one that is less than 10% slower:
 
 `(1, 2)` and `(1.0, 2)` are equal, so they need one hash. A Java method that
 takes an array still gets an array.
+
+**Dataclass fields.** The JVM checks the whole class when it loads. So a
+wrong `from_json` breaks each use of the class, also in a program with no
+JSON. `_json_getter` in `Py2APK/compiler_j/module.py` has no case for `D`, and
+uses `getBoolean`. Use `getDouble` for `D`, with no `d2f`. A `long` field does
+not fail, because `_DATACLASS_FIELD_TYPES` does not have `J`: the class then
+has no `from_json`. Add `J`, with `getLong`. A `double` and a `long` take two
+stack slots, but `_emit_dataclass_from_json` counts one for each field.
+`from_json` and `json.dumps` of a dataclass are forms of Py2APK, not of
+CPython, so compare them with a `float` or `int` field.
 
 ## Constraints
 

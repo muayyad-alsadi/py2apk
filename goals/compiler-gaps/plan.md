@@ -15,6 +15,10 @@ Read [facts.md](facts.md) first.
 - [ ] Add tests to `tests/test_cli_compile_command.py`: an import that is
       not supported, and `def f(x: long = 1.5)`, give one line and exit
       code 1, with no traceback.
+- [ ] Add tests to `tests/test_cli_compile_stdlib.py`: `from_json` and
+      `json.dumps` of a dataclass with `double`, `long`, `double | None`, and
+      `long | None` fields, with and without a default, and with six `double`
+      fields. Run them on the JVM with the `org.json` shim of that file.
 - [ ] Measure the two loops of facts (integers and tuples) one time, and
       record both choices with `sila memo`.
 
@@ -23,6 +27,7 @@ Read [facts.md](facts.md) first.
 Do the parts in this order. Run only the idiom of this goal after each part,
 and run the test files one time at the end.
 
+- [ ] Part 7: `double` and `long` fields in `from_json` and `json.dumps`.
 - [ ] Part 5: one place for errors, module-level calls, and the type of a
       captured variable from its constructor call.
 - [ ] Part 1: `pow`, `len(range(...))`, `default=`, and `2 ** n` in a
@@ -45,7 +50,7 @@ and run the test files one time at the end.
       `docs/covered.md` and `docs/not-covered.md`, and run
       `ripwire . --doc-drift --legend=dict` (zero new drift).
 - [ ] Run `just check`, `just lint`,
-      `just test tests/test_pythonic_types.py tests/test_cli_compile_arithmetic.py tests/test_cli_compile_collections.py tests/test_cli_compile_command.py tests/test_cli_compile_compare.py tests/test_cli_compile_lambda.py tests/test_number_widening.py`,
+      `just test tests/test_pythonic_types.py tests/test_cli_compile_arithmetic.py tests/test_cli_compile_collections.py tests/test_cli_compile_command.py tests/test_cli_compile_compare.py tests/test_cli_compile_lambda.py tests/test_cli_compile_stdlib.py tests/test_number_widening.py`,
       and `ripwire . --quality-delta --format=lines`.
 - [ ] Run `sila clean --repo --dry-run`, record a `sila lesson` or
       `sila case`, run `sila facts verify`, write `evidence.md` with

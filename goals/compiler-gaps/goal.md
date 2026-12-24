@@ -14,6 +14,8 @@ test run, and one closure. Do not split this goal.
    captured `Semaphore`, and errors that show a Python traceback.
 6. **Tuples**: a tuple is a plain Java array now, so it has no hash by value,
    prints as a list, and equals a list.
+7. **Dataclass fields**: a `double` field breaks the class, and a `long` field
+   has no JSON.
 
 The three goals above come first, because parts 1, 3, 4, and 6 use their
 number rules, order, and set helpers.
@@ -51,6 +53,7 @@ number rules, order, and set helpers.
 - tests/test_cli_compile_command.py
 - tests/test_cli_compile_compare.py
 - tests/test_cli_compile_lambda.py
+- tests/test_cli_compile_stdlib.py
 - tests/test_number_widening.py
 - docs/covered.md
 - docs/not-covered.md
