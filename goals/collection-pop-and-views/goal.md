@@ -1,7 +1,17 @@
-# Goal: Support dict.popitem(), set.pop(), and dict.keys() set operations
+# Goal: Support `dict.popitem()`, `set.pop()`, and set operations on `dict.keys()`
 
 ## Goal Description
-Implement missing dict.popitem(), set.pop(), and dict.keys() set operations (d.keys() - s, d.keys().isdisjoint(...)) matching CPython.
+Add `dict.popitem()` and `set.pop()`, and make `d.keys()` a full set operand:
+`|`, `&`, `-`, and `^` on either side, `s |= d.keys()` and the other in-place
+forms, `isdisjoint`, and as an argument of the set methods.
+
+The same functions have more faults, and this goal repairs them too:
+`(k, v) in d.items()`, `sorted()` and `str.join()` on views, a set result
+with two item types, inline `set()` operands, and `-`, `&`, `^`, `pop`,
+`popitem`, and `isdisjoint` on untyped sets and dicts.
+
+Do not run this goal at the same time as `object-number-equality`,
+`sequence-ordering`, or `async-pool`. They share `py2apk.py`.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
@@ -13,9 +23,17 @@ Implement missing dict.popitem(), set.pop(), and dict.keys() set operations (d.k
 
 ## Files to Touch
 - Py2APK/compiler_j/containers.py
+- Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/expr.py
+- Py2APK/compiler_j/collections.py
+- Py2APK/compiler_j/comprehensions.py
+- Py2APK/compiler_j/calls.py
 - Py2APK/stdlib/py2apk.py
+- Py2APK/stdlib_cache.py
 - tests/idioms/collection_pop_views.py
 - tests/test_cli_compile_collections.py
+- tests/test_cli_compile_compare.py
 - docs/covered.md
 - docs/not-covered.md
 
