@@ -242,7 +242,10 @@ JSONL
   (`touch Py2APK/stdlib`). Linux updates a directory mtime when a name
   is added or removed, not when a file's bytes change. Setup and
   compile rebuild `~/.cache/py2apk/stdlib_j/` from that mtime, or from
-  a newer `.py`, then touch the cache directory.
+  a newer `.py`, then touch the cache directory. A changed compiler, or a
+  build that failed, also rebuilds the cache: `.compiler_stamp` there and
+  in `.py2apk/j/` holds a hash of the compiler. The next compile of a
+  project then compiles all its sources again.
 - `templates/` — non-code project assets installed under
   `share/py2apk/templates`; `setup.py` builds the recursive data-file mapping.
 - `docs/` — internal implementation notes.
@@ -331,6 +334,9 @@ files to `just test`:
 just test
 just test tests/test_gzip_decompress.py
 ```
+
+It runs four files at a time. When it finds no test for a changed `.py`
+file, it fails. Then name a test file.
 
 `just full-test` is reserved for major releases only. For `sila gate`, use
 `sila gate --pre-commit` (or `sila gate`, which uses `just test`).

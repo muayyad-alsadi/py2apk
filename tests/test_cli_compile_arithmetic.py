@@ -83,9 +83,8 @@ class ArithmeticLoweringTests(unittest.TestCase):
             ),
             "floor_div",
         )
-        self.assertIn("fdiv", body)
         self.assertIn("f2d", body)
-        self.assertIn("invokestatic java/lang/Math/floor(D)D", body)
+        self.assertIn("invokestatic py2apk/double_floordiv(DD)D", body)
         self.assertIn("d2f", body)
 
     def test_float_mod_uses_floor_product(self) -> None:
@@ -104,9 +103,7 @@ class ArithmeticLoweringTests(unittest.TestCase):
             ),
             "float_mod",
         )
-        self.assertIn("invokestatic java/lang/Math/floor(D)D", body)
-        self.assertIn("fmul", body)
-        self.assertIn("fsub", body)
+        self.assertIn("invokestatic py2apk/double_mod(DD)D", body)
         self.assertNotIn("frem", body)
 
     def test_integer_binops_stay_truncating(self) -> None:

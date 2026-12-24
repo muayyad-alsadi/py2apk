@@ -13,6 +13,7 @@ from _compile_helpers import FakeProgress, _alias_catalog
 
 from Py2APK.cli_compile import compile_project
 from Py2APK.jar_index import API_CLASS_MEMBER, API_SCHEMA
+from Py2APK.stdlib_cache import write_stamp
 
 _LENGTH_SOURCE = "\n".join(
     (
@@ -260,6 +261,7 @@ class CompileCommandTests(unittest.TestCase):
             _ = changed_output.write_text("; old\n")
             _ = equal_output.write_text("; current\n")
             _ = older_output.write_text("; current\n")
+            write_stamp(target_root / "j")
             _ = (root / "jars.db").write_bytes(b"")
 
             old_time = 1_700_000_000_000_000_000
@@ -291,6 +293,24 @@ class CompileCommandTests(unittest.TestCase):
             self.assertTrue((jasmin_package / "Missing.j").is_file())
             self.assertEqual(equal_output.read_text(), "; current\n")
             self.assertEqual(older_output.read_text(), "; current\n")
+
+    def test_new_compiler_compiles_each_source_again(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _api_project(root, None)
+            for stamp, count in (("a", 2), ("a", 0), ("b", 2), ("b", 0)):
+                output = io.StringIO()
+                with (
+                    self.subTest(stamp=stamp, count=count),
+                    mock.patch("Py2APK.cli_compile.ensure_stdlib_jasmin"),
+                    mock.patch(
+                        "Py2APK.stdlib_cache.compiler_stamp", return_value=stamp
+                    ),
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    self.assertEqual(compile_project(root), 0)
+                    self.assertIn(f"compiled: {count}", output.getvalue())
 
     def test_incremental_compile_invalidates_callers_on_signature_change(
         self,

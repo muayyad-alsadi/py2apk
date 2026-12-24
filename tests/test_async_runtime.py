@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _compile_helpers import (
     _compile_and_assemble,
@@ -15,6 +16,7 @@ from _compile_helpers import (
 from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_compile import _needs_runtime
+from Py2APK.compiler_j import JasminCompilerError
 from Py2APK.stdlib_cache import ensure_stdlib_jasmin
 
 _REQUIRED_STDLIB_LIST = {
@@ -234,6 +236,28 @@ def main(args: list[str]) -> None:
 
 
 class AsyncRuntimeCompileTests(unittest.TestCase):
+    def test_failed_or_old_stdlib_build_is_built_again(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            sources = Path(temporary) / "stdlib"
+            sources.mkdir()
+            module = sources / "small.py"
+            cache = Path(temporary) / "stdlib_j"
+            _ = module.write_text("def f() -> int:\n    return missing\n")
+            for _attempt in range(2):
+                with self.assertRaises(JasminCompilerError):
+                    _ = ensure_stdlib_jasmin(cache, sources)
+            _ = module.write_text("def f() -> int:\n    return 1\n")
+            _ = ensure_stdlib_jasmin(cache, sources)
+            output = cache / "small.j"
+            built = output.stat().st_mtime_ns
+            _ = ensure_stdlib_jasmin(cache, sources)
+            self.assertEqual(output.stat().st_mtime_ns, built)
+            with mock.patch(
+                "Py2APK.stdlib_cache.compiler_stamp", return_value="other"
+            ):
+                _ = ensure_stdlib_jasmin(cache, sources)
+            self.assertGreater(output.stat().st_mtime_ns, built)
+
     def test_stdlib_cache_writes_all_runtime_classes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary) / "stdlib_j"

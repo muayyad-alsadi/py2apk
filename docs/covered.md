@@ -111,8 +111,9 @@ is also an error.
 `@dataclass` (also `@dataclass()` and `@dataclasses.dataclass` after
 `from dataclasses import dataclass` or `import dataclasses`) lowers at
 compile time without compiling host `dataclasses.py`. Annotated `str`,
-`int`, `float`, and `bool` fields may have zero or more trailing literal
-defaults (including unary `-` on numbers). A field can also be
+`int`, `long`, `float`, `double`, and `bool` fields may have zero or more
+trailing literal defaults (including unary `-` on numbers). Function
+parameters accept the same defaults. A field can also be
 `str | None`, `int | None`, `float | None`, or `bool | None`, and its
 default can be `None`. The compiler emits `<init>`
 assigning each field, keeps normal user methods, and fills omitted

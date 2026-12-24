@@ -157,9 +157,9 @@ def _match_numeric_literal(
 ) -> ast.Constant | None:
     if isinstance(raw, bool):
         return None
-    if descriptor == "I" and isinstance(raw, int):
+    if descriptor in {"I", "J"} and isinstance(raw, int):
         return ast.Constant(-raw if negate else raw)
-    if descriptor == "F" and isinstance(raw, int | float):
+    if descriptor in {"F", "D"} and isinstance(raw, int | float):
         number = float(raw)
         return ast.Constant(-number if negate else number)
     return None
@@ -216,7 +216,7 @@ def _default_literal(
     """
     if descriptor == "Ljava/lang/Object;" and isinstance(value, ast.Constant):
         return value, None
-    if descriptor not in _DATACLASS_FIELD_TYPES:
+    if descriptor != "J" and descriptor not in _DATACLASS_FIELD_TYPES:
         return None, f"unsupported default parameter type {descriptor}"
     literal = value
     negate = False

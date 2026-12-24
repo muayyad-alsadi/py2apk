@@ -25,7 +25,12 @@ from Py2APK.compiler_j import (
 from Py2APK.compiler_j.infer import function_list_param_facts, method_kind
 from Py2APK.jar_index import JarCatalog, missing_jar
 from Py2APK.module_resolve import resolve_module, stdlib_root
-from Py2APK.stdlib_cache import cached_jasmin, ensure_stdlib_jasmin
+from Py2APK.stdlib_cache import (
+    cached_jasmin,
+    ensure_stdlib_jasmin,
+    stamp_matches,
+    write_stamp,
+)
 
 REQUIRED_PATHS = ("AndroidManifest.xml", "src")
 _CACHE_FILENAME = "interface_cache.json"
@@ -209,6 +214,7 @@ def compile_project(project_root: Path | None = None) -> int:
 
     if modified:
         _update_interface_cache(sources, modified, root, jasmin_root)
+        write_stamp(jasmin_root)
 
     print(
         f"scanned: {len(sources)}; modified: {len(modified)}; compiled: {compiled}"
@@ -503,6 +509,8 @@ def _update_interface_cache(
 
 
 def _modified_sources(sources: list[Path], project_root: Path, jasmin_root: Path) -> list[Path]:
+    if not stamp_matches(jasmin_root):
+        return list(sources)
     directly_modified: list[Path] = []
     config = project_root / "apktool.yml"
     config_mtime = config.stat().st_mtime_ns if config.is_file() else 0

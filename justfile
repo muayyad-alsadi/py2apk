@@ -18,11 +18,35 @@ test *args:
     import os, re, shutil, subprocess, sys
     from pathlib import Path
 
+    from concurrent.futures import ThreadPoolExecutor
+
     explicit = [a for a in "{{args}}".split() if a]
     env = dict(os.environ)
     env["PYTHONPATH"] = "tests" + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+    def run_file(name: str) -> tuple[str, int, str]:
+        done = subprocess.run([sys.executable, "-m", "unittest", name], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        return name, done.returncode, done.stdout
+
+    def run_files(names: list[str]) -> int:
+        if len(names) == 1 or any(name.startswith("-") for name in names):
+            return subprocess.call([sys.executable, "-m", "unittest", "-v", *names], env=env)
+        # build the shared stdlib cache one time, before the files run together
+        built = subprocess.call([sys.executable, "-c", "from Py2APK.stdlib_cache import ensure_stdlib_jasmin; ensure_stdlib_jasmin()"], env=env)
+        if built != 0:
+            return built
+        failed = []
+        with ThreadPoolExecutor(4) as pool:
+            for name, code, output in pool.map(run_file, names):
+                print("ok  " if code == 0 else "FAIL", name, flush=True)
+                if code != 0:
+                    failed.append(name)
+                    print(output, flush=True)
+        print(f"{len(names)} files, {len(failed)} failed:", " ".join(failed))
+        return 1 if failed else 0
+
     if explicit:
-        raise SystemExit(subprocess.call([sys.executable, "-m", "unittest", "-v", *explicit], env=env))
+        raise SystemExit(run_files(explicit))
 
     status = subprocess.check_output(["git", "status", "--porcelain"], text=True)
     changed = [line[3:].split(" -> ")[-1].strip() for line in status.splitlines() if line.strip()]
@@ -35,18 +59,30 @@ test *args:
                 selected.append(p)
     py_changed = [p for p in changed if p.endswith(".py") and not p.startswith("tests/") and Path(p).is_file()]
     if py_changed and shutil.which("ripwire"):
-        out = subprocess.run(["ripwire", ".", "--affected", "--legend=compact"], capture_output=True, text=True, check=False).stdout
+        # ripwire needs the changed files, and prints one row for each group of tests
+        found = subprocess.run(["ripwire", ".", "--affected=" + ",".join(py_changed), "--legend=dict"], capture_output=True, text=True, check=False)
+        if found.returncode != 0:
+            raise SystemExit("ripwire --affected failed: " + found.stderr.strip())
         skip = {"tests/test_python_idioms.py", "tests/test_pythonic_types.py", "tests/test_cli_build.py"}
-        for m in re.finditer(r'p="(tests/test_[^"]+\.py)"', out):
-            tf = m.group(1)
+        for tf in re.findall(r"tests/test_\w+\.py", found.stdout):
             if tf not in skip and tf not in seen and Path(tf).is_file():
                 seen.add(tf)
                 selected.append(tf)
+    # ripwire cannot follow the mixins of the compiler, so the idioms cover them
+    for p in changed:
+        if p.startswith(("Py2APK/compiler_j/", "Py2APK/stdlib", "tests/idioms/")):
+            named = f"tests/test_cli_compile_{Path(p).stem}.py"
+            for tf in (named, "tests/test_pythonic_types.py"):
+                if tf not in seen and Path(tf).is_file():
+                    seen.add(tf)
+                    selected.append(tf)
+    if not selected and py_changed:
+        raise SystemExit("No test found for: " + " ".join(py_changed) + "\nName one: just test tests/test_X.py")
     if not selected:
         print("No related unit tests selected.")
         raise SystemExit(0)
-    print("Running selected tests:", " ".join(selected))
-    raise SystemExit(subprocess.call([sys.executable, "-m", "unittest", "-v", *selected], env=env))
+    print("Running selected tests:", " ".join(selected), flush=True)
+    raise SystemExit(run_files(selected))
 
 # run the full test suite (major releases only; MUST NOT be used for incremental changes)
 full-test:

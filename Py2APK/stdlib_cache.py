@@ -2,15 +2,40 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 from contextlib import closing
+from functools import cache as memoize
 from pathlib import Path
 
 from Py2APK.cli_fetch_platform import cache_root
 from Py2APK.compiler_j import compile_py2j, index_project_types
 from Py2APK.jar_index import MEMBER_SCHEMA, JarCatalog
 from Py2APK.module_resolve import stdlib_root
+
+_STAMP_NAME = ".compiler_stamp"
+
+
+@memoize
+def compiler_stamp() -> str:
+    """Return a hash of the compiler sources. File times do not survive ``pip``."""
+    package = Path(__file__).parent
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    for path in sorted((package / "compiler_j").rglob("*.py")):
+        digest.update(path.relative_to(package).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def stamp_matches(directory: Path) -> bool:
+    """Return whether this compiler made all the Jasmin in ``directory``."""
+    stamp = directory / _STAMP_NAME
+    return stamp.is_file() and stamp.read_text(encoding="utf-8") == compiler_stamp()
+
+
+def write_stamp(directory: Path) -> None:
+    _ = (directory / _STAMP_NAME).write_text(compiler_stamp(), encoding="utf-8")
 
 
 def cache_directory() -> Path:
@@ -28,12 +53,14 @@ def ensure_stdlib_jasmin(
     cache: Path | None = None,
     source_root: Path | None = None,
 ) -> Path:
-    """Rebuild the Jasmin cache when the fallback tree is newer."""
+    """Rebuild the Jasmin cache when the fallback tree or the compiler changes."""
     sources = stdlib_root() if source_root is None else source_root
     destination = cache_directory() if cache is None else cache
     if not _stale(sources, destination):
         return destination
     destination.mkdir(parents=True, exist_ok=True)
+    # A build that fails leaves no stamp, so the next call builds again.
+    (destination / _STAMP_NAME).unlink(missing_ok=True)
     files = sorted(path for path in sources.rglob("*.py") if path.is_file())
     database = destination / "jars.db"
     if database.exists():
@@ -52,12 +79,13 @@ def ensure_stdlib_jasmin(
             )
     finally:
         catalog.close()
+    write_stamp(destination)
     os.utime(destination, None)
     return destination
 
 
 def _stale(source_root: Path, cache: Path) -> bool:
-    if not cache.is_dir():
+    if not stamp_matches(cache):
         return True
     cache_stamp = cache.stat().st_mtime_ns
     if source_root.stat().st_mtime_ns > cache_stamp:

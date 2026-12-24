@@ -173,8 +173,8 @@ _REJECTION_CASES: dict[str, str] = {
     "container_tuple_default": "def f(x: int = (1, 2)) -> int:\n    return x\n",
     "bytes_default": "def f(x: bytes = b'hi') -> int:\n    return 0\n",
     "none_default": "def f(x: str = None) -> str:\n    return x\n",
-    "double_descriptor_default": "def f(x: double = 1.0) -> double:\n    return x\n",
-    "long_descriptor_default": "def f(x: long = 1) -> long:\n    return x\n",
+    "float_as_long_default": "def f(x: long = 1.5) -> long:\n    return x\n",
+    "str_as_double_default": "def f(x: double = '1') -> double:\n    return x\n",
     "class_descriptor_default": (
         "from java.lang import StringBuilder\n"
         "def f(x: StringBuilder = 'a') -> int:\n"
@@ -272,8 +272,8 @@ _REJECTION_MESSAGES: dict[str, str] = {
     "container_tuple_default": "default for parameter 'x': default parameter value must be a literal constant",
     "bytes_default": "default for parameter 'x': unsupported default parameter type [B",
     "none_default": "default for parameter 'x': None default parameter values are unsupported",
-    "double_descriptor_default": "default for parameter 'x': unsupported default parameter type D",
-    "long_descriptor_default": "default for parameter 'x': unsupported default parameter type J",
+    "float_as_long_default": "default for parameter 'x': default literal does not match parameter type J",
+    "str_as_double_default": "default for parameter 'x': default literal does not match parameter type D",
     "class_descriptor_default": "unsupported default parameter type Ljava/lang/StringBuilder;",
     "bool_as_int_default": "default for parameter 'x': bool literal does not match parameter type I",
     "neg_bool_as_int_default": "default for parameter 'x': bool literal does not match parameter type I",
@@ -365,7 +365,8 @@ _DATACLASS_DEFAULTS: dict[str, tuple[str, str, object]] = {
     "float_as_int": ("1.5", "I", None),
     "name": ("x", "I", None),
     "negative_name": ("-x", "I", None),
-    "long_descriptor": ("1", "J", None),
+    "long_descriptor": ("1", "J", 1),
+    "float_as_long": ("1.5", "J", None),
 }
 
 
