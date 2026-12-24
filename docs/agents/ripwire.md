@@ -25,7 +25,7 @@ When using the CLI, keep output compact:
 | Large flat lists (`--callers`, `--callees`, `--uses`, `--impact`) | `--format=columnar` | Parallel arrays; ~15–60% smaller than XML on multi-row results. |
 | Non-XML verbs (`--recall`, `--situ`, `--report`, `--quality-ack`, `--quality-baseline`) | *(no `--legend=`)* | Passing `--legend=compact` or `--legend=dict` exits 1. |
 | Long CLI sessions (10+ calls to XML verbs) | `--legend-have=<hash>` | Read `ripwire --legend-dict=core` once (1.5 KB) and pass its `have=` hash on later calls. |
-| Multiple symbol lookups at once | MCP `batch` or `--batch=-` | Avoid shell loops over `--impact`, `--defs`, or `--for`. |
+| Multiple symbol lookups at once | MCP `batch` or `--batch=-` | Avoid shell loops; combine related CLI discovery queries in one shell call instead of multiple explore round-trips. |
 
 `--legend=compact` is already the CLI default on XML verbs; only pass
 `--legend=full` when you need prose definitions explained.
@@ -66,10 +66,13 @@ For `--grep` and `--regex`:
 | What code does a task touch? | `ripwire . --for="token file reading" --format=lines` |
 | Pass a long issue/spec to `--for` | `ripwire . --for=@issue.txt --format=lines` |
 | Confirmed one edit site; where else? | `ripwire . --for="<task>" --given=FILE:SYM --format=lines` |
+| Match the repo's house pattern before writing | `ripwire . --exemplar="<task>" --format=lines` |
+| Map a stack trace or compiler error to code | `ripwire . --from-trace=trace.txt` (or MCP `from_trace`) |
 | Show one function and its callees | `ripwire . --expand=SYM --format=lines` |
 | Who calls it (one hop)? | `ripwire . --callers=SYM --format=lines` |
 | What does it call? | `ripwire . --callees=SYM --format=lines` |
 | Every read, write, and call site | `ripwire . --uses=SYM --format=lines` |
+| Prove a closed claim (`calls` / `unused`) | `ripwire . --verify='calls(A,B)'` · `--verify='unused(X)'` |
 | How does A reach B? | `ripwire . --path=A,B --legend=dict` |
 | How do A, B, and C connect? | `ripwire . --connect=A,B,C --legend=dict` |
 
@@ -102,7 +105,8 @@ conditions that a single fixed verb cannot express. Single-quote `EXPR`.
   cyclomatic. Rows carry the tested metric (`ccx=`, `cx=`, `in=`).
 - `doc(SET, "RE")` matches the full doc comment (reading past Rust
   `#[derive(...)]` and TS/JS/Dart `@Decorator` lines) or Python docstring,
-  ASCII case-insensitive.
+  ASCII case-insensitive. In Rust, `struct` items are indexed as
+  `kind(all,cls)`, not `kind(all,struct)`.
 
 ## Cross-root duplicates and framework reuse
 
@@ -112,13 +116,15 @@ snapshot. Pass both your repo and a framework or library checkout (or a
 
 | Question | Command |
 |---|---|
-| Does my repo duplicate framework/library helpers? | `ripwire . <framework-dir> --clones --legend=dict` |
+| Does my repo duplicate framework/library helpers? | `ripwire . <framework-dir> --clones --ignore-tests --legend=dict` |
 | Does a framework already have a component for this? | `ripwire <framework-dir> --graph-query='doc(kind(all,cls),"RE")' --legend=dict` |
 | Search across repo and framework together | `ripwire . <framework-dir> --for="<task>" --format=lines` |
 
 `--clones` uses the same 18-token exact floor as `--quality-delta`
 (and 40 tokens for Type-3 near-misses) and reports root-prefixed paths
-plus `cochange="C/T"`.
+plus `cochange="C/T"`. When a large library has many internal clones,
+pass `--page-bytes=0` and filter to `<group>` elements whose `<f p="..."/>`
+roots span more than one root.
 
 ## Before you change a symbol
 
@@ -129,6 +135,8 @@ has callers. `--callers` is one hop only. It is not enough.
 |---|---|
 | What breaks, through all hops? | `ripwire . --impact=SYM --format=lines --limit=20` |
 | Check impact of several symbols at once | MCP `batch` (or `ripwire . --batch=-`) |
+| Can I safely delete a symbol? | `ripwire . --safe-delete=SYM --legend=dict` |
+| Which tests must I run (and is anything untested)? | `ripwire . --test-gate --format=lines` (exits 4 if untested symbols sit in the radius) |
 | Which tests reach a file? | `ripwire . --affected=FILE1,FILE2 --legend=dict` |
 | Mid-task summary (blast radius + tests + co-change) | `ripwire . --situ` (add `--task="<goal>"` for co-edit hints) |
 
@@ -238,6 +246,13 @@ just ack short-horizon-churn internal/local/resolve.go \
 | Which functions are most complex? | `ripwire . --graph-query='ccx(kind(all,fn),15)' --legend=dict` (or `just complexity <package>`) |
 | Which complex code has no test? | `ripwire . --metrics --legend=dict --top-k=2000` |
 | A full quality report (no gate) | `ripwire . --quality-panel=default --legend=dict` |
+| Delta Maintainability Model score for a diff | `ripwire . --dmm=BASE..HEAD --legend=dict` (or `--dmm=BASE..` / `--dmm`) |
+| Struct/class field coupling (Divergent Change) | `ripwire . --field-affinity --legend=dict` |
+| Stale or contradictory doc comments | `ripwire . --comment-coherence --legend=dict` |
+| Corpus naming drift | `ripwire . --naming-consistency --legend=dict` |
+| Module communities, ABI/layout, or dark flags | `--communities`, `--abi`, `--layout=STRUCT`, `--flags` (all with `--legend=dict`) |
+| Check for oversized/skipped files or index health | `ripwire . --skipped --legend=dict` · `ripwire . --doctor --legend=dict` |
+| Scan untrusted `SKILL.md` or `.mcp.json` files | `ripwire . --scan-skills=<dir>` (`CRITICAL` is a hard block) |
 
 `--hotspots` ranks files by churn × ccx (and shows churn-only and
 size-only sibling rankings). A row with a high `ccx=` and no `tested=` is

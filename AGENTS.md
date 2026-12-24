@@ -60,9 +60,11 @@ For the full list, run `just` without arguments.
   whole source file before `ripwire` gives you its `file:line`; read
   only the returned range with `sed -n 'A,Bp;Bq' FILE`.
 - Prefer the `ripwire` MCP verbs (`explore`, `batch`, `impact`,
-  `quality_delta`, `doc_drift`) when the MCP server is active — MCP
-  sends legend definitions and bodies once per session and `batch` runs
-  up to 16 reads in one round-trip.
+  `edit_check`, `quality_delta`, `doc_drift`) when the MCP server is
+  active — MCP sends legend definitions and bodies once per session and
+  `batch` runs up to 16 reads in one round-trip. Over CLI, combine
+  related discovery queries into one shell call (or `--batch=-`) instead
+  of multiple explore round-trips.
 - Keep CLI output compact:
   - Pass `--format=lines` (no XML legend, ~0.5× bytes; cannot combine
     with `--legend=`) on the row verbs: `--for`, `--callers`,
@@ -70,36 +72,49 @@ For the full list, run `just` without arguments.
     `--exemplar`, `--quality-delta`, `--test-gate`, `--expand`.
   - Pass `--legend=dict` on XML-only verbs: `--clones`, `--lint`,
     `--metrics`, `--graph-query`, `--doc-drift`, `--hotspots`,
-    `--pr-context`.
+    `--pr-context`, `--safe-delete`.
   - Never pass `--legend=` to non-XML verbs (`--recall`, `--situ`,
     `--report`) — ripwire exits 1.
-- Use graph verbs for symbols and concepts; use `--grep` for exact
-  literals (`--grep-in=any` for string literals and test fixtures) and
-  `--regex` for regex patterns:
-  - `ripwire . --recall="<topic>"`: find doc sections on a topic.
-  - `ripwire . --for="<task>" --format=lines`: find code a task touches
-    (add `--signatures-only` or `--token-budget=2000` to keep it short;
-    once one site is confirmed, rerun with `--given=FILE:SYM` to rank
-    co-edit candidates).
-  - `ripwire . --callers=SYM --format=lines` and `--callees=SYM --format=lines`:
-    one hop up or down.
-  - `ripwire . --impact=SYM --format=lines --limit=20`: blast radius
-    before editing SYM (use MCP `batch` or `--batch=-` for multiple
-    symbols).
-  - `ripwire . --graph-query='ccx(kind(all,fn),15)' --legend=dict`:
-    functions at or above cognitive complexity 15.
-  - `ripwire <repo-or-lib> --graph-query='doc(kind(all,cls),"RE")' --legend=dict`:
-    find components by their doc comments or docstrings.
-  - `ripwire . <framework-dir> --clones --legend=dict`: find cross-root
-    duplicates between this repo and a framework or library.
-- Before you edit an existing function, method, or class, you MUST run
-  `ripwire . --impact=SYM --format=lines --limit=20` (or MCP `impact` /
-  `batch`). Before you finish, you MUST run
-  `ripwire . --quality-delta --format=lines` — or
-  `ripwire . --quality-delta=BASE.. --format=lines` on a multi-commit
-  branch to compare `BASE` against the live working tree (never bare
-  `--quality-delta=BASE`, which checks `BASE` against `BASE~1`) — and
-  `ripwire . --doc-drift --legend=dict` when you edit docs.
+- Replace manual guesswork with deterministic ripwire calls:
+  - **Docs & specs**: `ripwire . --recall="<topic>"` (no `--legend=`).
+    Pass long issue/spec files via `--for=@issue.txt --format=lines`.
+  - **Find code & reuse first**: `ripwire . --for="<task>" --format=lines`
+    (add `--signatures-only` or `--token-budget=2000`; once one site is
+    confirmed, rerun with `--given=FILE:SYM` to rank co-edit/sibling
+    sites). Before writing a new helper, check `--exemplar="<task>" --format=lines`
+    to match the house pattern.
+  - **Stack traces & errors**: `ripwire . --from-trace=FILE` (or paste
+    into MCP `from_trace`) to map frames straight to the innermost body.
+  - **Exact literals & regexes**: `--grep=STR --format=lines` for
+    literals (`--grep-in=any` for string literals and test fixtures);
+    `--regex='PAT' --format=lines` for regex patterns.
+  - **Call graph & closed claims**: `--callers=SYM --format=lines`,
+    `--callees=SYM --format=lines`, and `--verify='calls(A,B)'` /
+    `--verify='unused(X)'` to prove a claim instead of guessing.
+  - **Graph queries (`ccx` & `doc`)**:
+    `ripwire . --graph-query='ccx(kind(all,fn),15)' --legend=dict` for
+    cognitive complexity ≥ 15;
+    `ripwire <repo-or-lib> --graph-query='doc(kind(all,cls),"RE")' --legend=dict`
+    to find components by their doc comments or docstrings (Rust
+    structs use `cls`, not `struct`).
+  - **Cross-root duplicates**: `ripwire . <framework-dir> --clones --ignore-tests --legend=dict`
+    to catch code duplicating a framework or library helper.
+- Mandatory edit & finish checks:
+  - **Before editing a symbol**: run
+    `ripwire . --impact=SYM --format=lines --limit=20` (or MCP `impact` /
+    `batch`). **Before deleting a symbol**: run
+    `ripwire . --safe-delete=SYM --legend=dict`.
+  - **After editing a signature or contract**: run
+    `ripwire . --edit-check=SYM --format=lines` (flags incompatible
+    1-hop callers) and `ripwire . --test-gate --format=lines` (lists
+    exact tests to run and exits 4 if untested symbols sit in the blast
+    radius; use `--situ` for forgotten co-change partners).
+  - **Before finishing**: run `ripwire . --quality-delta --format=lines`
+    — or `ripwire . --quality-delta=BASE.. --format=lines` on a
+    multi-commit branch to compare `BASE` against the live working tree
+    (never bare `--quality-delta=BASE`, which checks `BASE` against
+    `BASE~1`) — and `ripwire . --doc-drift --legend=dict` when you edit
+    docs.
 - Guardrails on known false positives: NEVER delete a `.pyi` stub to
   clear a `dead-code` gate; verify Python mixin `self.` overrides before
   removing code; never revert a reviewer-requested fix to clear
