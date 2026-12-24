@@ -1,0 +1,117 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "object-number-equality",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "f953f981b5248d848983a1d5abac5303dd90d009d9322f3b552bdee6a9661a13",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "72b8cf8e0e5c5483da10dd0b5047df2d98a3f65b78f5400005ef5808ccd6ea8b",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/base.py",
+        "kind": "file",
+        "hash": "12937e117e8e2a5e9d57f66db0108ee9d53f42f08a7c8ffc04c8cd93c7d99c5c"
+      },
+      {
+        "path": "Py2APK/compiler_j/compare.py",
+        "kind": "file",
+        "hash": "f55d71f46102b906d0b8656b3e5a81d3af2e69c4547c65239d25a2ac87e1bd5a"
+      },
+      {
+        "path": "Py2APK/compiler_j/comprehensions.py",
+        "kind": "file",
+        "hash": "ff265df3c9c7d41e252a3c6761eba347bd316cae03e98d72562c7c24e124ff49"
+      },
+      {
+        "path": "Py2APK/compiler_j/containers.py",
+        "kind": "file",
+        "hash": "e939b7f11311e71366880f6c9853d2aa54c4ef4637c4f88978135ffc32e9f7bf"
+      },
+      {
+        "path": "Py2APK/compiler_j/expr.py",
+        "kind": "file",
+        "hash": "283f6353bd3a725b289c0909ba902b049e7abcc3fb12d3de32961023f887d6d9"
+      },
+      {
+        "path": "Py2APK/compiler_j/types.py",
+        "kind": "file",
+        "hash": "7f8c2865cc9978f49e89769741571679ed9bc5160ca5908132a75cd43d895c0a"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "03e5232ab8853d00a3be3899f629c7eef6aaff778d15160057dfb8eb5ffd2ada"
+      },
+      {
+        "path": "Py2APK/stdlib_cache.py",
+        "kind": "file",
+        "hash": "2040fe9cafd056169292fc297da01daedda30d615dba1f63f29cd67046a1329d"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "d8c876a68f56608f3dc0536185b3443c6623b5a4c0801ea8e1b9418fa34817a9"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "220d6c4e2c44bd5dee2845da8bff523b99ba8b74404e5480e41fe3c2306d50ba"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/object_number_equality.py",
+        "kind": "file",
+        "hash": "e72749bb1e729d2f86451eaf0404d3e624f2c42be90d40bb52b1e3e7fa556095"
+      },
+      {
+        "path": "tests/test_cli_compile_arithmetic.py",
+        "kind": "file",
+        "hash": "bc9164d6c8660e39211bc7f775bde5cba1d3b2f6fe247894f4df3a9a7e3b0cb1"
+      },
+      {
+        "path": "tests/test_cli_compile_collections.py",
+        "kind": "file",
+        "hash": "2a75e9fc9bca69f1a505bf59163231cba6531ce1bb1dfb99c1df74eade24af85"
+      },
+      {
+        "path": "tests/test_cli_compile_compare.py",
+        "kind": "file",
+        "hash": "41a7bb22212ce9c5a49dbba2c20c6b94a513bb8d98793f22001bb9e8472843db"
+      },
+      {
+        "path": "tests/test_number_widening.py",
+        "kind": "file",
+        "hash": "6e2124f08bc0688c3622bdd4c722a32456669145005ff4b416beada7d21ea304"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T22:47:40Z"
+}

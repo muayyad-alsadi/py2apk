@@ -1,0 +1,24 @@
+{
+  "goal_slug": "object-number-equality",
+  "certified_at": "2026-12-24T22:47:40.189825382Z",
+  "certified_by": "self",
+  "self_certified": true,
+  "self_certify_reason": "Verified locally: just check, just lint, 12 related test files, and the same output on the JVM and CPython for the new idiom",
+  "evidence_file": "goals/object-number-equality/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "59cf418a657972d02926a0a81a2a55b97b93aa8b",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

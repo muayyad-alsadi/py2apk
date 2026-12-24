@@ -28,20 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 31
-- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🔵 **In Progress (Claimed)**: 1
-- ⛔ **Blocked on Prerequisites**: 5
-- 🟢 **Implemented**: 23 (0 verified 📜, 23 stale ⚠️, 0 unverified)
+- 🟡 **Ready to Execute (Pending)**: 3 (2 independent ⚡, 1 unblocked 🔗)
+- ⛔ **Blocked on Prerequisites**: 4
+- 🟢 **Implemented**: 24 (1 verified 📜, 23 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 28 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 429/589 completed (72%)
-
----
-
-## 🔵 In Progress (Claimed Goals)
-
-| Goal Package | Tier | Mode | Agent | Status & Note | Started |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`object-number-equality`](object-number-equality/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@agent` | in progress | 2026-12-24 22:16Z |
+- 📋 **Execution Tasks Progress**: 444/589 completed (75%)
 
 ---
 
@@ -51,8 +42,8 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#21)` | - | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
 | [`collection-pop-and-views`](collection-pop-and-views/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#47)` | - | Support `dict.popitem()`, `set.pop()`, and set operations on `dict.keys()` — Add `dict.popitem()` and `set.pop()`, and make `d.keys()` a full set operand: `|... | `/goal goals/collection-pop-and-views/goal.md` |
-| [`sequence-ordering`](sequence-ordering/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#46)` | Prereqs: object-number-equality | Order lists, tuples, and bytes with `<`, `<=`, `>`, `>=`, `sorted`, `min`, and `max` — Compare lists, tuples, and bytes item by item, as CPython does, for typed and `o... | `/goal goals/sequence-ordering/goal.md` |
-| [`compiler-gaps`](compiler-gaps/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#48)` | Prereqs: object-number-equality, sequence-ordering, collection-pop-and-views | Close the small gaps between the compiler and CPython in one pass — One goal for all gaps that the reviews of 2026-12-25 found, and that do not fit ... | `/goal goals/compiler-gaps/goal.md` |
+| [`sequence-ordering`](sequence-ordering/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#46)` | Deps met: object-number-equality | Order lists, tuples, and bytes with `<`, `<=`, `>`, `>=`, `sorted`, `min`, and `max` — Compare lists, tuples, and bytes item by item, as CPython does, for typed and `o... | `/goal goals/sequence-ordering/goal.md` |
+| [`compiler-gaps`](compiler-gaps/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#48)` | Prereqs: sequence-ordering, collection-pop-and-views | Close the small gaps between the compiler and CPython in one pass — One goal for all gaps that the reviews of 2026-12-25 found, and that do not fit ... | `/goal goals/compiler-gaps/goal.md` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#24)` | Prereqs: async-pool | Implement an aiohttp client on top of requests — Make normal `aiohttp` client code compile, and run on the JVM and on Android. Th... | `/goal goals/aiohttp-client/goal.md` |
 | [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#25)` | Prereqs: async-pool | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
 | [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP ⛔ Blocked (#26)` | Prereqs: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |
@@ -77,6 +68,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`chained-list-assign`](chained-list-assign/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`list-param-alias`](list-param-alias/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`dynamic-format-spec`](dynamic-format-spec/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
+| [`object-number-equality`](object-number-equality/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `59cf418` |
 | [`closures`](closures/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `fb9dc00` |
 | [`call-forms`](call-forms/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`text-formats`](text-formats/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c164c0c` |
