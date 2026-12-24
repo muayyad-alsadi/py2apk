@@ -1,10 +1,17 @@
-# Goal: Preserve aliasing when passing an ArrayList to a list parameter
+# Goal: Preserve aliasing when passing lists to mutating `list[T]` parameters
 
 ## Goal Description
-Fix silent wrong output when a growable local list (ArrayList) is passed to a function parameter typed list[T] that mutates elements (xs[0] = v), because converting ArrayList to a Java array copies the elements.
+Fix silent wrong output when a `list[T]` parameter is mutated (`xs[0] = v`,
+`+=`, `*=`, `append`, `extend`, `insert`, `pop`, `remove`, `clear`, `sort`,
+`reverse`, `del`, slice store), aliased, stored in a field, returned, captured,
+yielded, compared with `is`, or forwarded to a mutating callee. Uses
+whole-program Pass-1 `$grown[T]` (`ArrayList`) parameter promotion (never
+copy-back), keeping `[T` for read-only parameters, `main(args: list[str])`,
+and Java/Android overrides.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
+- **Mode**: Independent (do not run in parallel with `chained-list-assign`;
+  run #41 first)
 - **Depends On**: none
 - **Sequence**: 42
 - **Shape**: ship
@@ -12,11 +19,27 @@ Fix silent wrong output when a growable local list (ArrayList) is passed to a fu
 - **Memory Protocol**: required
 
 ## Files to Touch
+- Py2APK/compiler_j/passes/facts.py
+- Py2APK/compiler_j/passes/closures.py
+- Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/indexer.py
+- Py2APK/compiler_j/base.py
 - Py2APK/compiler_j/collections.py
 - Py2APK/compiler_j/calls.py
 - Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/hints.py
+- Py2APK/compiler_j/places.py
+- Py2APK/compiler_j/generators.py
+- Py2APK/compiler_j/lambdas.py
+- Py2APK/compiler_j/async_await.py
+- Py2APK/cli_compile.py
+- Py2APK/stdlib/bisect.py
 - tests/idioms/list_param_alias.py
+- tests/test_list_param_alias.py
+- tests/test_cli_compile_command.py
+- docs/covered.md
 - docs/not-covered.md
+- docs/ast-passes.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/list-param-alias/facts.md`](facts.md)
@@ -31,7 +54,7 @@ Fix silent wrong output when a growable local list (ArrayList) is passed to a fu
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
