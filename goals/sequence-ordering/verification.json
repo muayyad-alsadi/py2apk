@@ -1,0 +1,97 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "sequence-ordering",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "2f4d1e79ce6406108022726ee006c9266106c21ce611c843d045c85931b03b6c",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "577bc18cf907d3903fae8a6b7a24b5ed403e4360a99f721cf98935b5cb11ae62",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/collections.py",
+        "kind": "file",
+        "hash": "95ad274f6fab93a51649520f96e4a7f6600fa3a18019e9c1e1722d215102530f"
+      },
+      {
+        "path": "Py2APK/compiler_j/compare.py",
+        "kind": "file",
+        "hash": "4391d94d8f93c5627bbf6cf8ee37db887491a6742b11a91f0457ae0d6b37ecd2"
+      },
+      {
+        "path": "Py2APK/compiler_j/lambdas.py",
+        "kind": "file",
+        "hash": "4a6916195820908afca24cf4b7edb2cc721a131d0f7a60d5fc2c14bb44ab8734"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "d008907c4e5ec1de02e0e88e057c9f704c6b4a5b5670ce1359127f0d083433f5"
+      },
+      {
+        "path": "Py2APK/stdlib_cache.py",
+        "kind": "file",
+        "hash": "ee4940c8dc5f9f73a8d31a55accb488f1d77aa8ef60cb0c73953302f028bb3e2"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "ea5edd6853cbfe1c39da54e770516ebe31e88bf5b70db863039a94f93fab4ae8"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "b0170349a40bce2b7ab2e8de0ef0403a2a595046da3af1a6338f82da34a32093"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/sequence_ordering.py",
+        "kind": "file",
+        "hash": "b0ef8035b236d062269bfa7044af49683371e31c4f0d0fd7287be18382b90a5e"
+      },
+      {
+        "path": "tests/test_cli_compile_collections.py",
+        "kind": "file",
+        "hash": "2a75e9fc9bca69f1a505bf59163231cba6531ce1bb1dfb99c1df74eade24af85"
+      },
+      {
+        "path": "tests/test_cli_compile_compare.py",
+        "kind": "file",
+        "hash": "3912a20751322aefbeade8b998d486ce011c77ab5022b590e12e8630a2f54383"
+      },
+      {
+        "path": "tests/test_cli_compile_lambda.py",
+        "kind": "file",
+        "hash": "2bf314bb6cdd9d66598183a5e880aa3f8675a1b1f7901710c9cc3b8501771512"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T23:12:04Z"
+}

@@ -82,3 +82,5 @@
 ## Git Pin Points
 - goal created: `d4331db`
 - goal claimed: `2588af5`
+- goal first verification passed: `6bbadfd`
+- goal last verification passed: `6bbadfd`

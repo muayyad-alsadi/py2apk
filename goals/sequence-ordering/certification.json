@@ -1,0 +1,24 @@
+{
+  "goal_slug": "sequence-ordering",
+  "certified_at": "2026-12-24T23:12:04.871549161Z",
+  "certified_by": "claude-code",
+  "self_certified": true,
+  "self_certify_reason": "Verified locally: just check, just lint, 12 related test files, and the same output on the JVM and CPython for the new idiom",
+  "evidence_file": "goals/sequence-ordering/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "6bbadfdfa49ed2ef42f11af4cb9fed471cb8e410",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}
