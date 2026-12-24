@@ -1,10 +1,18 @@
-# Goal: Support math.inf, math.nan, and float('inf')/'nan'
+# Goal: Support non-finite floats, Python float text, and math predicates
 
 ## Goal Description
-Emit valid Jasmin bytecode for IEEE 754 infinity and NaN constants (math.inf, math.nan, from math import inf/nan, and float('inf')/float('nan')).
+Emit valid Jasmin bytecode for IEEE 754 infinity and NaN constants in both
+32-bit `float` (`F`) and 64-bit `double` (`D`) slots (`math.inf`, `math.nan`,
+`from math import inf, nan`, `import math as m`, `1e400`/`1e999`, dataclass
+defaults, and `double` module constants). Route scalar float/double text
+(`print()`, `str()`, `repr()`, f-strings, `%s`/`%r`) and `float()`/`double()`
+string parsing through CPython-compatible helpers, add `math.isinf`,
+`math.isnan`, and `math.isfinite` (safe for Android minSdk 21), and fix
+`int()` and `%`/`//` on non-finite floats.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
+- **Mode**: Independent (coordinates with `print-eval-order` — do not run in
+  parallel; both edit `calls.py` and `test_print_call_and_bytes_text.py`)
 - **Depends On**: none
 - **Sequence**: 32
 - **Shape**: ship
@@ -12,11 +20,19 @@ Emit valid Jasmin bytecode for IEEE 754 infinity and NaN constants (math.inf, ma
 - **Memory Protocol**: required
 
 ## Files to Touch
-- Py2APK/compiler_j/comprehensions.py
-- Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/types.py
 - Py2APK/compiler_j/expr.py
-- Py2APK/compiler_j/builtins.py
+- Py2APK/compiler_j/calls.py
+- Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/passes/calls.py
+- Py2APK/stdlib/py2apk.py
+- Py2APK/stdlib_cache.py
+- tests/_compile_helpers.py
 - tests/idioms/math_special_floats.py
+- tests/test_ast_passes.py
+- tests/test_print_call_and_bytes_text.py
+- tests/test_cli_compile_fstring.py
 - docs/covered.md
 - docs/not-covered.md
 
@@ -33,7 +49,7 @@ Emit valid Jasmin bytecode for IEEE 754 infinity and NaN constants (math.inf, ma
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
