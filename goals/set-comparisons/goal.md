@@ -1,10 +1,14 @@
-# Goal: Support set comparison operators <=, <, >=, >
+# Goal: Support set comparison operators `<=`, `<`, `>=`, `>`
 
 ## Goal Description
-Support subset and superset comparisons (a <= b, a < b, a >= b, a > b) on sets matching CPython.
+Support subset and superset comparisons (`<=`, `<`, `>=`, `>`) on typed sets,
+`dict.keys()` and `dict.items()` (`java.util.Set`) views, inline `set()`
+operands (including `== set()` and `!= set()`), chained/mixed comparisons, and
+untyped `object` sets matching CPython.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
+- **Mode**: Independent (do not run in parallel with `math-special-floats`,
+  `builtin-next`, or `keyerror-message`; all edit `Py2APK/stdlib/py2apk.py`)
 - **Depends On**: none
 - **Sequence**: 39
 - **Shape**: ship
@@ -15,6 +19,7 @@ Support subset and superset comparisons (a <= b, a < b, a >= b, a > b) on sets m
 - Py2APK/compiler_j/compare.py
 - Py2APK/stdlib/py2apk.py
 - tests/idioms/set_comparisons.py
+- tests/test_cli_compile_compare.py
 - docs/covered.md
 - docs/not-covered.md
 
@@ -31,7 +36,7 @@ Support subset and superset comparisons (a <= b, a < b, a >= b, a > b) on sets m
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
