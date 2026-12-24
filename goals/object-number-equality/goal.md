@@ -1,12 +1,23 @@
-# Goal: Fix boxed numeric equality (1 == 1.0), >2^53 int order, and wide int pow
+# Goal: Compare boxed numbers by exact value, and stop the wraparound of literal `**` and `<<`
 
 ## Goal Description
-Fix silent wrong answers on boxed numeric equality (1 == 1.0 and {1} == {1.0}), object order() losing precision above 2^53, and 2**40 overflowing 32-bit int.
+Make `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `index`, `remove`, and the keys of
+dicts and sets compare numbers by exact value, as CPython does, when a value
+is `object`, `T | None`, or an item of a container. Then `1 == 1.0`,
+`True == 1`, `{1} == {1.0}`, and `{1: "a"}[1.0]` work, and values above
+`2**53` are exact.
+
+Also stop the silent wraparound of `2 ** 40` and `1 << 40`, and of int
+arithmetic that goes to a `long`. An untyped `int ** int` gives an `int`.
+
+Do not run this goal at the same time as `sequence-ordering`,
+`collection-pop-and-views`, or `async-pool`. They share `compare.py` or
+`py2apk.py`. `sequence-ordering` uses the exact order of this goal.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
 - **Depends On**: none
-- **Sequence**: 46
+- **Sequence**: 45
 - **Shape**: ship
 - **Tier**: roadmap
 - **Memory Protocol**: required
@@ -14,8 +25,17 @@ Fix silent wrong answers on boxed numeric equality (1 == 1.0 and {1} == {1.0}), 
 ## Files to Touch
 - Py2APK/compiler_j/compare.py
 - Py2APK/compiler_j/expr.py
+- Py2APK/compiler_j/types.py
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/comprehensions.py
+- Py2APK/compiler_j/containers.py
 - Py2APK/stdlib/py2apk.py
+- Py2APK/stdlib_cache.py
 - tests/idioms/object_number_equality.py
+- tests/test_cli_compile_compare.py
+- tests/test_cli_compile_arithmetic.py
+- tests/test_cli_compile_collections.py
+- tests/test_number_widening.py
 - docs/covered.md
 - docs/not-covered.md
 
