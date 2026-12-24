@@ -339,10 +339,7 @@ def _has_const_spec_piece(spec: ast.JoinedStr, ctx: Ctx) -> bool:
             and isinstance(piece.value, ast.Name)
         ):
             continue
-        if (
-            _resolve_const_str(piece.value, ctx) is not None
-            or _is_mutable_str_global_ref(piece.value, ctx)
-        ):
+        if _resolve_const_str(piece.value, ctx) is not None:
             return True
     return False
 
@@ -373,6 +370,12 @@ def is_const_template(node: ast.AST, ctx: Ctx) -> bool:
     target = _template_name_expr(node, ctx)
     if target is None:
         return False
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "format"
+    ):
+        return _resolve_const_str(target, ctx) is not None
     return (
         _resolve_const_str(target, ctx) is not None
         or _is_mutable_str_global_ref(target, ctx)
@@ -391,9 +394,9 @@ def lower_const_template(node: ast.AST, ctx: Ctx) -> ast.AST:
                 and piece.format_spec is None
                 and isinstance(piece.value, ast.Name)
             ):
-                folded = _resolve_or_reject_global(piece.value, ctx)
-                if folded is not None:
-                    new_values.append(folded)
+                resolved = _resolve_const_str(piece.value, ctx)
+                if resolved is not None:
+                    new_values.append(_const_at(resolved, piece.value))
                     continue
             new_values.append(piece)
         node.format_spec.values = new_values
@@ -416,9 +419,9 @@ def lower_const_template(node: ast.AST, ctx: Ctx) -> ast.AST:
         and not node.keywords
         and isinstance(node.args[1], ast.Name)
     ):
-        folded = _resolve_or_reject_global(node.args[1], ctx)
-        if folded is not None:
-            node.args[1] = folded
+        resolved = _resolve_const_str(node.args[1], ctx)
+        if resolved is not None:
+            node.args[1] = _const_at(resolved, node.args[1])
         return node
     if (
         isinstance(node, ast.BinOp)
@@ -451,13 +454,16 @@ def lower_format_builtin(node: ast.AST, ctx: Ctx) -> ast.AST:
     if not (1 <= len(node.args) <= 2):
         ctx.error(node, "format() takes 1 or 2 arguments")
     value = node.args[0]
-    spec_ast: ast.JoinedStr | None = None
+    spec_ast: ast.expr | None = None
     if len(node.args) == 2:
         spec_arg = node.args[1]
-        if not (isinstance(spec_arg, ast.Constant) and isinstance(spec_arg.value, str)):
-            ctx.error(spec_arg, "format() format_spec must be a string literal")
-        if spec_arg.value != "":
-            spec_ast = ast.JoinedStr(values=[ast.Constant(spec_arg.value)])
+        if isinstance(spec_arg, ast.Constant):
+            if not isinstance(spec_arg.value, str):
+                ctx.error(spec_arg, "format() format_spec must be a str")
+            if spec_arg.value != "":
+                spec_ast = ast.JoinedStr(values=[ast.Constant(spec_arg.value)])
+        else:
+            spec_ast = spec_arg
     return ast.JoinedStr(
         values=[ast.FormattedValue(value=value, conversion=-1, format_spec=spec_ast)]
     )
@@ -897,10 +903,10 @@ def _build_pct_value_piece(
     holds: list[ast.expr],
 ) -> ast.FormattedValue:
     is_star = spec.star_width or spec.star_precision
-    if is_star and spec.conversion in {"d", "i", "u"}:
+    if spec.conversion in {"d", "i", "u"}:
         val_expr = _call1("int", val_expr)
     elif is_star and spec.conversion in _PCT_FLOAT:
-        val_expr = _call1("float", val_expr)
+        val_expr = _call1("double", val_expr)
 
     clamped_prec = None if prec_expr is None else _clamp_precision(prec_expr)
     left_align = "-" in spec.flags
@@ -909,15 +915,62 @@ def _build_pct_value_piece(
     if spec.star_width and width_expr is not None:
         if zero_pad:
             lit_w = _literal_int(width_expr)
-            if lit_w is not None and lit_w < 0:
-                ctx.error(
-                    width_expr,
-                    "negative literal width is not supported with 0-padding",
+            if lit_w is not None and lit_w >= 0:
+                conv_code, spec_ast = _pct_spec_parts(
+                    spec, width_expr, clamped_prec, node, ctx, include_width=True
                 )
-            conv_code, spec_ast = _pct_spec_parts(
-                spec, width_expr, clamped_prec, node, ctx, include_width=True
-            )
-            return ast.FormattedValue(val_expr, conv_code, spec_ast)
+                return ast.FormattedValue(val_expr, conv_code, spec_ast)
+            if lit_w is None:
+                pos_conv, pos_spec = _pct_spec_parts(
+                    spec,
+                    copy.deepcopy(width_expr),
+                    clamped_prec,
+                    node,
+                    ctx,
+                    include_width=True,
+                )
+                pos_f = ast.JoinedStr(
+                    values=[
+                        ast.FormattedValue(copy.deepcopy(val_expr), pos_conv, pos_spec)
+                    ]
+                )
+                neg_conv, inner_spec = _pct_spec_parts(
+                    spec,
+                    None,
+                    copy.deepcopy(clamped_prec),
+                    node,
+                    ctx,
+                    include_width=False,
+                )
+                neg_body = ast.JoinedStr(
+                    values=[ast.FormattedValue(val_expr, neg_conv, inner_spec)]
+                )
+                neg_f = ast.JoinedStr(
+                    values=[
+                        ast.FormattedValue(
+                            neg_body,
+                            -1,
+                            _spec_node(
+                                [
+                                    ast.Constant("<"),
+                                    ast.FormattedValue(
+                                        ast.UnaryOp(
+                                            ast.USub(), copy.deepcopy(width_expr)
+                                        ),
+                                        -1,
+                                        None,
+                                    ),
+                                ]
+                            ),
+                        )
+                    ]
+                )
+                cond = ast.Compare(
+                    left=copy.deepcopy(width_expr),
+                    ops=[ast.GtE()],
+                    comparators=[ast.Constant(0)],
+                )
+                return ast.FormattedValue(ast.IfExp(cond, pos_f, neg_f), -1, None)
 
         # Format without width, then pad text so negative width aligns left.
         conv_code, inner_spec = _pct_spec_parts(

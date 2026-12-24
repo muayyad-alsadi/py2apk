@@ -154,7 +154,6 @@ can differ from CPython.
   `getattr`, `setattr`, `type`, and `super` other than `super().name(...)`.
 - `enumerate` as a value. It compiles in a `for` and in a comprehension with
   two names.
-- `math.inf` and `math.nan`.
 - `enum`, `datetime`, `random`, `os`, `pathlib`, `hashlib`, `threading`,
   `sqlite3`, `subprocess`, `pickle`, `copy`, `heapq`, and `collections`
   (`Counter`, `deque`, `defaultdict`). Use the Java or Android class.
@@ -339,9 +338,10 @@ to JSON. `heapq`, `difflib`, `argparse`, and
 - Reading a conditionally born local before any assignment reads the JVM
   default (`0`/`None`) instead of raising `UnboundLocalError`; the compiler
   emits a compile-time warning.
-- `list[T]` parameters compile as fixed arrays and rebind on `+=`/`*=` until
-  `list-param-alias` lands; `a += (len(a) for ...)` reading a list while
-  growing is unsupported.
+- `a += (len(a) for ...)` reading a list while growing is unsupported.
+  Passing a named Java array (such as `main`'s `args` or a local from a Java
+  array method) to a mutating `list[T]` parameter is rejected; pass
+  `list(arr)` to copy explicitly.
 - `dict |= [("a", 1)]` (iterable-of-pairs RHS), unannotated `a = {}; a |= {...}`,
   and custom `__or__`/`__ior__` on user classes are unsupported. Mixing
   `int` and `float` values in `d1 | d2` widens to `float`.
@@ -351,5 +351,8 @@ to JSON. `heapq`, `difflib`, `argparse`, and
 - `f(*items)` into a fixed-arity function with omitted required parameters,
   `f(**options)` without `**kwargs`, Java varargs, and `lambda` with
   `*args`/`**kwargs`/defaults are unsupported.
-- Cross-module constant format templates, class/local constant templates,
-  and runtime dynamic format specs are unsupported.
+- Cross-module constant format templates and class/local constant templates
+  are unsupported (runtime dynamic and composed format specs are supported).
+- Tuple keys in `KeyError`, Java-backed `e.args` on mapped Java exceptions
+  (`ValueError`, `IndexError`, `StopIteration`), and `RuntimeException`
+  hierarchy differences remain limited by the JVM exception model.

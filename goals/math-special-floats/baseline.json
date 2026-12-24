@@ -1,0 +1,8 @@
+{
+  "goal_slug": "math-special-floats",
+  "patch_id": "d8b049874fbf15aad4c4520943608c5fc55335f7",
+  "base_ref": "main",
+  "merge_base": "9ac6feb9752aa1ca147b409c1bfbb1896d0dc06b",
+  "recorded_at": "2026-12-24T13:14:37.582503327Z",
+  "certified_by": "gate-clean"
+}

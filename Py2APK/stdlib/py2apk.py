@@ -32,7 +32,6 @@ from java.lang import (
     Number,
     Object,
     Runnable,
-    RuntimeException,
     String,
     StringBuilder,
     System,
@@ -76,9 +75,46 @@ class GeneratorClosed(Throwable):
         super().__init__()
 
 
-class KeyError(RuntimeException):
+def _tuple_items_text(items: tuple[Object, ...]) -> str:
+    built = StringBuilder()
+    index = 0
+    while index < len(items):
+        if built.length() > 0:
+            built.append(", ")
+        built.append(represent(items[index]))
+        index = index + 1
+    return built.toString()
+
+
+def _keyerror_message(args: tuple[Object, ...]) -> str:
+    count = len(args)
+    if count == 0:
+        return ""
+    if count == 1:
+        return represent(args[0])
+    return "(" + _tuple_items_text(args) + ")"
+
+
+class LookupError(Exception):
     def __init__(self, message: str = "") -> None:
         super().__init__(message)
+
+
+class KeyError(LookupError):
+    args: tuple[Object, ...]
+
+    def __init__(self, *args: Object) -> None:
+        super().__init__(_keyerror_message(args))
+        self.args = args
+
+    def __repr__(self) -> str:
+        name = cast(Object, self).getClass().getSimpleName()
+        count = len(self.args)
+        if count == 0:
+            return name + "()"
+        if count == 1:
+            return name + "(" + represent(self.args[0]) + ")"
+        return name + "(" + _tuple_items_text(self.args) + ")"
 
 
 class Promise:
@@ -319,7 +355,7 @@ def list_irepeat(items: ArrayList, count: int) -> None:
 
 def set_remove(items: HashSet, value: Object) -> None:
     if not items.remove(value):
-        raise KeyError(represent(value))
+        raise KeyError(value)
 
 
 def set_copy(items: HashSet) -> HashSet:
@@ -376,9 +412,41 @@ def set_isdisjoint(left: HashSet, right: Collection) -> bool:
     return common.size() == 0
 
 
+def set_le(a: Object, b: Object) -> bool:
+    if isinstance(a, Set) and isinstance(b, Set):
+        return a.size() <= b.size() and b.containsAll(a)
+    if isinstance(a, Set) or isinstance(b, Set):
+        raise ClassCastException("an order needs two sets")
+    return order(a, b) <= 0
+
+
+def set_lt(a: Object, b: Object) -> bool:
+    if isinstance(a, Set) and isinstance(b, Set):
+        return a.size() < b.size() and b.containsAll(a)
+    if isinstance(a, Set) or isinstance(b, Set):
+        raise ClassCastException("an order needs two sets")
+    return order(a, b) < 0
+
+
+def set_ge(a: Object, b: Object) -> bool:
+    if isinstance(a, Set) and isinstance(b, Set):
+        return a.size() >= b.size() and a.containsAll(b)
+    if isinstance(a, Set) or isinstance(b, Set):
+        raise ClassCastException("an order needs two sets")
+    return order(a, b) >= 0
+
+
+def set_gt(a: Object, b: Object) -> bool:
+    if isinstance(a, Set) and isinstance(b, Set):
+        return a.size() > b.size() and a.containsAll(b)
+    if isinstance(a, Set) or isinstance(b, Set):
+        raise ClassCastException("an order needs two sets")
+    return order(a, b) > 0
+
+
 def dict_item(items: Map, key: Object) -> Object:
     if not items.containsKey(key):
-        raise KeyError(represent(key))
+        raise KeyError(key)
     return items.get(key)
 
 
@@ -449,10 +517,173 @@ def wide(value: Object) -> double:
     raise ClassCastException("a number is needed, not " + represent(value))
 
 
+def _is_ascii_digit(cp: int) -> bool:
+    return cp >= 48 and cp <= 57
+
+
+def _strip_float_spaces(text: str) -> str:
+    j_text = cast(String, text)
+    start = 0
+    end = j_text.length()
+    while start < end:
+        cp = j_text.codePointAt(start)
+        if not Character.isWhitespace(cp) and not Character.isSpaceChar(cp):
+            break
+        start = start + Character.charCount(cp)
+    while end > start:
+        prev = end - 1
+        cp = j_text.codePointAt(prev)
+        if not Character.isWhitespace(cp) and not Character.isSpaceChar(cp):
+            break
+        end = prev
+    return j_text.substring(start, end)
+
+
+def _clean_float_digits(j_body: String, pos: int, end: int, out: StringBuilder) -> int:
+    count = 0
+    prev_under = False
+    while pos < end:
+        cp = j_body.codePointAt(pos)
+        if _is_ascii_digit(cp):
+            out.appendCodePoint(cp)
+            count = count + 1
+            prev_under = False
+            pos = pos + 1
+        elif cp == 95:
+            if count == 0 or prev_under:
+                return -1
+            prev_under = True
+            pos = pos + 1
+        else:
+            break
+    if prev_under:
+        return -1
+    return pos
+
+
+def parse_float(text: str) -> double:
+    """Parse a Python float string, including inf, nan, and underscores."""
+    if text is None:
+        raise ClassCastException("float() argument must be a string or a real number")
+    trimmed = _strip_float_spaces(text)
+    if len(trimmed) == 0:
+        raise IllegalArgumentException(
+            "could not convert string to float: " + fmt_repr_str(text, False)
+        )
+    j_trim = cast(String, trimmed)
+    pos = 0
+    length = j_trim.length()
+    neg = False
+    first = j_trim.codePointAt(0)
+    if first == 45:
+        neg = True
+        pos = 1
+    elif first == 43:
+        pos = 1
+    body = j_trim.substring(pos, length)
+    lower = cast(String, body).toLowerCase(Locale.ROOT)
+    if lower == "inf" or lower == "infinity":
+        return Double.NEGATIVE_INFINITY if neg else Double.POSITIVE_INFINITY
+    if lower == "nan":
+        return Double.NaN
+    out = StringBuilder()
+    if neg:
+        out.append("-")
+    j_body = cast(String, body)
+    b_len = j_body.length()
+    idx = 0
+    before = out.length()
+    idx = _clean_float_digits(j_body, idx, b_len, out)
+    if idx < 0:
+        raise IllegalArgumentException(
+            "could not convert string to float: " + fmt_repr_str(text, False)
+        )
+    has_digits = out.length() > before
+    if idx < b_len and j_body.codePointAt(idx) == 46:
+        out.append(".")
+        idx = idx + 1
+        after_dot = out.length()
+        idx = _clean_float_digits(j_body, idx, b_len, out)
+        if idx < 0:
+            raise IllegalArgumentException(
+                "could not convert string to float: " + fmt_repr_str(text, False)
+            )
+        if out.length() > after_dot:
+            has_digits = True
+    if not has_digits:
+        raise IllegalArgumentException(
+            "could not convert string to float: " + fmt_repr_str(text, False)
+        )
+    if idx < b_len:
+        ch = j_body.codePointAt(idx)
+        if ch != 101 and ch != 69:
+            raise IllegalArgumentException(
+                "could not convert string to float: " + fmt_repr_str(text, False)
+            )
+        out.append("e")
+        idx = idx + 1
+        if idx < b_len:
+            sc = j_body.codePointAt(idx)
+            if sc == 43 or sc == 45:
+                out.appendCodePoint(sc)
+                idx = idx + 1
+        exp_start = out.length()
+        idx = _clean_float_digits(j_body, idx, b_len, out)
+        if idx != b_len or out.length() == exp_start:
+            raise IllegalArgumentException(
+                "could not convert string to float: " + fmt_repr_str(text, False)
+            )
+    return Double.parseDouble(out.toString())
+
+
+def double_to_int(value: double) -> int:
+    if Double.isNaN(value):
+        raise IllegalArgumentException("cannot convert float NaN to integer")
+    if Double.isInfinite(value):
+        raise ArithmeticException("cannot convert float infinity to integer")
+    return Double.valueOf(value).intValue()
+
+
+def double_mod(a: double, b: double) -> double:
+    if b == 0.0:
+        raise ArithmeticException("float modulo")
+    if Double.isNaN(a) or Double.isNaN(b) or Double.isInfinite(a):
+        return Double.NaN
+    if Double.isInfinite(b):
+        if a == 0.0:
+            return double(0.0) if b > 0.0 else double(0.0) / double(-1.0)
+        if (a < 0.0) != (b < 0.0):
+            return b
+        return a
+    q = Math.floor(a / b)
+    r = a - q * b
+    if r == 0.0:
+        return double(0.0) if b > 0.0 else double(0.0) / double(-1.0)
+    if (b > 0.0 and r < 0.0) or (b < 0.0 and r > 0.0):
+        r = r + b
+    if (b > 0.0 and r >= b) or (b < 0.0 and r <= b):
+        r = r - b
+    return r
+
+
+def double_floordiv(a: double, b: double) -> double:
+    if b == 0.0:
+        raise ArithmeticException("float floor division by zero")
+    if Double.isNaN(a) or Double.isNaN(b) or Double.isInfinite(a):
+        return Double.NaN
+    if Double.isInfinite(b):
+        if a == 0.0:
+            return a / b
+        if (a < 0.0) != (b < 0.0):
+            return double(-1.0)
+        return double(0.0)
+    return Math.floor(a / b)
+
+
 def to_double(value: Object) -> double:
     """Return ``float(value)``."""
     if isinstance(value, String):
-        return Double.parseDouble(value.trim())
+        return parse_float(value)
     return wide(_whole(value))
 
 
@@ -544,8 +775,9 @@ def _operate_real(left: double, right: double, name: str) -> Object:
         raise ArithmeticException("division by zero")
     if name == "/":
         return left / right
-    whole = Math.floor(left / right)
-    return whole if name == "//" else left - whole * right
+    if name == "//":
+        return double_floordiv(left, right)
+    return double_mod(left, right)
 
 
 def _operate_whole(left: long, right: long, name: str) -> Object:
@@ -643,6 +875,59 @@ def text(value: Object) -> str:
     return represent(value)
 
 
+def _exception_name(exc: Throwable) -> str:
+    full = cast(Object, exc).getClass().getName()
+    if full == "java.lang.IllegalArgumentException":
+        return "ValueError"
+    if (
+        full == "java.lang.IndexOutOfBoundsException"
+        or full == "java.lang.ArrayIndexOutOfBoundsException"
+        or full == "java.lang.StringIndexOutOfBoundsException"
+    ):
+        return "IndexError"
+    if full == "java.lang.ClassCastException":
+        return "TypeError"
+    if full == "java.lang.ArithmeticException":
+        return "ZeroDivisionError"
+    if full == "java.lang.UnsupportedOperationException":
+        return "NotImplementedError"
+    if full == "java.lang.AssertionError":
+        return "AssertionError"
+    if full == "java.io.IOException":
+        return "OSError"
+    if full == "java.io.FileNotFoundException":
+        return "FileNotFoundError"
+    if full == "java.lang.NullPointerException":
+        return "AttributeError"
+    if full == "java.util.NoSuchElementException":
+        return "StopIteration"
+    if full == "java.nio.charset.CharacterCodingException":
+        return "UnicodeDecodeError"
+    if full == "java.net.SocketException":
+        return "ConnectionError"
+    if full == "java.net.SocketTimeoutException":
+        return "TimeoutError"
+    if full == "java.lang.RuntimeException":
+        return "RuntimeError"
+    if full == "java.lang.Exception":
+        return "Exception"
+    if full == "java.lang.Throwable":
+        return "BaseException"
+    return cast(Object, exc).getClass().getSimpleName()
+
+
+def exception_repr(exc: Object) -> str:
+    if isinstance(exc, KeyError):
+        return exc.__repr__()
+    if not isinstance(exc, Throwable):
+        return represent(exc)
+    name = _exception_name(exc)
+    message = exc.getMessage()
+    if message is None or len(message) == 0:
+        return name + "()"
+    return name + "(" + fmt_repr_str(message, False) + ")"
+
+
 def represent(value: Object) -> str:
     """Return ``repr(value)``."""
     if value is None:
@@ -653,6 +938,8 @@ def represent(value: Object) -> str:
         return "True" if value.booleanValue() else "False"
     if isinstance(value, float):
         return _float_text(wide(value))
+    if isinstance(value, Throwable):
+        return exception_repr(value)
     if isinstance(value, Map):
         return _pairs_text(value)
     if isinstance(value, Set):
@@ -666,6 +953,10 @@ def represent(value: Object) -> str:
     if value.getClass().getComponentType() == Byte.TYPE:
         return bytes_text(cast(bytes, value))
     return "[" + _items_text(as_array(value)) + "]"
+
+
+def float_text(value: double) -> str:
+    return _float_text(value)
 
 
 def _float_text(value: double) -> str:
@@ -1092,7 +1383,13 @@ def fmt_pad(text: str, prefix: str, fill: str, align: str, width: int) -> str:
     return out.toString()
 
 
-def fmt_str(value: str, fill: str, align: str, width: int, precision: int) -> str:
+def fmt_str(
+    value: str | None, fill: str, align: str, width: int, precision: int
+) -> str:
+    if value is None:
+        raise ClassCastException(
+            "unsupported format string passed to NoneType.__format__"
+        )
     text = value
     if precision >= 0:
         j_text = cast(String, text)
@@ -1261,7 +1558,8 @@ def fmt_int(
     group_size = 3 if (kind == "d" or kind == "") else 4
     if len(grouping) > 0:
         min_len = 0
-        if zero and len(align) == 0 and width > 0:
+        zero_fill = (zero and len(align) == 0) or (fill == "0" and align == "=")
+        if zero_fill and width > 0:
             min_len = width - len(prefix)
         digits = _group_digits(digits, grouping, group_size, min_len)
     eff_fill = fill
@@ -1471,7 +1769,21 @@ def _split_float_int_end(body: str) -> int:
     return length
 
 
-def fmt_float(
+def _is_zero_text(body: str) -> bool:
+    j_body = cast(String, body)
+    length = j_body.length()
+    index = 0
+    while index < length:
+        cp = j_body.codePointAt(index)
+        if cp == 101 or cp == 69:
+            return True
+        if cp >= 49 and cp <= 57:
+            return False
+        index = index + 1
+    return True
+
+
+def _fmt_float_core(
     value: double,
     fill: str,
     align: str,
@@ -1482,6 +1794,7 @@ def fmt_float(
     grouping: str,
     precision: int,
     kind: str,
+    coerce_z: bool,
 ) -> str:
     upper = kind == "E" or kind == "F" or kind == "G"
     if Double.isNaN(value):
@@ -1515,13 +1828,16 @@ def fmt_float(
         return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
     mag = abs(value)
     body = _format_double_finite(mag, alt, precision, kind)
+    if coerce_z and neg and _is_zero_text(body):
+        prefix_sign = "+" if sign == "+" else (" " if sign == " " else "")
     if len(grouping) > 0:
         split_at = _split_float_int_end(body)
         j_body = cast(String, body)
         int_part = j_body.substring(0, split_at)
         rest = j_body.substring(split_at, j_body.length())
         min_len = 0
-        if zero and len(align) == 0 and width > 0:
+        zero_fill = (zero and len(align) == 0) or (fill == "0" and align == "=")
+        if zero_fill and width > 0:
             min_len = width - len(prefix_sign) - len(rest)
         body = _group_digits(int_part, grouping, 3, min_len) + rest
     eff_fill = fill
@@ -1535,10 +1851,476 @@ def fmt_float(
     return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
 
 
+def fmt_float(
+    value: double,
+    fill: str,
+    align: str,
+    sign: str,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    precision: int,
+    kind: str,
+) -> str:
+    return _fmt_float_core(
+        value, fill, align, sign, alt, zero, width, grouping, precision, kind, False
+    )
+
+
+def _long_digits(value: long, kind: str) -> str:
+    if value == -9223372036854775807 - 1:
+        if kind == "b":
+            return "1000000000000000000000000000000000000000000000000000000000000000"
+        if kind == "o":
+            return "1000000000000000000000"
+        if kind == "x" or kind == "X":
+            return "8000000000000000"
+        return "9223372036854775808"
+    mag = -value if value < 0 else value
+    if kind == "b":
+        return Long.toBinaryString(mag)
+    if kind == "o":
+        return Long.toOctalString(mag)
+    if kind == "x":
+        return Long.toHexString(mag)
+    if kind == "X":
+        return cast(String, Long.toHexString(mag)).toUpperCase(Locale.ROOT)
+    return Long.toString(mag)
+
+
+def _fmt_long(
+    value: long,
+    fill: str,
+    align: str,
+    sign: str,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    kind: str,
+) -> str:
+    prefix_sign = ""
+    if value < 0:
+        prefix_sign = "-"
+    elif sign == "+":
+        prefix_sign = "+"
+    elif sign == " ":
+        prefix_sign = " "
+    digits = _long_digits(value, kind)
+    prefix = prefix_sign + _int_base_prefix(alt, kind)
+    group_size = 3 if (kind == "d" or kind == "") else 4
+    if len(grouping) > 0:
+        min_len = 0
+        zero_fill = (zero and len(align) == 0) or (fill == "0" and align == "=")
+        if zero_fill and width > 0:
+            min_len = width - len(prefix)
+        digits = _group_digits(digits, grouping, group_size, min_len)
+    eff_fill = fill
+    eff_align = align
+    if len(eff_align) == 0:
+        if zero and len(grouping) == 0:
+            eff_fill = "0"
+            eff_align = "="
+        else:
+            eff_align = ">"
+    return fmt_pad(digits, prefix, eff_fill, eff_align, width)
+
+
+def _is_align_cp(cp: int) -> bool:
+    return cp == 60 or cp == 62 or cp == 61 or cp == 94
+
+
+def _is_float_kind(kind: str) -> bool:
+    return (
+        kind == "e"
+        or kind == "E"
+        or kind == "f"
+        or kind == "F"
+        or kind == "g"
+        or kind == "G"
+        or kind == "%"
+    )
+
+
+def _is_int_kind(kind: str) -> bool:
+    return (
+        kind == ""
+        or kind == "d"
+        or kind == "b"
+        or kind == "o"
+        or kind == "x"
+        or kind == "X"
+        or kind == "n"
+    )
+
+
+def _format_str_spec(
+    value: str,
+    fill: str,
+    align: str,
+    sign: str,
+    coerce_z: bool,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    precision: int,
+    kind: str,
+) -> str:
+    if len(kind) > 0 and kind != "s":
+        raise IllegalArgumentException(
+            "Unknown format code '" + kind + "' for object of type 'str'"
+        )
+    if align == "=" or zero:
+        raise IllegalArgumentException(
+            "'=' alignment not allowed in string format specifier"
+        )
+    if len(sign) > 0:
+        raise IllegalArgumentException("Sign not allowed in string format specifier")
+    if coerce_z:
+        raise IllegalArgumentException(
+            "Negative zero coercion (z) not allowed in string format specifier"
+        )
+    if alt:
+        raise IllegalArgumentException(
+            "Alternate form (#) not allowed in string format specifier"
+        )
+    if len(grouping) > 0:
+        raise IllegalArgumentException("Cannot specify '" + grouping + "' with 's'")
+    eff_align = align if len(align) > 0 else "<"
+    return fmt_str(value, fill, eff_align, width, precision)
+
+
+def _format_char_spec(
+    code: int,
+    fill: str,
+    align: str,
+    sign: str,
+    coerce_z: bool,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    precision: int,
+) -> str:
+    if len(sign) > 0:
+        raise IllegalArgumentException(
+            "Sign not allowed with integer format specifier 'c'"
+        )
+    if coerce_z:
+        raise IllegalArgumentException(
+            "Negative zero coercion (z) not allowed in integer format specifier"
+        )
+    if alt:
+        raise IllegalArgumentException(
+            "Alternate form (#) not allowed with integer format specifier 'c'"
+        )
+    if len(grouping) > 0:
+        raise IllegalArgumentException("Cannot specify '" + grouping + "' with 'c'")
+    if precision >= 0:
+        raise IllegalArgumentException(
+            "Precision not allowed in integer format specifier"
+        )
+    if code < 0 or code > 1114111:
+        raise IllegalArgumentException("%c arg not in range(0x110000)")
+    eff_fill = fill
+    eff_align = align
+    if len(eff_align) == 0:
+        if zero:
+            eff_fill = "0"
+            eff_align = "="
+        else:
+            eff_align = ">"
+    return fmt_char(code, eff_fill, eff_align, width)
+
+
+def _check_int_spec(
+    coerce_z: bool, grouping: str, precision: int, kind: str, type_name: str
+) -> str:
+    if not _is_int_kind(kind):
+        raise IllegalArgumentException(
+            "Unknown format code '" + kind + "' for object of type '" + type_name + "'"
+        )
+    if precision >= 0:
+        raise IllegalArgumentException(
+            "Precision not allowed in integer format specifier"
+        )
+    if coerce_z:
+        raise IllegalArgumentException(
+            "Negative zero coercion (z) not allowed in integer format specifier"
+        )
+    if grouping == "," and (kind == "b" or kind == "o" or kind == "x" or kind == "X"):
+        raise IllegalArgumentException("Cannot specify ',' with '" + kind + "'")
+    if len(grouping) > 0 and kind == "n":
+        raise IllegalArgumentException("Cannot specify '" + grouping + "' with 'n'")
+    return "d" if kind == "n" else kind
+
+
+def _format_float_spec(
+    value: double,
+    fill: str,
+    align: str,
+    sign: str,
+    coerce_z: bool,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    precision: int,
+    kind: str,
+) -> str:
+    if len(kind) > 0 and kind != "n" and not _is_float_kind(kind):
+        raise IllegalArgumentException(
+            "Unknown format code '" + kind + "' for object of type 'float'"
+        )
+    if len(grouping) > 0 and kind == "n":
+        raise IllegalArgumentException("Cannot specify '" + grouping + "' with 'n'")
+    eff_kind = "g" if kind == "n" else kind
+    scaled = value * 100.0 if eff_kind == "%" else value
+    return _fmt_float_core(
+        scaled,
+        fill,
+        align,
+        sign,
+        alt,
+        zero,
+        width,
+        grouping,
+        precision,
+        eff_kind,
+        coerce_z,
+    )
+
+
+def _value_type_name(value: Object) -> str:
+    if isinstance(value, String):
+        return "str"
+    if isinstance(value, Boolean):
+        return "bool"
+    if isinstance(value, (Integer, Long)):
+        return "int"
+    if isinstance(value, (Float, Double)):
+        return "float"
+    return ""
+
+
+def _parse_spec_uint(j_spec: String, start: int, length: int, label: str) -> list[int]:
+    pos = start
+    num = 0
+    while pos < length:
+        cp = j_spec.codePointAt(pos)
+        if not _is_ascii_digit(cp):
+            break
+        num = num * 10 + (cp - 48)
+        if num > 1000000:
+            raise IllegalArgumentException("Format specifier " + label + " too large")
+        pos = pos + 1
+    return [num, pos]
+
+
+def format_value(value: Object, spec: str) -> str:
+    """Runtime ``format(value, spec)`` matching CPython's format mini-language."""
+    if spec is None:
+        raise ClassCastException("format() argument 2 must be str, not None")
+    if len(spec) == 0:
+        return text(value)
+    if value is None:
+        raise ClassCastException(
+            "unsupported format string passed to NoneType.__format__"
+        )
+    type_name = _value_type_name(value)
+    if len(type_name) == 0:
+        raise ClassCastException(
+            "unsupported format string passed to "
+            + value.getClass().getSimpleName()
+            + ".__format__"
+        )
+    j_spec = cast(String, spec)
+    length = j_spec.length()
+    fill = " "
+    align = ""
+    pos = 0
+    cp0 = j_spec.codePointAt(0)
+    next0 = Character.charCount(cp0)
+    if next0 < length and _is_align_cp(j_spec.codePointAt(next0)):
+        fill = j_spec.substring(0, next0)
+        align = j_spec.substring(next0, next0 + 1)
+        pos = next0 + 1
+    elif _is_align_cp(cp0):
+        align = j_spec.substring(0, 1)
+        pos = 1
+    sign = ""
+    if pos < length:
+        sc = j_spec.codePointAt(pos)
+        if sc == 43 or sc == 45 or sc == 32:
+            sign = j_spec.substring(pos, pos + 1)
+            pos = pos + 1
+    coerce_z = False
+    if pos < length and j_spec.codePointAt(pos) == 122:
+        coerce_z = True
+        pos = pos + 1
+    alt = False
+    if pos < length and j_spec.codePointAt(pos) == 35:
+        alt = True
+        pos = pos + 1
+    zero = False
+    if pos < length and j_spec.codePointAt(pos) == 48:
+        zero = True
+        pos = pos + 1
+    w_res = _parse_spec_uint(j_spec, pos, length, "width")
+    width = w_res[0]
+    pos = w_res[1]
+    grouping = ""
+    if pos < length:
+        gc = j_spec.codePointAt(pos)
+        if gc == 44 or gc == 95:
+            grouping = j_spec.substring(pos, pos + 1)
+            pos = pos + 1
+    precision = -1
+    if pos < length and j_spec.codePointAt(pos) == 46:
+        pos = pos + 1
+        p_res = _parse_spec_uint(j_spec, pos, length, "precision")
+        if p_res[1] == pos:
+            raise IllegalArgumentException("Format specifier missing precision")
+        precision = p_res[0]
+        pos = p_res[1]
+    kind = ""
+    if pos < length:
+        kc = j_spec.codePointAt(pos)
+        k_end = pos + Character.charCount(kc)
+        if k_end != length:
+            raise IllegalArgumentException(
+                "Invalid format specifier '"
+                + spec
+                + "' for object of type '"
+                + type_name
+                + "'"
+            )
+        kind = j_spec.substring(pos, k_end)
+    return _dispatch_format_value(
+        value,
+        type_name,
+        fill,
+        align,
+        sign,
+        coerce_z,
+        alt,
+        zero,
+        width,
+        grouping,
+        precision,
+        kind,
+    )
+
+
+def _dispatch_format_value(
+    value: Object,
+    type_name: str,
+    fill: str,
+    align: str,
+    sign: str,
+    coerce_z: bool,
+    alt: bool,
+    zero: bool,
+    width: int,
+    grouping: str,
+    precision: int,
+    kind: str,
+) -> str:
+    if isinstance(value, String):
+        return _format_str_spec(
+            value, fill, align, sign, coerce_z, alt, zero, width, grouping, precision, kind
+        )
+    if isinstance(value, Float):
+        return _format_float_spec(
+            fmt_f2d(value.floatValue()),
+            fill,
+            align,
+            sign,
+            coerce_z,
+            alt,
+            zero,
+            width,
+            grouping,
+            precision,
+            kind,
+        )
+    if isinstance(value, Double):
+        return _format_float_spec(
+            value.doubleValue(),
+            fill,
+            align,
+            sign,
+            coerce_z,
+            alt,
+            zero,
+            width,
+            grouping,
+            precision,
+            kind,
+        )
+    if isinstance(value, Long):
+        lval = value.longValue()
+        if _is_float_kind(kind):
+            return _format_float_spec(
+                double(lval),
+                fill,
+                align,
+                sign,
+                coerce_z,
+                alt,
+                zero,
+                width,
+                grouping,
+                precision,
+                kind,
+            )
+        if kind == "c":
+            if lval < 0 or lval > 1114111:
+                raise IllegalArgumentException("%c arg not in range(0x110000)")
+            return _format_char_spec(
+                int(lval),
+                fill,
+                align,
+                sign,
+                coerce_z,
+                alt,
+                zero,
+                width,
+                grouping,
+                precision,
+            )
+        eff_kind = _check_int_spec(coerce_z, grouping, precision, kind, type_name)
+        return _fmt_long(lval, fill, align, sign, alt, zero, width, grouping, eff_kind)
+    if isinstance(value, Boolean):
+        ival = 1 if value.booleanValue() else 0
+    else:
+        ival = cast(Integer, value).intValue()
+    if _is_float_kind(kind):
+        return _format_float_spec(
+            double(ival),
+            fill,
+            align,
+            sign,
+            coerce_z,
+            alt,
+            zero,
+            width,
+            grouping,
+            precision,
+            kind,
+        )
+    if kind == "c":
+        return _format_char_spec(
+            ival, fill, align, sign, coerce_z, alt, zero, width, grouping, precision
+        )
+    eff_kind = _check_int_spec(coerce_z, grouping, precision, kind, type_name)
+    return fmt_int(ival, fill, align, sign, alt, zero, width, grouping, -1, eff_kind)
+
+
 def fmt_float_to_int(value: double) -> int:
-    if Double.isNaN(value) or Double.isInfinite(value):
-        raise IllegalArgumentException("cannot convert non-finite float to int")
-    return int(value)
+    return double_to_int(value)
 
 
 def fmt_f2d(value: float) -> double:

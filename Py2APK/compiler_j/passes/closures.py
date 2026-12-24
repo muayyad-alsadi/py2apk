@@ -27,14 +27,30 @@ _FUSED_GENEXPR_METHODS = frozenset({"join", "extend"})
 
 
 def _normalize_param_type(kind: ast.expr) -> ast.expr:
-    """Convert internal ``$grown[T]`` annotations to ``list[T]`` for parameters."""
-    if (
+    """Return a copy of *kind*, preserving ``$grown[T]`` parameter annotations."""
+    return copy.deepcopy(kind)
+
+
+def _is_plain_list_annotation(kind: ast.expr | None) -> bool:
+    return (
         isinstance(kind, ast.Subscript)
         and isinstance(kind.value, ast.Name)
-        and kind.value.id == GROWN_LIST
-    ):
+        and kind.value.id == "list"
+    )
+
+
+def _has_plain_list_param(node: _FnNode) -> bool:
+    return any(
+        _is_plain_list_annotation(arg.annotation)
+        for arg in node.args.posonlyargs + node.args.args
+    )
+
+
+def _callable_param_type(kind: ast.expr) -> ast.expr:
+    """Standardize ``Callable`` list parameters on ``$grown[T]`` (``ArrayList``)."""
+    if _is_plain_list_annotation(kind) and isinstance(kind, ast.Subscript):
         return ast.Subscript(
-            ast.Name("list", ast.Load()),
+            ast.Name(GROWN_LIST, ast.Load()),
             copy.deepcopy(kind.slice),
             ast.Load(),
         )
@@ -957,7 +973,7 @@ def _callable_type_for(node: _FnNode, ctx: Ctx) -> ast.expr:
                 f"nested function '{node.name}' parameter '{arg.arg}' needs a type "
                 "annotation to be used as a value",
             )
-        param_types.append(_normalize_param_type(arg.annotation))
+        param_types.append(_callable_param_type(arg.annotation))
     ret = (
         copy.deepcopy(node.returns)
         if node.returns is not None
@@ -1063,7 +1079,7 @@ class _ClosureRewriter:
                 "used as a value; wrap it in a helper or pass all arguments",
             )
         caps = self._capture_args_for(target_def)
-        if not caps:
+        if not caps and not _has_plain_list_param(fn):
             return ast.Name(target_def.hoisted_name, ast.Load())
         arg_names = [a.arg for a in fn.args.posonlyargs + fn.args.args]
         lam_args = ast.arguments(
@@ -1161,8 +1177,8 @@ class _ClosureRewriter:
             and stmt.value.id in self.visible_defs
         ):
             target_def = self.visible_defs[stmt.value.id]
-            if self.cap_order[target_def]:
-                fn = _fn_node(target_def)
+            fn = _fn_node(target_def)
+            if self.cap_order[target_def] or _has_plain_list_param(fn):
                 ann = _callable_type_for(fn, self.ctx)
                 lam = self._def_as_value(stmt.value, target_def)
                 return [ast.AnnAssign(stmt.targets[0], ann, lam, simple=1)]

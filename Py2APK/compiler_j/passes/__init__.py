@@ -422,6 +422,7 @@ register_processor(
     "starred_sequence", _calls.is_starred_sequence, _calls.lower_starred_sequence
 )
 register_processor("yield_from", _calls.is_yield_from, _calls.lower_yield_from)
+register_processor("iter_builtin", _calls.is_iter_builtin, _calls.lower_iter_builtin)
 register_processor("math_constant", _calls.is_math_constant, _calls.lower_math_constant)
 register_processor("builtin_key", _calls.is_builtin_key, _calls.lower_builtin_key)
 register_processor("asyncio_task", _calls.is_asyncio_task, _calls.lower_asyncio_task)
@@ -449,6 +450,9 @@ register_processor(
 )
 register_processor(
     "async_with", _statements.is_async_with, _statements.lower_async_with
+)
+register_processor(
+    "chained_assign", _statements.is_chained_assign, _statements.lower_chained_assign
 )
 register_processor(
     "closures_nested", _closures.is_closure_root, _closures.lower_closure_root

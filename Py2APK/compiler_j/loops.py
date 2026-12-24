@@ -327,10 +327,8 @@ class _LoopsMixin(_CompilerBase):
         )
 
     def _note_iterator(self, descriptor: str) -> None:
-        """Record the item type of an ``Iterator[T]``."""
-        if descriptor == f"L{_JAVA_ITERATOR};":
-            items = _items_of(descriptor)
-            self.generator_elements[_JAVA_ITERATOR] = items[0] if items else "I"
+        """No-op hook; ``Iterator[T]`` reads its item type from ``_items_of``."""
+        _ = descriptor
 
     def _call_attr_owner(self, func: ast.Attribute) -> tuple[str, str] | None:
         value = func.value
@@ -522,7 +520,11 @@ class _LoopsMixin(_CompilerBase):
     ) -> None:
         names = self._for_target_names(node.target)
         owner = _internal_name(descriptor)
-        element = self.generator_elements[owner]
+        if owner == _JAVA_ITERATOR:
+            items = _items_of(descriptor)
+            element = items[0] if items else "I"
+        else:
+            element = self.generator_elements[owner]
         iterator = self._cursor_name("it")
         self._keep(iterator, descriptor, node)
         if isinstance(node, _InnerFor):

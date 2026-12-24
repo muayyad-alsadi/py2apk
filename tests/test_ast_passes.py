@@ -298,14 +298,14 @@ def main(args: list[str]) -> None:
         )
 
     def test_math_from_import_rejects_unknown_and_specials(self) -> None:
-        for name in ("inf", "nan", "no_such_name"):
-            source = f"from math import {name}\ndef main(args: list[str]) -> None:\n    pass\n"
-            with (
-                self.subTest(name=name),
-                self.assertRaises(JasminCompilerError) as raised,
-            ):
+        for name in ("inf", "nan"):
+            source = f"from math import {name}\ndef main(args: list[str]) -> None:\n    print({name})\n"
+            with self.subTest(name=name):
                 _ = _compiled_with_stdlib(source)
-            self.assertIn(f"unsupported import math.{name}", str(raised.exception))
+        source = "from math import no_such_name\ndef main(args: list[str]) -> None:\n    pass\n"
+        with self.assertRaises(JasminCompilerError) as raised:
+            _ = _compiled_with_stdlib(source)
+        self.assertIn("unsupported import math.no_such_name", str(raised.exception))
 
     def test_closures_errors_and_hints(self) -> None:
         cases = (
@@ -495,9 +495,9 @@ class TextFormatsPassTests(unittest.TestCase):
 
     def test_rejects_unsupported_text_format_forms(self) -> None:
         rejected = {
-            "non_literal_format_spec": (
-                "def f(x: int, s: str) -> str:\n    return format(x, s)\n",
-                "string literal",
+            "non_str_format_spec": (
+                "def f(x: int) -> str:\n    return format(x, 5)\n",
+                "str",
             ),
             "starred_format_args": (
                 "def f(xs: list[int]) -> str:\n    return '{}'.format(*xs)\n",
@@ -534,10 +534,6 @@ class TextFormatsPassTests(unittest.TestCase):
             "star_precision_int": (
                 "def f(p: int, n: int) -> str:\n    return '%.*d' % (p, n)\n",
                 "integer percent formatting",
-            ),
-            "literal_negative_zero_pad_width": (
-                "def f(n: int) -> str:\n    return '%0*d' % (-4, n)\n",
-                "negative literal width",
             ),
         }
         for label, (source, needle) in rejected.items():

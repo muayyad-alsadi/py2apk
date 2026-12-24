@@ -22,13 +22,14 @@ from Py2APK.compiler_j import (
     compile_py2j,
     index_project_types,
 )
+from Py2APK.compiler_j.infer import function_list_param_facts, method_kind
 from Py2APK.jar_index import JarCatalog, missing_jar
 from Py2APK.module_resolve import resolve_module, stdlib_root
 from Py2APK.stdlib_cache import cached_jasmin, ensure_stdlib_jasmin
 
 REQUIRED_PATHS = ("AndroidManifest.xml", "src")
 _CACHE_FILENAME = "interface_cache.json"
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 _IGNORED_IMPORTS = frozenset({"__future__", "typing", "collections.abc", "dataclasses"})
 
 
@@ -189,7 +190,9 @@ def compile_project(project_root: Path | None = None) -> int:
     )
     modified = _modified_sources(sources, root, jasmin_root)
     extras = [source for source in sources if not _is_under(source, source_root)]
-    project_types = index_project_types(source_root, extras) if modified else {}
+    project_types = (
+        index_project_types(source_root, extras, catalog=catalog) if modified else {}
+    )
     compiled = 0
     with tqdm(modified, desc="compiling ...") as progress:
         try:
@@ -294,10 +297,14 @@ def _function_interface(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     *,
     is_init: bool = False,
+    has_self: bool = False,
 ) -> dict[str, object]:
     is_generator = any(
         isinstance(child, (ast.Yield, ast.YieldFrom))
         for child in _walk_own_body(node.body)
+    )
+    promoted, forwards, returns_param = function_list_param_facts(
+        node, has_self=has_self
     )
     entry: dict[str, object] = {
         "kind": "async_def" if isinstance(node, ast.AsyncFunctionDef) else "def",
@@ -306,6 +313,9 @@ def _function_interface(
         "args": ast.dump(node.args, include_attributes=False),
         "returns": ast.dump(node.returns, include_attributes=False) if node.returns is not None else None,
         "generator": is_generator,
+        "list_params": sorted(promoted),
+        "list_forwards": [list(item) for item in forwards],
+        "list_return": returns_param,
     }
     if is_init:
         entry["self_attrs"] = _init_self_attrs(node.body)
@@ -316,7 +326,13 @@ def _class_interface(node: ast.ClassDef) -> dict[str, object]:
     members: list[object] = []
     for item in node.body:
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            members.append(_function_interface(item, is_init=item.name == "__init__"))
+            members.append(
+                _function_interface(
+                    item,
+                    is_init=item.name == "__init__",
+                    has_self=method_kind(item) != "staticmethod",
+                )
+            )
         elif isinstance(item, ast.ClassDef):
             members.append(_class_interface(item))
         elif isinstance(item, (ast.AnnAssign, ast.Assign)):

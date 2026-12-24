@@ -69,4 +69,4 @@ critique):
 
 ## Git Pin Points
 - goal created: `903184c`
-- goal plan refined: `9f25f86`
+- goal claimed: `9ac6feb`

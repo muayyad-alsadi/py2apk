@@ -20,7 +20,15 @@ from Py2APK.compiler_j.generic import (
     _map_type,
     _Typed,
 )
-from Py2APK.compiler_j.infer import InferredField, infer_types, method_kind
+from Py2APK.compiler_j.infer import (
+    InferredField,
+    compute_promoted_list_params,
+    has_promoted_list_return,
+    infer_types,
+    method_kind,
+    promote_list_annotation,
+    promoted_list_params_of,
+)
 from Py2APK.compiler_j.passes.call_forms import (
     collect_module_constants,
     normalize_signatures,
@@ -62,20 +70,55 @@ from Py2APK.compiler_j.types import (
 )
 
 
+@dataclass(frozen=True)
+class _ParsedSource:
+    source: Path
+    tree: ast.Module
+    package: str
+    imports: dict[str, str]
+    classes: list[ast.ClassDef]
+    functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
+    constants: dict[str, str]
+    reexports: dict[str, str]
+    has_module: bool
+    has_reexports: bool
+    class_package: str
+    module_internal: str
+
+
 def index_project_types(
     source_root: Path,
     extra_sources: list[Path] | None = None,
+    catalog: object | None = None,
 ) -> dict[str, LocalType]:
     """Read class bases, constructors, and methods from the project sources."""
     found: dict[str, LocalType] = {}
     sources = sorted(source_root.rglob("*.py")) if source_root.is_dir() else []
-    for source in list(extra_sources or []) + sources:
-        _index_located_source(source, found)
+    parsed = [
+        _parse_source_for_index(source)
+        for source in list(extra_sources or []) + sources
+    ]
+    modules = [
+        (item.module_internal, item.tree, item.imports, item.class_package)
+        for item in parsed
+    ]
+    compute_promoted_list_params(modules, catalog=catalog)
+    for item in parsed:
+        _index_source_checked(item, found)
     for local in found.values():
         for name in local.inferred & set(local.fields):
             if _base_has_field(local, name, found):
                 del local.fields[name]
     return found
+
+
+def _index_source_checked(
+    item: _ParsedSource, found: dict[str, LocalType]
+) -> None:
+    try:
+        _index_parsed_source(item, found)
+    except _DefaultValueError as exc:
+        raise exc.located(item.source) from exc
 
 
 def _base_has_field(
@@ -92,12 +135,62 @@ def _base_has_field(
     return False
 
 
-def _index_located_source(source: Path, found: dict[str, LocalType]) -> None:
-    """Index ``source`` and put its path and line on a bad default value."""
-    try:
-        _index_source(source, found)
-    except _DefaultValueError as exc:
-        raise exc.located(source) from exc
+def _parse_source_for_index(source: Path) -> _ParsedSource:
+    tree = _read_tree(source)
+    package = _package_for(source, source)
+    imports = _collect_imports(tree, package, source)
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    functions = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
+    constants = _index_module_constants(tree, source)
+    has_module = bool(functions or constants)
+    class_package = (
+        _indexed_module_name(source)
+        if has_module or (_in_stdlib(source) and len(classes) != 1)
+        else package
+    )
+    for node in classes:
+        imports.setdefault(
+            node.name, "/".join(filter(None, (class_package, node.name)))
+        )
+    reexports = _module_reexports(tree)
+    has_reexports = _in_stdlib(source) and len(classes) > 1 and any(
+        not target.startswith(("java/", "javax/")) for target in reexports.values()
+    )
+    return _ParsedSource(
+        source=source,
+        tree=tree,
+        package=package,
+        imports=imports,
+        classes=classes,
+        functions=functions,
+        constants=constants,
+        reexports=reexports,
+        has_module=has_module,
+        has_reexports=has_reexports,
+        class_package=class_package,
+        module_internal=_indexed_module_name(source),
+    )
+
+
+def _index_parsed_source(parsed: _ParsedSource, found: dict[str, LocalType]) -> None:
+    if parsed.has_module or parsed.has_reexports:
+        _index_functions(
+            parsed.functions,
+            parsed.module_internal,
+            parsed.imports,
+            found,
+            static_fields=parsed.constants,
+            reexports=parsed.reexports,
+        )
+    if len(parsed.classes) == 1 and not parsed.has_module:
+        _index_class(parsed.classes[0], parsed.package, parsed.imports, found)
+        return
+    for node in parsed.classes:
+        _index_class(node, parsed.class_package, parsed.imports, found)
 
 
 def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
@@ -132,45 +225,6 @@ def _read_tree(source: Path) -> ast.Module:
     return infer_types(normalize_signatures(tree))
 
 
-def _index_source(source: Path, found: dict[str, LocalType]) -> None:
-    tree = _read_tree(source)
-    package = _package_for(source, source)
-    imports = _collect_imports(tree, package, source)
-    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
-    functions = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-    ]
-    constants = _index_module_constants(tree, source)
-    has_module = bool(functions or constants)
-    class_package = (
-        _indexed_module_name(source)
-        if has_module or (_in_stdlib(source) and len(classes) != 1)
-        else package
-    )
-    for node in classes:
-        imports.setdefault(
-            node.name, "/".join(filter(None, (class_package, node.name)))
-        )
-    reexports = _module_reexports(tree)
-    has_reexports = _in_stdlib(source) and len(classes) > 1 and any(
-        not target.startswith(("java/", "javax/")) for target in reexports.values()
-    )
-    if has_module or has_reexports:
-        _index_functions(
-            functions,
-            _indexed_module_name(source),
-            imports,
-            found,
-            static_fields=constants,
-            reexports=reexports,
-        )
-    if len(classes) == 1 and not has_module:
-        _index_class(classes[0], package, imports, found)
-        return
-    for node in classes:
-        _index_class(node, class_package, imports, found)
 
 
 def _in_stdlib(source: Path) -> bool:
@@ -234,7 +288,11 @@ def _index_callable_params(
         item.args, has_self=has_self
     )
     reg_params, reg_names = _annotated_parameters(
-        regular, imports, internal, class_name
+        regular,
+        imports,
+        internal,
+        class_name,
+        promoted=promoted_list_params_of(item),
     )
     params = list(reg_params)
     names = list(reg_names)
@@ -668,9 +726,14 @@ def _callable_result(
     internal: str,
     class_name: str,
 ) -> str:
+    returns = (
+        promote_list_annotation(item.returns)
+        if item.returns is not None and has_promoted_list_return(item)
+        else item.returns
+    )
     result = (
-        _type_from_expr(item.returns, imports, internal, class_name)
-        if item.returns is not None
+        _type_from_expr(returns, imports, internal, class_name)
+        if returns is not None
         else "V"
     )
     yielded = _iterator_slice(item.returns, imports)
@@ -684,13 +747,24 @@ def _annotated_parameters(
     imports: dict[str, str],
     internal: str,
     class_name: str,
+    *,
+    promoted: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    chosen = [argument for argument in arguments if argument.annotation is not None]
+    chosen = [
+        (argument.arg, argument.annotation)
+        for argument in arguments
+        if argument.annotation is not None
+    ]
     parameters = tuple(
-        _type_from_expr(argument.annotation, imports, internal, class_name)
-        for argument in chosen
+        _type_from_expr(
+            promote_list_annotation(ann) if name in promoted else ann,
+            imports,
+            internal,
+            class_name,
+        )
+        for name, ann in chosen
     )
-    names = tuple(argument.arg for argument in chosen)
+    names = tuple(name for name, _ in chosen)
     return parameters, names
 
 

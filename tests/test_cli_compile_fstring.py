@@ -148,7 +148,7 @@ class AliasLoweringTests(unittest.TestCase):
                 run,
             )
             self.assertIn(
-                "invokevirtual java/lang/StringBuilder/append(D)Ljava/lang/StringBuilder;",
+                "invokestatic py2apk/float_text(D)Ljava/lang/String;",
                 run,
             )
             self.assertIn(
@@ -174,11 +174,8 @@ class AliasLoweringTests(unittest.TestCase):
             self.assertIn(
                 "invokestatic java/lang/Integer/parseInt(Ljava/lang/String;)I", run
             )
-            self.assertIn(
-                "invokestatic java/lang/Float/parseFloat(Ljava/lang/String;)F", run
-            )
-            self.assertIn(
-                "invokestatic java/lang/Double/parseDouble(Ljava/lang/String;)D", run
+            self.assertEqual(
+                run.count("invokestatic py2apk/parse_float(Ljava/lang/String;)D"), 2
             )
             self.assertIn("invokevirtual java/lang/String/length()I", run)
             self.assertIn("arraylength", run)
@@ -276,13 +273,10 @@ class AliasLoweringTests(unittest.TestCase):
             database = root / "jars.db"
             _alias_catalog(database)
             cases = (
-                ('text = f"{count:n}"', "'n'"),
-                ('text = f"{count:z.2f}"', "'z'"),
                 ('text = f"{count:s}"', "format code 's'"),
                 ('text = f"{count:.2d}"', "precision not allowed"),
                 ('text = f"{label:=5s}"', "'=' alignment"),
                 ('text = f"{label:d}"', "format code 'd'"),
-                ('text = f"{count:{width}<5d}"', "invalid format spec"),
             )
             for statement, expected in cases:
                 with self.subTest(statement=statement):
@@ -510,8 +504,6 @@ class FormatSpecParserTests(unittest.TestCase):
 
     def test_rejects_malformed_and_unsupported_specs(self) -> None:
         parse_errors = (
-            "z.2f",
-            "n",
             "++d",
             "##x",
             "d+",
@@ -551,9 +543,7 @@ class FormatSpecParserTests(unittest.TestCase):
             (",o", "I"),
             ("+c", "I"),
             ("#c", "I"),
-            ("04c", "I"),
             (",c", "I"),
-            ("=4c", "I"),
             (".1c", "I"),
             ("d", "F"),
             ("x", "D"),
@@ -566,7 +556,6 @@ class FormatSpecParserTests(unittest.TestCase):
             ("s", "null"),
             ("5", "null"),
             ("s", "[B"),
-            ("s", "Ljava/lang/Object;"),
         )
         for text, descriptor in plan_errors:
             with self.subTest(spec=text, descriptor=descriptor):
@@ -677,8 +666,6 @@ class FormatSpecCompileTests(unittest.TestCase):
         cases = (
             ('x = f"{val!a}"', "val: float", "!a conversion"),
             ('x = f"{count!s:04d}"', "count: int", "format code 'd'"),
-            ('x = f"{count:{label}d}"', "count: int, label: str", "requires int"),
-            ('x = f"{val:.{label}f}"', "val: double, label: str", "requires int"),
             ('x = f"{None:s}"', "count: int", "None"),
             ('x = f"{raw:s}"', "raw: bytes", "format spec"),
         )
@@ -1180,9 +1167,9 @@ class FormatLimitsAndOrderTests(unittest.TestCase):
             ' + f"{ratio:10}"'
         )
         jasmin = _compiled_class(_host(statement, "ratio: float, wide: double"))
-        for descriptor in ("F", "D"):
-            needle = f"invokestatic java/lang/String/valueOf({descriptor})Ljava/lang/String;"
-            self.assertEqual(jasmin.count(needle), 2, needle)
+        self.assertEqual(
+            jasmin.count("invokestatic py2apk/float_text(D)Ljava/lang/String;"), 4
+        )
         self.assertIn("invokestatic py2apk/fmt_f2d(F)D", jasmin)
         with tempfile.TemporaryDirectory() as temporary:
             py2apk_j = ensure_stdlib_jasmin(Path(temporary) / "stdlib_j") / "py2apk.j"

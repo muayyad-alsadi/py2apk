@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
-from Py2APK.compiler_j.generic import _tuple_items
+from Py2APK.compiler_j.generic import _items_of, _tuple_items
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _HASH_SET,
@@ -131,7 +131,11 @@ class _ComprehensionsMixin(_CompilerBase):
             return descriptor
         self._note_iterator(descriptor)
         if self._is_generator_type(descriptor):
-            return self.generator_elements[_internal_name(descriptor)]
+            owner = _internal_name(descriptor)
+            if owner == "java/util/Iterator":
+                items = _items_of(descriptor)
+                return items[0] if items else "I"
+            return self.generator_elements[owner]
         element = self._iterable_item(descriptor) or self._sequence_element(descriptor)
         if element is None:
             raise self.error(

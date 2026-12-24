@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import math
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -62,6 +63,13 @@ _FMT_REPR_STR_SIG = (
 _FMT_NONNEG_SIG = "invokestatic py2apk/fmt_nonneg(I)I"
 _FMT_FLOAT_TO_INT_SIG = "invokestatic py2apk/fmt_float_to_int(D)I"
 _FMT_F2D_SIG = "invokestatic py2apk/fmt_f2d(F)D"
+_FLOAT_TEXT_SIG = "invokestatic py2apk/float_text(D)Ljava/lang/String;"
+_DOUBLE_MOD_SIG = "invokestatic py2apk/double_mod(DD)D"
+_DOUBLE_FLOORDIV_SIG = "invokestatic py2apk/double_floordiv(DD)D"
+_FORMAT_VALUE_SIG = (
+    "invokestatic py2apk/format_value"
+    "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;"
+)
 _PERCENT_CODES = {"s": 115, "r": 114, "a": 97}
 _PERCENT_INT_CONVERSIONS = frozenset("diuoxX")
 
@@ -72,6 +80,7 @@ class _FStringPiece:
     descriptor: str
     conversion: int = -1
     plan: FormatPlan | None = None
+    dynamic_spec: ast.expr | None = None
 
 
 @dataclass(frozen=True)
@@ -231,6 +240,17 @@ class _ExprMixin(_CompilerBase):
         if literal is not None:
             self._instruction(f"ldc2_w {literal}")
             return
+        if wanted in {"F", "D"}:
+            const = _negated_literal(node) or node
+            if (
+                isinstance(const, ast.Constant)
+                and not isinstance(const.value, bool)
+                and isinstance(const.value, int | float)
+            ):
+                value = float(const.value)
+                if not math.isfinite(value):
+                    self._emit_float_const(value, wanted)
+                    return
         kind = _arithmetic_kind(self._number(node))
         if kind is None:
             raise self.error(node, "arithmetic needs int or float")
@@ -244,42 +264,27 @@ class _ExprMixin(_CompilerBase):
             self._emit_power(node, kind)
             return kind
         if isinstance(node.op, ast.Mod) and kind in {"F", "D"}:
-            self._emit_float_mod(node, kind, letter)
+            self._emit_float_divop(node, kind, _DOUBLE_MOD_SIG)
+            return kind
+        if isinstance(node.op, ast.FloorDiv) and kind in {"F", "D"}:
+            self._emit_float_divop(node, kind, _DOUBLE_FLOORDIV_SIG)
             return kind
         self._operand(node.left, kind)
         if isinstance(node.op, ast.FloorDiv | ast.Mod) and kind in {"I", "J"}:
             self._emit_whole_floor(node, kind)
             return kind
         self._operand(node.right, "I" if shift else kind)
-        if isinstance(node.op, ast.FloorDiv):
-            self._emit_float_floor(letter)
-            return kind
         name = _ARITHMETIC.get(type(node.op)) or _BIT_OPCODES[type(node.op)]
         self._instruction(f"{letter}{name}")
         return kind
 
-    def _emit_float_floor(self, letter: str) -> None:
-        """Replace two float values with their floor quotient."""
-        self._instruction(f"{letter}div")
-        if letter == "f":
-            self._instruction("f2d")
-        self._instruction("invokestatic java/lang/Math/floor(D)D")
-        if letter == "f":
+    def _emit_float_divop(self, node: ast.BinOp, kind: str, signature: str) -> None:
+        """Delegate float ``%`` / ``//`` to ``py2apk`` helpers for CPython semantics."""
+        self._operand(node.left, "D")
+        self._operand(node.right, "D")
+        self._instruction(signature)
+        if kind == "F":
             self._instruction("d2f")
-
-    def _emit_float_mod(self, node: ast.BinOp, kind: str, letter: str) -> None:
-        """Python ``%`` is ``a - (a // b) * b``. ``frem`` keeps the dividend sign."""
-        self._operand(node.left, kind)
-        left = self._hold_temp(kind)
-        self._operand(node.right, kind)
-        right = self._hold_temp(kind)
-        self._load_local(left)
-        self._load_local(left)
-        self._load_local(right)
-        self._emit_float_floor(letter)
-        self._load_local(right)
-        self._instruction(f"{letter}mul")
-        self._instruction(f"{letter}sub")
 
     def _emit_whole_floor(self, node: ast.BinOp, kind: str) -> None:
         """Divide the int on the stack. Python rounds down, and Java to zero."""
@@ -373,7 +378,10 @@ class _ExprMixin(_CompilerBase):
     def _joined_string(self, node: ast.JoinedStr) -> str:
         pieces = self._string_pieces(node)
         has_spec = any(
-            piece.plan is not None or piece.conversion != -1 for piece in pieces
+            piece.plan is not None
+            or piece.dynamic_spec is not None
+            or piece.conversion != -1
+            for piece in pieces
         )
         if not has_spec:
             return self._builder_string(pieces)
@@ -384,7 +392,7 @@ class _ExprMixin(_CompilerBase):
     def _string_pieces(self, node: ast.JoinedStr) -> list[_FStringPiece]:
         return _collect_string_pieces(self, node)
 
-    def _format_spec(self, node: ast.FormattedValue) -> FormatSpec:
+    def _format_spec(self, node: ast.FormattedValue) -> FormatSpec | None:
         return _parse_formatted_value_spec(self, node)
 
     def _check_format_type(
@@ -474,17 +482,22 @@ class _ExprMixin(_CompilerBase):
         return wider
 
     def _conditional(self, node: ast.IfExp, wanted: str | None = None) -> str:
-        result = wanted or self._conditional_type(node)
-        else_label = self._label("else")
-        end_label = self._label("endif")
-        self._condition_jump_false(node.test, else_label)
-        with self._narrowed(node.test, [node.body], emit=True):
-            self._fit_conditional(node.body, result)
-        self._instruction(f"goto {end_label}")
-        self._instruction(f"{else_label}:", indented=False)
-        self._fit_conditional(node.orelse, result)
-        self._instruction(f"{end_label}:", indented=False)
-        return result
+        sink = self.list_sink
+        self.list_sink = None
+        try:
+            result = wanted or self._conditional_type(node)
+            else_label = self._label("else")
+            end_label = self._label("endif")
+            self._condition_jump_false(node.test, else_label)
+            with self._narrowed(node.test, [node.body], emit=True):
+                self._fit_conditional(node.body, result)
+            self._instruction(f"goto {end_label}")
+            self._instruction(f"{else_label}:", indented=False)
+            self._fit_conditional(node.orelse, result)
+            self._instruction(f"{end_label}:", indented=False)
+            return result
+        finally:
+            self.list_sink = sink
 
     def _fit_conditional(self, node: ast.expr, result: str) -> None:
         produced = self._expression_as(node, result)
@@ -521,6 +534,7 @@ def _is_literal_piece(piece: _FStringPiece) -> bool:
         isinstance(piece.value, ast.Constant)
         and isinstance(piece.value.value, str)
         and piece.plan is None
+        and piece.dynamic_spec is None
         and piece.conversion == -1
     )
 
@@ -529,7 +543,7 @@ def _can_single_java_format(pieces: list[_FStringPiece]) -> bool:
     for piece in pieces:
         if _is_literal_piece(piece):
             continue
-        if piece.conversion != -1:
+        if piece.conversion != -1 or piece.dynamic_spec is not None:
             return False
         if piece.plan is None:
             if piece.descriptor in {"Z", "null"} or piece.descriptor in _UNBOXED:
@@ -566,29 +580,25 @@ def _check_ascii_type(compiler: _ExprMixin, node: ast.AST, descriptor: str) -> N
     raise compiler.error(node, f"!a conversion is not supported for type {descriptor}")
 
 
-def _check_nested_spec_types(compiler: _ExprMixin, spec: FormatSpec) -> None:
-    if spec.width_expr is not None:
-        actual = compiler._number_type(spec.width_expr)
-        if actual != "I":
-            raise compiler.error(
-                spec.width_expr, f"nested format width requires int, got {actual}"
-            )
-    if spec.precision_expr is not None:
-        actual = compiler._number_type(spec.precision_expr)
-        if actual != "I":
-            raise compiler.error(
-                spec.precision_expr,
-                f"nested format precision requires int, got {actual}",
-            )
+def _dynamic_spec_expr(spec: ast.expr) -> ast.expr:
+    if (
+        isinstance(spec, ast.JoinedStr)
+        and len(spec.values) == 1
+        and isinstance(spec.values[0], ast.Constant)
+        and isinstance(spec.values[0].value, str)
+    ):
+        return spec.values[0]
+    return spec
 
 
 def _parse_formatted_value_spec(
     compiler: _ExprMixin, node: ast.FormattedValue
-) -> FormatSpec:
+) -> FormatSpec | None:
     spec = node.format_spec
     if spec is None:
         return FormatSpec()
     tokens: list[str | ast.FormattedValue] = []
+    has_nested = False
     if isinstance(spec, ast.Constant) and isinstance(spec.value, str):
         tokens.append(spec.value)
     elif isinstance(spec, ast.JoinedStr):
@@ -596,15 +606,31 @@ def _parse_formatted_value_spec(
             if isinstance(part, ast.Constant) and isinstance(part.value, str):
                 tokens.append(part.value)
             elif isinstance(part, ast.FormattedValue):
+                has_nested = True
                 tokens.append(part)
             else:
                 raise compiler.error(part, "unsupported nested format spec piece")
     else:
-        raise compiler.error(node, "unsupported format spec expression")
+        spec_type = compiler._type_of(spec)
+        if spec_type not in {_STRING, _OBJECT}:
+            raise compiler.error(
+                spec, f"format() format_spec must be str, got {spec_type}"
+            )
+        return None
     try:
-        return _parse_format_spec(tokens)
+        parsed = _parse_format_spec(tokens)
     except ValueError as exc:
+        if has_nested:
+            return None
         raise compiler.error(node, str(exc)) from exc
+    if parsed.width_expr is not None and compiler._type_of(parsed.width_expr) != "I":
+        return None
+    if (
+        parsed.precision_expr is not None
+        and compiler._type_of(parsed.precision_expr) != "I"
+    ):
+        return None
+    return parsed
 
 
 def _collect_string_pieces(
@@ -621,15 +647,6 @@ def _collect_string_pieces(
     return pieces
 
 
-def _typed_for_spec(node: ast.expr, code: str) -> ast.expr:
-    """Give an untyped value the type that its format code needs."""
-    name = {**dict.fromkeys("eEfFgG%", "double"), **dict.fromkeys("bcdoxX", "int")}
-    if code not in name:
-        return ast.copy_location(_TextOf(node), node)
-    called = ast.copy_location(ast.Name(name[code], ast.Load()), node)
-    return ast.copy_location(ast.Call(called, [node], []), node)
-
-
 def _formatted_piece(
     compiler: _ExprMixin, value: ast.FormattedValue
 ) -> _FStringPiece:
@@ -642,21 +659,34 @@ def _formatted_piece(
         shown = ast.copy_location(_TextOf(shown, quoted=conversion == 114), shown)
         conversion = -1
     descriptor = compiler._type_of(shown)
-    if has_spec and descriptor == _OBJECT:
-        shown = _typed_for_spec(shown, compiler._format_spec(value).type_code)
-        descriptor = compiler._type_of(shown)
-    if has_spec:
-        descriptor = _unboxed(descriptor)
     if conversion != -1:
         _check_ascii_type(compiler, value, descriptor)
-    plan = None
+    if not has_spec or value.format_spec is None:
+        return _FStringPiece(
+            value=shown, descriptor=descriptor, conversion=conversion
+        )
     spec = compiler._format_spec(value)
-    if has_spec:
-        _check_nested_spec_types(compiler, spec)
-        formatted = descriptor if conversion == -1 else _STRING
-        plan = compiler._check_format_type(value, spec, formatted)
+    if spec is None:
+        return _FStringPiece(
+            value=shown,
+            descriptor=descriptor,
+            conversion=conversion,
+            dynamic_spec=_dynamic_spec_expr(value.format_spec),
+        )
+    formatted = _unboxed(descriptor) if conversion == -1 else _STRING
+    plan = compiler._check_format_type(value, spec, formatted)
+    if plan.kind == "dynamic":
+        return _FStringPiece(
+            value=shown,
+            descriptor=descriptor,
+            conversion=conversion,
+            dynamic_spec=_dynamic_spec_expr(value.format_spec),
+        )
     return _FStringPiece(
-        value=shown, descriptor=descriptor, conversion=conversion, plan=plan
+        value=shown,
+        descriptor=_unboxed(descriptor),
+        conversion=conversion,
+        plan=plan,
     )
 
 
@@ -674,7 +704,12 @@ def _emit_conversion(compiler: _ExprMixin, conversion: int, descriptor: str) -> 
         compiler._emit_int(1 if conversion == 97 else 0)
         compiler._instruction(_FMT_REPR_STR_SIG)
         return
-    if descriptor in {"I", "J", "F", "D"}:
+    if descriptor in {"F", "D"}:
+        if descriptor == "F":
+            compiler._instruction("invokestatic py2apk/fmt_f2d(F)D")
+        compiler._instruction(_FLOAT_TEXT_SIG)
+        return
+    if descriptor in {"I", "J"}:
         _emit_static_call(compiler, "java/lang/String", "valueOf", (descriptor,))
         return
     if descriptor in {"V", "lambda"}:
@@ -868,12 +903,32 @@ def _emit_builder_piece(compiler: _ExprMixin, piece: _FStringPiece) -> str:
     if piece.conversion != -1:
         _emit_conversion(compiler, piece.conversion, actual)
         actual = _STRING
+    if piece.dynamic_spec is not None:
+        if actual == "F":
+            compiler._instruction(_FMT_F2D_SIG)
+            actual = "D"
+        compiler._box(actual)
+        spec_desc = compiler._expression(piece.dynamic_spec)
+        if spec_desc == _OBJECT:
+            compiler._instruction("checkcast java/lang/String")
+        elif spec_desc != _STRING:
+            raise compiler.error(
+                piece.dynamic_spec,
+                f"format() format_spec must be str, got {spec_desc}",
+            )
+        compiler._instruction(_FORMAT_VALUE_SIG)
+        return _STRING
     if piece.plan is not None:
         held = _hold_nested_spec(compiler, piece.plan.spec, actual)
         _emit_plan_value(compiler, piece.plan, actual, held)
         return _STRING
     if actual == "Z":
         compiler._instruction(_FMT_BOOL_SIG)
+        return _STRING
+    if actual in {"F", "D"}:
+        if actual == "F":
+            compiler._instruction("invokestatic py2apk/fmt_f2d(F)D")
+        compiler._instruction(_FLOAT_TEXT_SIG)
         return _STRING
     if actual == "null":
         compiler._instruction("pop")
@@ -976,11 +1031,12 @@ def _percent_java_pattern(spec: PercentSpec, descriptor: str) -> str | None:
         and spec.precision is None
         and "#" not in spec.flags
     ):
-        left_align = "-" in spec.flags
-        zero = "0" in spec.flags and not left_align
+        has_width = spec.width is not None and spec.width > 0
+        left_align = "-" in spec.flags and has_width
+        zero = "0" in spec.flags and not left_align and has_width
         sign = "+" if "+" in spec.flags else (" " if " " in spec.flags else "")
         flags = ("-" if left_align else "") + sign + ("0" if zero else "")
-        width_text = "" if spec.width is None else str(spec.width)
+        width_text = str(spec.width) if has_width else ""
         return f"%{flags}{width_text}d"
     return None
 

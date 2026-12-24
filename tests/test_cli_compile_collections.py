@@ -359,16 +359,6 @@ class SliceValueTests(unittest.TestCase):
     def test_rejects_fixed_array_and_stepped_slice_assign(self) -> None:
         cases = (
             (
-                "param_array",
-                "\n".join(
-                    (
-                        "class Host:",
-                        "    def run(self, xs: list[int]) -> None:",
-                        "        xs[0:2] = [9]",
-                    )
-                ),
-            ),
-            (
                 "stepped",
                 _collection_source("items = [1, 2, 3]\nitems[::2] = [1]"),
             ),

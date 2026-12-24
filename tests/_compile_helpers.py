@@ -762,6 +762,7 @@ _PROMISE_METHODS = (
     ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
     ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
     ("java/util/NoSuchElementException", "<init>", "", "V", 0, "invokespecial"),
+    ("java/util/NoSuchElementException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
     ("java/lang/IllegalStateException", "<init>", "", "V", 0, "invokespecial"),
     ("java/lang/IllegalStateException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
 )

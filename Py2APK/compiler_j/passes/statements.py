@@ -152,11 +152,51 @@ def lower_del_subscript(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
     return stmts
 
 
+def _defines_or_binds_name(
+    func: ast.FunctionDef | ast.AsyncFunctionDef, name: str
+) -> bool:
+    args = func.args
+    param_nodes = (*args.posonlyargs, *args.args, *args.kwonlyargs)
+    if any(arg.arg == name for arg in param_nodes):
+        return True
+    if args.vararg is not None and args.vararg.arg == name:
+        return True
+    if args.kwarg is not None and args.kwarg.arg == name:
+        return True
+    for stmt in func.body:
+        for child in ast.walk(stmt):
+            if (
+                isinstance(
+                    child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                )
+                and child.name == name
+            ):
+                return True
+            if (
+                isinstance(child, ast.Name)
+                and isinstance(child.ctx, ast.Store)
+                and child.id == name
+            ):
+                return True
+    return False
+
+
+def _is_print_shadowed(ctx: Ctx) -> bool:
+    if ctx.module is not None and any(
+        isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and stmt.name == "print"
+        for stmt in ctx.module.body
+    ):
+        return True
+    return any(_defines_or_binds_name(func, "print") for func in ctx.func_stack)
+
+
 def is_spread_print(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
     if not isinstance(node, ast.Call):
         return False
     if not isinstance(node.func, ast.Name) or node.func.id != "print":
+        return False
+    if _is_print_shadowed(ctx):
         return False
     return any(isinstance(arg, ast.Starred) for arg in node.args)
 
@@ -169,30 +209,88 @@ def lower_spread_print(node: ast.AST, ctx: Ctx) -> ast.AST:
     if not isinstance(node, ast.Call):
         return node
     for keyword in node.keywords:
-        if keyword.arg not in {"sep", "end"}:
-            ctx.error(node, "print() accepts the keywords sep and end")
-    named = {keyword.arg: keyword.value for keyword in node.keywords}
-    separator = named.get("sep") or ast.Constant(" ")
+        if keyword.arg not in {"sep", "end", "flush", "file"}:
+            ctx.error(
+                node,
+                "print() accepts the keywords sep, end, flush, and file",
+            )
+    setup: list[ast.expr] = []
     parts: list[ast.expr] = []
     plain: list[ast.expr] = []
-    for arg in [*node.args, None]:
-        if arg is not None and not isinstance(arg, ast.Starred):
-            plain.append(_str_call(arg))
+    for arg in node.args:
+        if not isinstance(arg, ast.Starred):
+            held_name = ctx.new_name("parg")
+            setup.append(ast.NamedExpr(ast.Name(held_name, ast.Store()), arg))
+            plain.append(_str_call(ast.Name(held_name, ast.Load())))
             continue
         if plain:
             parts.append(ast.List(plain, ast.Load()))
             plain = []
-        if arg is not None:
-            name = ctx.new_name("printed")
-            clause = ast.comprehension(
-                ast.Name(name, ast.Store()), arg.value, [], is_async=0
+        if isinstance(arg.value, ast.List) and not arg.value.elts:
+            continue
+        held_seq = ctx.new_name("pseq")
+        raw_item = ctx.new_name("pitem")
+        raw_clause = ast.comprehension(
+            ast.Name(raw_item, ast.Store()), arg.value, [], is_async=0
+        )
+        setup.append(
+            ast.NamedExpr(
+                ast.Name(held_seq, ast.Store()),
+                ast.ListComp(ast.Name(raw_item, ast.Load()), [raw_clause]),
             )
-            parts.append(ast.ListComp(_str_call(ast.Name(name, ast.Load())), [clause]))
-    combined = parts[0]
-    for part in parts[1:]:
-        combined = ast.BinOp(combined, ast.Add(), part)
-    joined = ast.Call(ast.Attribute(separator, "join", ast.Load()), [combined], [])
-    rest = [keyword for keyword in node.keywords if keyword.arg != "sep"]
+        )
+        str_item = ctx.new_name("printed")
+        str_clause = ast.comprehension(
+            ast.Name(str_item, ast.Store()),
+            ast.Name(held_seq, ast.Load()),
+            [],
+            is_async=0,
+        )
+        parts.append(
+            ast.ListComp(_str_call(ast.Name(str_item, ast.Load())), [str_clause])
+        )
+    if plain:
+        parts.append(ast.List(plain, ast.Load()))
+    sep_name: str | None = None
+    rest: list[ast.keyword] = []
+    for keyword in node.keywords:
+        kw_name = ctx.new_name("pkw")
+        setup.append(ast.NamedExpr(ast.Name(kw_name, ast.Store()), keyword.value))
+        if keyword.arg == "sep":
+            sep_name = kw_name
+        else:
+            rest.append(
+                ast.keyword(
+                    arg=keyword.arg, value=ast.Name(kw_name, ast.Load())
+                )
+            )
+    if not parts:
+        joined: ast.expr = ast.Constant("")
+    else:
+        if sep_name is not None:
+            separator: ast.expr = ast.IfExp(
+                ast.Compare(
+                    ast.Name(sep_name, ast.Load()),
+                    [ast.Is()],
+                    [ast.Constant(None)],
+                ),
+                ast.Constant(" "),
+                ast.Name(sep_name, ast.Load()),
+            )
+        else:
+            separator = ast.Constant(" ")
+        combined = parts[0]
+        for part in parts[1:]:
+            combined = ast.BinOp(combined, ast.Add(), part)
+        joined = ast.Call(
+            ast.Attribute(separator, "join", ast.Load()), [combined], []
+        )
+    if setup:
+        joined = ast.Subscript(
+            ast.Tuple([*setup, joined], ast.Load()),
+            ast.Constant(len(setup)),
+            ast.Load(),
+        )
     return ast.Call(node.func, [joined], rest)
 
 
@@ -298,6 +396,37 @@ def lower_divmod_call(node: ast.AST, ctx: Ctx) -> ast.AST:
         ],
         ast.Load(),
     )
+
+
+def _is_simple_constant_rhs(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        return True
+    return (
+        isinstance(expr, ast.UnaryOp)
+        and isinstance(expr.op, (ast.USub, ast.UAdd))
+        and isinstance(expr.operand, ast.Constant)
+        and isinstance(expr.operand.value, (int, float))
+        and not isinstance(expr.operand.value, bool)
+    )
+
+
+def is_chained_assign(node: ast.AST, ctx: Ctx) -> bool:
+    if ctx.enclosing_function is None:
+        return False
+    if not isinstance(node, ast.Assign) or len(node.targets) < 2:
+        return False
+    return not _is_simple_constant_rhs(node.value)
+
+
+def lower_chained_assign(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
+    if not isinstance(node, ast.Assign) or len(node.targets) < 2:
+        return node
+    chain = ctx.new_name("chain")
+    stmts: list[ast.stmt] = [
+        ast.Assign([ast.Name(chain, ast.Store())], node.value),
+        *(ast.Assign([target], ast.Name(chain, ast.Load())) for target in node.targets),
+    ]
+    return stmts
 
 
 def is_async_with(node: ast.AST, ctx: Ctx) -> bool:

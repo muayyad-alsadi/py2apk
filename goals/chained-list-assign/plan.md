@@ -5,15 +5,15 @@ Read [facts.md](facts.md) first. Do not run in parallel with
 
 ## Phase 1 — Baseline and tests first
 
-- [ ] Claim the goal lock (`sila goals claim chained-list-assign`), run
+- [x] Claim the goal lock (`sila goals claim chained-list-assign`), run
       `sila prime` and record the time. Run `sila recall` for
       `chained assignment`, `ArrayList`, and empty list hints. Run
       `ripwire . --impact=` with `--format=lines --limit=20` on
       `_chained_assign`, `_note_list_target`, `_hint_locals`,
       `_grown_fields`, and `_conditional`.
-- [ ] Run `PYTHONHASHSEED=0 just jasmin-snapshot` before editing compiler
+- [x] Run `PYTHONHASHSEED=0 just jasmin-snapshot` before editing compiler
       files.
-- [ ] Add `tests/idioms/chained_list_assign.py` covering:
+- [x] Add `tests/idioms/chained_list_assign.py` covering:
       - `a = b = [1]` with `append`, `+=`, `*=`, `del`, slice assignment,
         `sort`, `extend`, `pop`, `is` identity, rebinding one name, 3+
         targets (`a = b = c = [1]`), and `xs = [1]; a = b = xs; b.append(2)`
@@ -28,7 +28,7 @@ Read [facts.md](facts.md) first. Do not run in parallel with
         `str`, `a = b = [1]; a[0] = 5`, and single-evaluation side-effect
         order (`a = b = make_list()`).
       Confirm it fails on current JVM.
-- [ ] Add unit tests in `tests/test_writer_scans.py` (chained `FunctionFacts`
+- [x] Add unit tests in `tests/test_writer_scans.py` (chained `FunctionFacts`
       origins/mutations), `tests/test_ast_passes.py` (processor order and
       idempotence), and `tests/test_cli_compile_collections.py` (rejecting
       conflicting empty-list element types and `a = d['k'] = [1]` /
@@ -36,44 +36,44 @@ Read [facts.md](facts.md) first. Do not run in parallel with
 
 ## Phase 2 — Implement Pass-2 lowering and alias/hint/field fixes
 
-- [ ] Add a Pass-2 `chained_assign` processor in
+- [x] Add a Pass-2 `chained_assign` processor in
       `Py2APK/compiler_j/passes/statements.py` (registered in
       `passes/__init__.py` before `closures_nested` and `function_facts`):
       inside functions, lower non-constant `a = b = v` to
       `$chain = v; a = $chain; b = $chain` (leaving constants untouched).
-- [ ] In `Py2APK/compiler_j/passes/facts.py` (`_note_list_target` at
+- [x] In `Py2APK/compiler_j/passes/facts.py` (`_note_list_target` at
       `Py2APK/compiler_j/passes/facts.py:151`): merge alias groups across
       `if`/`else` branches instead of overwriting origins, and treat
       `a = (b := v)` as an alias of `b`.
-- [ ] In `Py2APK/compiler_j/hints.py` (`_hint_locals` at
+- [x] In `Py2APK/compiler_j/hints.py` (`_hint_locals` at
       `Py2APK/compiler_j/hints.py:32`): propagate empty-container hints
       (`[]`, `{}`, `set()`) across alias origins and from typed fields,
       rejecting conflicting inferred element types.
-- [ ] In `Py2APK/compiler_j/infer.py` (`_grown_fields` at
+- [x] In `Py2APK/compiler_j/infer.py` (`_grown_fields` at
       `Py2APK/compiler_j/infer.py:1140`): link fields that share a value
       (`self.p = self.q = v` and `self.p = x; self.q = x`) and infer all
       fields for `self.p = self.q = []`.
-- [ ] In `Py2APK/compiler_j/expr.py` (`_conditional` at
+- [x] In `Py2APK/compiler_j/expr.py` (`_conditional` at
       `Py2APK/compiler_j/expr.py:476`): clear `list_sink` so
       `a = [1] if c else [2]; a.append(3)` compiles cleanly without
       VerifyError.
-- [ ] Refuse `a = d['k'] = [1]` and `d['k'] = a; a.append(2)` followed by
+- [x] Refuse `a = d['k'] = [1]` and `d['k'] = a; a.append(2)` followed by
       growth with a clear compile error (instead of silent wrong output).
 
 ## Phase 3 — Verification and closure
 
-- [ ] Run `PYTHONHASHSEED=0 just jasmin-diff`, explain expected diffs in
+- [x] Run `PYTHONHASHSEED=0 just jasmin-diff`, explain expected diffs in
       `evidence.md`, and delete `.py2apk/jasmin-baseline.json`.
-- [ ] Update `docs/covered.md`, `docs/not-covered.md`, and
+- [x] Update `docs/covered.md`, `docs/not-covered.md`, and
       `docs/ast-passes.md`; run `ripwire . --doc-drift --legend=dict` (zero
       new drift).
-- [ ] Run `just check`, `just lint`,
+- [x] Run `just check`, `just lint`,
       `just test tests/test_pythonic_types.py tests/test_ast_passes.py tests/test_writer_scans.py tests/test_cli_compile_collections.py`,
       and `ripwire . --quality-delta --format=lines`. Do not run
       `just full-test`.
-- [ ] Run cleanup (`sila clean --repo --dry-run` clean, no leftover temp
+- [x] Run cleanup (`sila clean --repo --dry-run` clean, no leftover temp
       files).
-- [ ] Record a `sila case` or `lesson`, run `sila facts verify`, write
+- [x] Record a `sila case` or `lesson`, run `sila facts verify`, write
       `goals/chained-list-assign/evidence.md` with `## Memory Writes`
       (`sila/memory-writes/v1`), before/after table, and standalone
       `Verdict: PASS`, run `sila handoff`, `sila gate`, commit under `fix:`

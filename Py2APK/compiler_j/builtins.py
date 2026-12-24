@@ -9,16 +9,25 @@ from typing import Any, ClassVar, cast
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.comprehensions import _Emit, _InnerFor, _listed
-from Py2APK.compiler_j.generic import _OBJECT, _tuple_type, _Typed
+from Py2APK.compiler_j.generic import _OBJECT, _items_of, _tuple_type, _Typed
 from Py2APK.compiler_j.types import (
     _BOX_METHODS,
+    _BOXED,
     _STRING,
     _UNBOXED,
     BUILTIN_CLASSES,
     _descriptor,
     _internal_name,
     _TextOf,
+    _wider_number,
 )
+
+_NUMBER_UNBOX_METHODS = {
+    "I": "intValue()I",
+    "J": "longValue()J",
+    "F": "floatValue()F",
+    "D": "doubleValue()D",
+}
 
 _FLOAT_CLASS = "float"
 """A Python float is a ``Float`` or a ``Double``."""
@@ -59,6 +68,7 @@ class _BuiltinsMixin(_CompilerBase):
         "str": "_str_call",
         "repr": "_repr_call",
         "zip": "_zip_call",
+        "next": "_next_call",
         "isinstance": "_isinstance_call",
     }
 
@@ -94,7 +104,7 @@ class _BuiltinsMixin(_CompilerBase):
 
     def _needs_text(self, descriptor: str) -> bool:
         """Return whether the Java text of a value is not the Python text."""
-        if descriptor in {"Z", "null", _OBJECT} or descriptor in _UNBOXED:
+        if descriptor in {"Z", "F", "D", "null", _OBJECT} or descriptor in _UNBOXED:
             return True
         if self._sequence_element(descriptor) is not None:
             return True
@@ -123,7 +133,12 @@ class _BuiltinsMixin(_CompilerBase):
         if descriptor == "[B":
             self._instruction("invokestatic py2apk/bytes_text([B)Ljava/lang/String;")
             return _STRING
-        if descriptor in {"I", "J", "F", "D", "C"}:
+        if descriptor in {"F", "D"}:
+            if descriptor == "F":
+                self._instruction("invokestatic py2apk/fmt_f2d(F)D")
+            self._instruction(f"invokestatic py2apk/float_text(D){_STRING}")
+            return _STRING
+        if descriptor in {"I", "J", "C"}:
             self._instruction(
                 f"invokestatic java/lang/String/valueOf({descriptor}){_STRING}"
             )
@@ -133,6 +148,13 @@ class _BuiltinsMixin(_CompilerBase):
             return _STRING
         if descriptor == "Z":
             self._instruction(f"invokestatic py2apk/fmt_bool(Z){_STRING}")
+            return _STRING
+        if (
+            node.quoted
+            and descriptor.startswith("L")
+            and self._related(_internal_name(descriptor), "java/lang/Throwable", set())
+        ):
+            self._instruction(f"invokestatic py2apk/exception_repr({_OBJECT}){_STRING}")
             return _STRING
         name = "represent" if node.quoted else "text"
         self._instruction(f"invokestatic py2apk/{name}({_OBJECT}){_STRING}")
@@ -337,6 +359,112 @@ class _BuiltinsMixin(_CompilerBase):
         listed = ast.ListComp(ast.Tuple(items, ast.Load()), [loop])
         return self._expression(_placed(listed, node))
 
+    def _unify_default_type(
+        self, item_desc: str, default_desc: str, node: ast.AST
+    ) -> str:
+        """Unify an iterator item descriptor with a default value descriptor."""
+        if item_desc == "V":
+            return _OBJECT if default_desc == "null" else default_desc
+        if item_desc == default_desc:
+            return _OBJECT if item_desc == "null" else item_desc
+        if default_desc == "null":
+            if item_desc.startswith(("L", "[")):
+                return item_desc
+            boxed = _BOXED.get(item_desc)
+            if boxed is not None:
+                return boxed
+            raise self.error(
+                node, f"default has type {default_desc}, expected {item_desc}"
+            )
+        if item_desc == "null":
+            if default_desc.startswith(("L", "[")):
+                return default_desc
+            boxed = _BOXED.get(default_desc)
+            if boxed is not None:
+                return boxed
+            raise self.error(
+                node, f"default has type {default_desc}, expected {item_desc}"
+            )
+        if _OBJECT in {item_desc, default_desc}:
+            return _OBJECT
+        wider = _wider_number(item_desc, default_desc)
+        if wider is not None:
+            return wider
+        if item_desc in _UNBOXED and _UNBOXED[item_desc] == default_desc:
+            return item_desc
+        if default_desc in _UNBOXED and _UNBOXED[default_desc] == item_desc:
+            return default_desc
+        if self._compatible(default_desc, item_desc):
+            return item_desc
+        if self._compatible(item_desc, default_desc):
+            return default_desc
+        raise self.error(
+            node, f"default has type {default_desc}, expected {item_desc}"
+        )
+
+    def _resolve_next_iterator(self, node: ast.Call) -> tuple[str, str]:
+        if node.keywords:
+            raise self.error(node, "next() does not accept keyword arguments")
+        if any(isinstance(arg, ast.Starred) for arg in node.args):
+            raise self.error(node, "next() does not accept starred arguments")
+        if not 1 <= len(node.args) <= 2:
+            raise self.error(node, "next() expects 1 or 2 arguments")
+        iter_desc = self._type_of(node.args[0])
+        if iter_desc == "Lpy2apk/AsyncIterator;" or (
+            iter_desc.startswith("L")
+            and _internal_name(iter_desc) in self.async_generator_elements
+        ):
+            raise self.error(
+                node, "next() does not accept an async iterator; use anext()"
+            )
+        if iter_desc.startswith("L") and iter_desc.endswith(";"):
+            owner = _internal_name(iter_desc)
+            if owner != "java/util/Iterator" and owner in self.generator_elements:
+                return iter_desc, self.generator_elements[owner]
+            if owner == "java/util/Iterator":
+                items = _items_of(iter_desc)
+                if items:
+                    return iter_desc, items[0]
+                return iter_desc, self.generator_elements.get(owner, _OBJECT)
+        raise self.error(
+            node,
+            f"next() expects an iterator, got {iter_desc}; wrap an iterable with iter()",
+        )
+
+    def _next_call(self, node: ast.Call, emit: bool) -> str:
+        iter_desc, item_desc = self._resolve_next_iterator(node)
+        if len(node.args) == 1:
+            if not emit:
+                return item_desc
+            _ = self._expression(node.args[0])
+            owner = _internal_name(iter_desc)
+            if owner == "java/util/Iterator":
+                self._instruction(
+                    "invokeinterface java/util/Iterator/next()Ljava/lang/Object; 1"
+                )
+            else:
+                self._instruction(f"invokevirtual {owner}/next()Ljava/lang/Object;")
+            return self._restore_yield_type(item_desc)
+        default_desc = self._type_of(node.args[1])
+        result_desc = self._unify_default_type(item_desc, default_desc, node.args[1])
+        if not emit:
+            return result_desc
+        _ = self._expression(node.args[0])
+        actual_default = self._expression(node.args[1])
+        if actual_default in _BOX_METHODS:
+            self._box(actual_default)
+        self._instruction(
+            "invokestatic py2apk/next_or"
+            "(Ljava/util/Iterator;Ljava/lang/Object;)Ljava/lang/Object;"
+        )
+        if result_desc in _NUMBER_UNBOX_METHODS and item_desc != result_desc:
+            self._instruction("checkcast java/lang/Number")
+            self._instruction(
+                f"invokevirtual java/lang/Number/{_NUMBER_UNBOX_METHODS[result_desc]}"
+            )
+            return result_desc
+        return self._restore_yield_type(result_desc)
+
     # isinstance
 
     def _instance_classes(self, node: ast.expr) -> list[str]:
@@ -359,6 +487,10 @@ class _BuiltinsMixin(_CompilerBase):
         if _FLOAT_CLASS in classes:
             classes.remove(_FLOAT_CLASS)
             classes += ["java/lang/Double", "java/lang/Float"]
+        if "py2apk/LookupError" in classes and (
+            "java/lang/IndexOutOfBoundsException" not in classes
+        ):
+            classes.append("java/lang/IndexOutOfBoundsException")
         kind = self._expression(node.args[0])
         self._box(kind)
         held = self._hold_temp(_OBJECT)

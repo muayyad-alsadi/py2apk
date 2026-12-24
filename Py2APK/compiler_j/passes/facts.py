@@ -22,6 +22,44 @@ GROW_METHODS = frozenset(
 
 
 @dataclass(frozen=True)
+class ParamCallPass:
+    """One call site where a function parameter is forwarded as an argument."""
+
+    param: str
+    call: ast.Call
+    arg_index: int | None = None
+    keyword: str | None = None
+    starred: bool = False
+
+
+@dataclass(frozen=True)
+class ParamListFacts:
+    """Per-parameter list usage facts for Pass-1 ``$grown[T]`` promotion."""
+
+    mutated: frozenset[str] = frozenset()
+    aliased: frozenset[str] = frozenset()
+    stored: frozenset[str] = frozenset()
+    returned: frozenset[str] = frozenset()
+    captured: frozenset[str] = frozenset()
+    yielded: frozenset[str] = frozenset()
+    is_compared: frozenset[str] = frozenset()
+    passed: tuple[ParamCallPass, ...] = ()
+
+    @property
+    def direct_promoted(self) -> frozenset[str]:
+        """Parameters that must be promoted based on this function's own body."""
+        return (
+            self.mutated
+            | self.aliased
+            | self.stored
+            | self.returned
+            | self.captured
+            | self.yielded
+            | self.is_compared
+        )
+
+
+@dataclass(frozen=True)
 class FunctionFacts:
     """Untyped facts computed for one function body during pass 2."""
 
@@ -34,6 +72,8 @@ class FunctionFacts:
     unclear_names: frozenset[str] = frozenset()
     maybe_unassigned: tuple[tuple[str, int], ...] = ()
     mutated_field_aliases: frozenset[str] = frozenset()
+    list_subscript_stores: tuple[tuple[ast.Subscript, str], ...] = ()
+    param_facts: ParamListFacts = ParamListFacts()
 
 
 def get_function_facts(
@@ -63,7 +103,14 @@ def collect_function_facts(node: ast.AST, _ctx: Ctx) -> ast.AST:
     """Attach untyped facts to *node* after all child rewrites have run."""
     if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         return node
-    origins, literals, mutated, escapes, mutated_fields = _scan_lists(node.body)
+    (
+        origins,
+        literals,
+        mutated,
+        escapes,
+        mutated_fields,
+        subscript_stores,
+    ) = _scan_lists(node.body)
     facts = FunctionFacts(
         non_final=frozenset(_non_final_names(node)),
         is_async=isinstance(node, ast.AsyncFunctionDef),
@@ -74,9 +121,265 @@ def collect_function_facts(node: ast.AST, _ctx: Ctx) -> ast.AST:
         unclear_names=frozenset(_unclear_names(node.body)),
         maybe_unassigned=find_maybe_unassigned(node),
         mutated_field_aliases=frozenset(mutated_fields),
+        list_subscript_stores=tuple(subscript_stores),
+        param_facts=collect_param_list_facts(node),
     )
     setattr(node, _FACTS_ATTR, facts)
     return node
+
+
+def _has_own_yield(statements: list[ast.stmt]) -> bool:
+    """Return True when *statements* contain a yield outside nested scopes."""
+    stack: list[ast.AST] = list(statements)
+    while stack:
+        current = stack.pop()
+        if isinstance(
+            current,
+            ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda,
+        ):
+            continue
+        if isinstance(current, ast.Yield | ast.YieldFrom):
+            return True
+        stack.extend(ast.iter_child_nodes(current))
+    return False
+
+
+def _expr_direct_names(expr: ast.expr) -> set[str]:
+    """Return names that *expr* evaluates to or directly embeds."""
+    if isinstance(expr, ast.Name):
+        return {expr.id}
+    if isinstance(expr, ast.NamedExpr):
+        return {expr.target.id} | _expr_direct_names(expr.value)
+    if isinstance(expr, ast.IfExp):
+        return _expr_direct_names(expr.body) | _expr_direct_names(expr.orelse)
+    if isinstance(expr, ast.BoolOp):
+        names: set[str] = set()
+        for value in expr.values:
+            names.update(_expr_direct_names(value))
+        return names
+    if isinstance(expr, ast.Tuple | ast.List | ast.Set):
+        names = set()
+        for elt in expr.elts:
+            names.update(_expr_direct_names(elt))
+        return names
+    if isinstance(expr, ast.Dict):
+        names = set()
+        for value in expr.values:
+            names.update(_expr_direct_names(value))
+        return names
+    return set()
+
+
+def _nested_bound_names(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+) -> set[str]:
+    args = node.args
+    bound = {
+        a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)
+    }
+    if args.vararg is not None:
+        bound.add(args.vararg.arg)
+    if args.kwarg is not None:
+        bound.add(args.kwarg.arg)
+    return bound
+
+
+def _nested_captured_params(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+    params: set[str],
+) -> set[str]:
+    """Return outer *params* read inside a nested function or lambda."""
+    visible = params - _nested_bound_names(node)
+    if not visible:
+        return set()
+    body_nodes: list[ast.AST] = (
+        [node.body] if isinstance(node, ast.Lambda) else list(node.body)
+    )
+    found: set[str] = set()
+    stack: list[ast.AST] = list(body_nodes)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            found.update(_nested_captured_params(current, visible))
+            continue
+        if isinstance(current, ast.ClassDef):
+            continue
+        if (
+            isinstance(current, ast.Name)
+            and isinstance(current.ctx, ast.Load)
+            and current.id in visible
+        ):
+            found.add(current.id)
+        stack.extend(ast.iter_child_nodes(current))
+    return found
+
+
+def _note_param_compare(
+    node: ast.Compare, params: set[str], is_compared: set[str]
+) -> None:
+    terms = [node.left, *node.comparators]
+    for lhs, op, rhs in zip(terms, node.ops, terms[1:], strict=False):
+        if not isinstance(op, ast.Is | ast.IsNot):
+            continue
+        if (isinstance(lhs, ast.Constant) and lhs.value is None) or (
+            isinstance(rhs, ast.Constant) and rhs.value is None
+        ):
+            continue
+        if isinstance(lhs, ast.Name) and lhs.id in params:
+            is_compared.add(lhs.id)
+        if isinstance(rhs, ast.Name) and rhs.id in params:
+            is_compared.add(rhs.id)
+
+
+def _note_param_call(
+    node: ast.Call,
+    params: set[str],
+    mutated: set[str],
+    passed: list[ParamCallPass],
+) -> None:
+    if (
+        isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in params
+        and node.func.attr in GROW_METHODS
+    ):
+        mutated.add(node.func.value.id)
+    for idx, arg in enumerate(node.args):
+        if isinstance(arg, ast.Name) and arg.id in params:
+            passed.append(ParamCallPass(param=arg.id, call=node, arg_index=idx))
+        elif (
+            isinstance(arg, ast.Starred)
+            and isinstance(arg.value, ast.Name)
+            and arg.value.id in params
+        ):
+            passed.append(
+                ParamCallPass(
+                    param=arg.value.id, call=node, arg_index=idx, starred=True
+                )
+            )
+    passed.extend(
+        ParamCallPass(param=kw.value.id, call=node, keyword=kw.arg)
+        for kw in node.keywords
+        if isinstance(kw.value, ast.Name) and kw.value.id in params
+    )
+
+
+def _note_param_assign(
+    node: ast.Assign,
+    params: set[str],
+    mutated: set[str],
+    aliased: set[str],
+    stored: set[str],
+) -> None:
+    rhs_names = _expr_direct_names(node.value) & params
+    for target in node.targets:
+        if (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id in params
+        ):
+            mutated.add(target.value.id)
+        if isinstance(target, ast.Attribute | ast.Subscript):
+            stored.update(rhs_names)
+        elif isinstance(target, ast.Name):
+            aliased.update(rhs_names - {target.id})
+        elif isinstance(target, ast.Tuple | ast.List):
+            aliased.update(rhs_names)
+
+
+def _visit_param_node(
+    node: ast.AST,
+    params: set[str],
+    mutated: set[str],
+    aliased: set[str],
+    stored: set[str],
+    returned: set[str],
+    is_compared: set[str],
+    passed: list[ParamCallPass],
+) -> None:
+    if isinstance(node, ast.Assign):
+        _note_param_assign(node, params, mutated, aliased, stored)
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        rhs_names = _expr_direct_names(node.value) & params
+        if isinstance(node.target, ast.Attribute | ast.Subscript):
+            stored.update(rhs_names)
+        elif isinstance(node.target, ast.Name):
+            aliased.update(rhs_names - {node.target.id})
+    elif isinstance(node, ast.NamedExpr):
+        aliased.update((_expr_direct_names(node.value) & params) - {node.target.id})
+    elif isinstance(node, ast.AugAssign):
+        if isinstance(node.target, ast.Name) and node.target.id in params:
+            mutated.add(node.target.id)
+        elif (
+            isinstance(node.target, ast.Subscript)
+            and isinstance(node.target.value, ast.Name)
+            and node.target.value.id in params
+        ):
+            mutated.add(node.target.value.id)
+    elif isinstance(node, ast.Delete):
+        for target in node.targets:
+            if (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in params
+            ):
+                mutated.add(target.value.id)
+    elif isinstance(node, ast.Return) and node.value is not None:
+        returned.update(_expr_direct_names(node.value) & params)
+    elif isinstance(node, ast.Compare):
+        _note_param_compare(node, params, is_compared)
+    elif isinstance(node, ast.List | ast.Set):
+        stored.update(e.id for e in node.elts if isinstance(e, ast.Name) and e.id in params)
+    elif isinstance(node, ast.Dict):
+        stored.update(v.id for v in node.values if isinstance(v, ast.Name) and v.id in params)
+    elif isinstance(node, ast.Call):
+        _note_param_call(node, params, mutated, passed)
+
+
+def collect_param_list_facts(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> ParamListFacts:
+    """Collect per-parameter list usage facts for Pass-1 ``$grown[T]`` promotion."""
+    params = {
+        a.arg
+        for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+    } - {"self", "cls"}
+    if not params:
+        return ParamListFacts()
+    mutated: set[str] = set()
+    aliased: set[str] = set()
+    stored: set[str] = set()
+    returned: set[str] = set()
+    captured: set[str] = set()
+    yielded: set[str] = set()
+    is_compared: set[str] = set()
+    passed: list[ParamCallPass] = []
+    if isinstance(fn, ast.AsyncFunctionDef) or _has_own_yield(fn.body):
+        yielded.update(params)
+
+    stack: list[ast.AST] = list(fn.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            captured.update(_nested_captured_params(node, params))
+            continue
+        if isinstance(node, ast.ClassDef):
+            continue
+        _visit_param_node(
+            node, params, mutated, aliased, stored, returned, is_compared, passed
+        )
+        stack.extend(ast.iter_child_nodes(node))
+
+    return ParamListFacts(
+        mutated=frozenset(mutated),
+        aliased=frozenset(aliased),
+        stored=frozenset(stored),
+        returned=frozenset(returned),
+        captured=frozenset(captured),
+        yielded=frozenset(yielded),
+        is_compared=frozenset(is_compared),
+        passed=tuple(passed),
+    )
 
 
 def _unclear_names(statements: list[ast.stmt]) -> set[str]:
@@ -105,11 +408,13 @@ def _scan_lists(
     set[str],
     list[tuple[ast.Call, str]],
     set[str],
+    list[tuple[ast.Subscript, str]],
 ]:
     origins: dict[str, str] = {}
     literals: dict[str, ast.List] = {}
     field_names: set[str] = set()
     field_aliases: dict[str, set[str]] = {}
+    subscript_stores: list[tuple[ast.Subscript, str]] = []
     appends: set[str] = set()
     captured: set[str] = set()
     escapes: list[tuple[ast.Call, str]] = []
@@ -118,8 +423,14 @@ def _scan_lists(
         for node in ast.walk(ast.Module(body=statements, type_ignores=[]))
         if isinstance(node, ast.NamedExpr)
     ]
+    named.reverse()
     _note_list_assignments(
-        named + statements, origins, literals, field_names, field_aliases
+        named + statements,
+        origins,
+        literals,
+        field_names,
+        field_aliases,
+        subscript_stores,
     )
     _note_list_uses(statements, origins, appends, captured, escapes)
     mutated: set[str] = set()
@@ -127,7 +438,7 @@ def _scan_lists(
         if name in origins:
             mutated.add(_list_origin(name, origins))
     mutated_fields = {attr for name in mutated for attr in field_aliases.get(name, ())}
-    return origins, literals, mutated, escapes, mutated_fields
+    return origins, literals, mutated, escapes, mutated_fields, subscript_stores
 
 
 def _nested_stmt_lists(statement: ast.stmt) -> list[list[ast.stmt]]:
@@ -148,46 +459,85 @@ def _nested_stmt_lists(statement: ast.stmt) -> list[list[ast.stmt]]:
     return []
 
 
+def _merge_origins(
+    origins: dict[str, str],
+    literals: dict[str, ast.List],
+    field_aliases: dict[str, set[str]],
+    left: str,
+    right: str,
+) -> str:
+    """Merge alias groups of *left* and *right*, preserving literals and field aliases."""
+    left_root = _list_origin(origins.setdefault(left, left), origins)
+    right_root = _list_origin(origins.setdefault(right, right), origins)
+    if left_root != right_root:
+        origins[left_root] = right_root
+        if left_root in literals and right_root not in literals:
+            literals[right_root] = literals[left_root]
+        if left_root in field_aliases:
+            field_aliases.setdefault(right_root, set()).update(
+                field_aliases.pop(left_root)
+            )
+    return right_root
+
+
 def _note_list_target(
     statement: ast.stmt,
     origins: dict[str, str],
     literals: dict[str, ast.List],
     field_names: set[str],
     field_aliases: dict[str, set[str]],
+    subscript_stores: list[tuple[ast.Subscript, str]],
 ) -> None:
-    target: ast.expr | None = None
+    targets: list[ast.expr]
     value: ast.expr | None = None
-    if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
-        target = statement.targets[0]
+    if isinstance(statement, ast.Assign):
+        targets = list(statement.targets)
         value = statement.value
     elif isinstance(statement, ast.AnnAssign):
-        target = statement.target
+        targets = [statement.target]
         value = statement.value
-    if target is None or value is None:
+    else:
         return
-    if isinstance(target, ast.Tuple | ast.List):
-        for name in _store_names(target):
-            _ = origins.setdefault(name, name)
-    if isinstance(target, ast.Attribute):
-        if isinstance(value, ast.Name):
-            field_names.add(value.id)
-        elif isinstance(value, ast.List):
-            setattr(value, _FIELD_LIST_ATTR, True)
-    if isinstance(target, ast.Name) and isinstance(value, ast.List):
-        origins[target.id] = target.id
-        literals[target.id] = value
-    elif (
-        isinstance(target, ast.Name)
-        and isinstance(value, ast.Name)
-        and value.id in origins
-    ):
-        origins[target.id] = _list_origin(value.id, origins)
-    elif isinstance(target, ast.Name):
-        origin = origins.setdefault(target.id, target.id)
-        if isinstance(value, ast.Attribute):
-            field_aliases.setdefault(_list_origin(origin, origins), set()).add(
-                value.attr
-            )
+    if not targets or value is None:
+        return
+    rhs: ast.expr = value.target if isinstance(value, ast.NamedExpr) else value
+    name_targets = [t for t in targets if isinstance(t, ast.Name)]
+    for target in targets:
+        if isinstance(target, ast.Tuple | ast.List):
+            for name in _store_names(target):
+                _ = origins.setdefault(name, name)
+        if isinstance(target, ast.Attribute):
+            if isinstance(rhs, ast.Name):
+                field_names.add(rhs.id)
+            elif isinstance(rhs, ast.List):
+                setattr(rhs, _FIELD_LIST_ATTR, True)
+            for named in name_targets:
+                field_names.add(named.id)
+        if isinstance(target, ast.Subscript) and not isinstance(
+            target.slice, ast.Slice
+        ):
+            if isinstance(rhs, ast.Name):
+                subscript_stores.append((target, rhs.id))
+            elif name_targets:
+                subscript_stores.append((target, name_targets[0].id))
+        if isinstance(target, ast.Name) and isinstance(rhs, ast.List):
+            root = _list_origin(origins.setdefault(target.id, target.id), origins)
+            literals[target.id] = rhs
+            literals.setdefault(root, rhs)
+        elif (
+            isinstance(target, ast.Name)
+            and isinstance(rhs, ast.Name)
+            and rhs.id in origins
+        ):
+            _merge_origins(origins, literals, field_aliases, target.id, rhs.id)
+        elif isinstance(target, ast.Name):
+            origin = _list_origin(origins.setdefault(target.id, target.id), origins)
+            if isinstance(rhs, ast.Attribute):
+                field_aliases.setdefault(origin, set()).add(rhs.attr)
+    if len(name_targets) > 1:
+        anchor = name_targets[0].id
+        for extra in name_targets[1:]:
+            _merge_origins(origins, literals, field_aliases, extra.id, anchor)
 
 
 def _note_list_assignments(
@@ -196,16 +546,29 @@ def _note_list_assignments(
     literals: dict[str, ast.List],
     field_names: set[str],
     field_aliases: dict[str, set[str]],
+    subscript_stores: list[tuple[ast.Subscript, str]],
 ) -> None:
     for statement in body:
         nested = _nested_stmt_lists(statement)
         if nested:
             for block in nested:
                 _note_list_assignments(
-                    block, origins, literals, field_names, field_aliases
+                    block,
+                    origins,
+                    literals,
+                    field_names,
+                    field_aliases,
+                    subscript_stores,
                 )
             continue
-        _note_list_target(statement, origins, literals, field_names, field_aliases)
+        _note_list_target(
+            statement,
+            origins,
+            literals,
+            field_names,
+            field_aliases,
+            subscript_stores,
+        )
 
 
 def _note_list_uses(
@@ -219,15 +582,28 @@ def _note_list_uses(
         if isinstance(node, ast.Lambda):
             captured.update(_captured_names(node))
         appends.update(_changed_names(node))
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        if not isinstance(node, ast.Call):
             continue
-        if isinstance(node.func.value, ast.Name) and node.func.attr in GROW_METHODS:
+        if (
+            isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.attr in GROW_METHODS
+        ):
             appends.add(node.func.value.id)
             continue
+        for argument in node.args:
+            if isinstance(argument, ast.Name) and argument.id in origins:
+                escapes.append((node, argument.id))
+            elif (
+                isinstance(argument, ast.Starred)
+                and isinstance(argument.value, ast.Name)
+                and argument.value.id in origins
+            ):
+                escapes.append((node, argument.value.id))
         escapes.extend(
-            (node, argument.id)
-            for argument in node.args
-            if isinstance(argument, ast.Name) and argument.id in origins
+            (node, kw.value.id)
+            for kw in node.keywords
+            if isinstance(kw.value, ast.Name) and kw.value.id in origins
         )
 
 

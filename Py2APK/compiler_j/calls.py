@@ -36,6 +36,7 @@ from Py2APK.compiler_j.types import (
     BUILTIN_CLASSES,
     JasminCompilerError,
     LocalType,
+    _array_descriptor,
     _converts_box,
     _DefaultField,
     _descriptor,
@@ -920,19 +921,44 @@ def _bytes_decode_mode(compiler: _CallsMixin, node: ast.Call) -> str:
     )
 
 
+_PRINT_KEYWORDS = frozenset({"sep", "end", "flush", "file"})
+_FLOAT_BOXES = frozenset({"Ljava/lang/Float;", "Ljava/lang/Double;"})
+_MATH_PREDICATES = {
+    "isinf": "isinf",
+    "isInfinite": "isinf",
+    "isnan": "isnan",
+    "isNaN": "isnan",
+    "isfinite": "isfinite",
+    "isFinite": "isfinite",
+}
+_WRAPPED_EXCEPTION_SKIP = frozenset({"py2apk/KeyError", "py2apk/LookupError"})
+
+
 def _print_words(
     compiler: _CallsMixin, node: ast.Call
-) -> tuple[ast.expr, ast.expr | None]:
-    """Return ``sep``, and ``end`` when it is not the new line."""
+) -> dict[str, ast.expr]:
+    """Validate and return ``print()`` keyword expressions."""
     words: dict[str, ast.expr] = {}
     for keyword in node.keywords:
-        if keyword.arg not in {"sep", "end"} or keyword.arg in words:
-            raise compiler.error(node, "print() accepts the keywords sep and end")
-        if compiler._type_of(keyword.value) != _STRING:
-            raise compiler.error(keyword.value, f"{keyword.arg} must be a str")
-        words[keyword.arg] = keyword.value
-    blank = ast.copy_location(ast.Constant(" "), node)
-    return words.get("sep", blank), words.get("end")
+        if keyword.arg not in _PRINT_KEYWORDS or keyword.arg in words:
+            raise compiler.error(
+                node, "print() accepts the keywords sep, end, flush, and file"
+            )
+        if keyword.arg in {"sep", "end"}:
+            kind = compiler._type_of(keyword.value)
+            if kind not in {_STRING, "null"}:
+                raise compiler.error(
+                    keyword.value, f"{keyword.arg} must be a str or None"
+                )
+        elif keyword.arg == "flush":
+            _ = compiler._condition_type(keyword.value)
+        elif compiler._type_of(keyword.value) != "null":
+            raise compiler.error(
+                keyword.value, "print() file argument only supports None"
+            )
+        if keyword.arg is not None:
+            words[keyword.arg] = keyword.value
+    return words
 
 
 def _check_printed(
@@ -947,7 +973,7 @@ def _print_value(compiler: _CallsMixin, node: ast.expr, method: str) -> None:
     """Print one value as Python writes it."""
     kind = compiler._type_of(node)
     compiler._instruction(_SYSTEM_OUT)
-    if kind in _UNBOXED and kind != "Ljava/lang/Boolean;":
+    if kind in _UNBOXED and kind not in {"Ljava/lang/Boolean;", *_FLOAT_BOXES}:
         compiler._name_none(compiler._expression(node))
         kind = "Ljava/lang/Object;"
     elif kind == _STRING or compiler._needs_text(kind):
@@ -960,24 +986,161 @@ def _print_value(compiler: _CallsMixin, node: ast.expr, method: str) -> None:
     compiler._instruction(f"invokevirtual {_PRINT_STREAM}/{method}({kind})V")
 
 
+def _print_str_or_default(
+    compiler: _CallsMixin, expr: ast.expr, default_literal: str
+) -> None:
+    """Print ``expr`` as ``str``, substituting ``default_literal`` for ``null``."""
+    compiler._instruction(_SYSTEM_OUT)
+    _ = compiler._expression(expr)
+    if not isinstance(expr, ast.Constant | ast.JoinedStr):
+        compiler._replace_null(f'ldc "{default_literal}"')
+    compiler._instruction(f"invokevirtual {_PRINT_STREAM}/print({_STRING})V")
+
+
+def _is_none_constant(node: ast.expr | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
 def _emit_print_call(
     compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
 ) -> str:
     _check_printed(compiler, node, types)
-    sep, end = _print_words(compiler, node)
-    if not node.args and end is None:
+    items: list[ast.expr] = [*node.args, *(kw.value for kw in node.keywords)]
+    last_impure = max(
+        (
+            index
+            for index, expr in enumerate(items)
+            if not isinstance(expr, (ast.Constant, ast.Name))
+        ),
+        default=-1,
+    )
+    any_impure_kw = any(
+        not isinstance(kw.value, (ast.Constant, ast.Name)) for kw in node.keywords
+    )
+    need_hold = last_impure >= 1 or any_impure_kw
+
+    if need_hold:
+        args_to_print: list[ast.expr] = [
+            arg if isinstance(arg, ast.Constant) else compiler._hold_value(arg)
+            for arg in node.args
+        ]
+        held_kw: dict[str, ast.expr] = {}
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                continue
+            val = keyword.value
+            if keyword.arg == "file":
+                if not isinstance(val, ast.Constant):
+                    _ = compiler._expression(val)
+                    compiler._instruction("pop")
+                continue
+            if keyword.arg == "flush":
+                if isinstance(val, ast.Constant):
+                    held_kw["flush"] = val
+                else:
+                    _ = compiler._condition_as_bool(val)
+                    held_kw["flush"] = compiler._named_temp("Z", val)
+                continue
+            if isinstance(val, ast.Constant):
+                held_kw[keyword.arg] = val
+            elif compiler._type_of(val) == "null":
+                _ = compiler._expression(val)
+                compiler._instruction("pop")
+                held_kw[keyword.arg] = ast.copy_location(ast.Constant(None), val)
+            else:
+                held_kw[keyword.arg] = compiler._hold_value(val)
+    else:
+        args_to_print = list(node.args)
+        held_kw = {
+            kw.arg: kw.value for kw in node.keywords if kw.arg is not None
+        }
+
+    sep_expr = held_kw.get("sep")
+    if sep_expr is None or _is_none_constant(sep_expr):
+        sep_expr = ast.copy_location(ast.Constant(" "), node)
+    end_expr = held_kw.get("end")
+    use_println = end_expr is None or _is_none_constant(end_expr)
+
+    if not args_to_print and use_println:
         compiler._instruction(_SYSTEM_OUT)
         compiler._instruction(f"invokevirtual {_PRINT_STREAM}/println()V")
-        return "V"
-    last = len(node.args) - 1
-    for index, argument in enumerate(node.args):
-        ends = index == last and end is None
-        _print_value(compiler, argument, "println" if ends else "print")
-        if index < last:
-            _print_value(compiler, sep, "print")
-    if end is not None:
-        _print_value(compiler, end, "print")
+    else:
+        last = len(args_to_print) - 1
+        for index, argument in enumerate(args_to_print):
+            ends = index == last and use_println
+            _print_value(compiler, argument, "println" if ends else "print")
+            if index < last:
+                _print_str_or_default(compiler, sep_expr, " ")
+        if not use_println and end_expr is not None:
+            _print_str_or_default(compiler, end_expr, "\\n")
+
+    flush_expr = held_kw.get("flush")
+    if flush_expr is not None:
+        if isinstance(flush_expr, ast.Constant):
+            if bool(flush_expr.value):
+                compiler._instruction(_SYSTEM_OUT)
+                compiler._instruction(f"invokevirtual {_PRINT_STREAM}/flush()V")
+        else:
+            _ = compiler._condition_as_bool(flush_expr)
+            skip = compiler._label("no_flush")
+            compiler._instruction(f"ifeq {skip}")
+            compiler._instruction(_SYSTEM_OUT)
+            compiler._instruction(f"invokevirtual {_PRINT_STREAM}/flush()V")
+            compiler._instruction(f"{skip}:", indented=False)
     return "V"
+
+
+def _emit_math_predicate(
+    compiler: _CallsMixin, node: ast.Call, name: str, *, emit: bool
+) -> str | None:
+    """Emit or type ``math.isinf``, ``math.isnan``, and ``math.isfinite``."""
+    kind = _MATH_PREDICATES.get(name)
+    if kind is None:
+        return None
+    _guard_builtin_keywords(compiler, node)
+    if node.keywords or _has_starred(node) or len(node.args) != 1:
+        raise compiler.error(
+            node, f"unknown method signature java/lang/Math.{name}"
+        )
+    raw = compiler._argument_type(node.args[0])
+    actual = _unboxed(raw)
+    if actual not in {"I", "J", "F", "D", "Z"}:
+        raise compiler.error(
+            node, f"unknown method signature java/lang/Math.{name}"
+        )
+    if not emit:
+        return "Z"
+    if actual == "Z":
+        _ = compiler._expression(node.args[0])
+        compiler._instruction("i2d")
+    elif raw in _UNBOXED:
+        _ = compiler._expression_as(_Number(node.args[0]), "D")
+    else:
+        _ = compiler._expression_as(node.args[0], "D")
+    if kind == "isnan":
+        compiler._instruction("invokestatic java/lang/Double/isNaN(D)Z")
+        return "Z"
+    if kind == "isinf":
+        compiler._instruction("invokestatic java/lang/Double/isInfinite(D)Z")
+        return "Z"
+    check_inf = compiler._label("finite_inf")
+    is_true = compiler._label("finite_true")
+    done = compiler._label("finite_done")
+    compiler._instruction("dup2")
+    compiler._instruction("invokestatic java/lang/Double/isNaN(D)Z")
+    compiler._instruction(f"ifeq {check_inf}")
+    compiler._instruction("pop2")
+    compiler._instruction("iconst_0")
+    compiler._instruction(f"goto {done}")
+    compiler._instruction(f"{check_inf}:", indented=False)
+    compiler._instruction("invokestatic java/lang/Double/isInfinite(D)Z")
+    compiler._instruction(f"ifeq {is_true}")
+    compiler._instruction("iconst_0")
+    compiler._instruction(f"goto {done}")
+    compiler._instruction(f"{is_true}:", indented=False)
+    compiler._instruction("iconst_1")
+    compiler._instruction(f"{done}:", indented=False)
+    return "Z"
 
 
 def _emit_builtin_op(
@@ -1036,6 +1199,8 @@ def _type_parse_builtin(
 ) -> str:
     owner, method, result = _PARSE_METHODS[name]
     if types[0] == _STRING:
+        if name in {"float", "double"}:
+            return result
         if compiler._find_method(owner, method, types, static=True) is None:
             raise compiler.error(node, f"unknown method signature {owner}.{method}")
         return result
@@ -1193,6 +1358,11 @@ class _CallsMixin(_CompilerBase):
         if name == "cast":
             _guard_builtin_keywords(self, node)
             return self._emit_cast(node)
+        imported = self.imported_functions.get(name)
+        if imported is not None and imported[0] in {"math", "java/lang/Math"}:
+            pred = _emit_math_predicate(self, node, imported[1], emit=True)
+            if pred is not None:
+                return pred
         types = self._argument_types(node)
         if name in _PARSE_METHODS:
             _guard_builtin_keywords(self, node)
@@ -1223,6 +1393,13 @@ class _CallsMixin(_CompilerBase):
         owner, method, result = _PARSE_METHODS[name]
         if types[0] == _STRING:
             _ = self._expression(node.args[0])
+            if name in {"float", "double"}:
+                self._instruction(
+                    "invokestatic py2apk/parse_float(Ljava/lang/String;)D"
+                )
+                if result == "F":
+                    self._instruction("d2f")
+                return result
             # Java does not skip the spaces around an ``int``.
             self._instruction("invokevirtual java/lang/String/trim()" + _STRING)
             self._instruction(f"invokestatic {owner}/{method}({_STRING}){result}")
@@ -1387,6 +1564,11 @@ class _CallsMixin(_CompilerBase):
             return self._cast_descriptor(node)
         if name == "anext":
             return self._type_anext_call(node)
+        imported = self.imported_functions.get(name)
+        if imported is not None and imported[0] in {"math", "java/lang/Math"}:
+            pred = _emit_math_predicate(self, node, imported[1], emit=False)
+            if pred is not None:
+                return pred
         types = self._argument_types(node)
         bound = self._static_binding(name, types, node)
         if bound is not None:
@@ -1399,6 +1581,12 @@ class _CallsMixin(_CompilerBase):
             for instruction in _UNTYPED_CASTS[target]:
                 self._instruction(instruction)
             return target
+        if target == "I" and actual in {"F", "D"}:
+            _ = self._expression(node.args[0])
+            if actual == "F":
+                self._instruction("f2d")
+            self._instruction("invokestatic py2apk/double_to_int(D)I")
+            return "I"
         opcode = _NUMERIC_CASTS.get((actual, target))
         if opcode is None:
             raise self.error(node, f"cannot convert {actual} to {target}")
@@ -1543,6 +1731,9 @@ class _CallsMixin(_CompilerBase):
         ):
             owner = self._resolve_type_name(node.func.value)
             if owner == "java/lang/Math":
+                pred = _emit_math_predicate(self, node, node.func.attr, emit=True)
+                if pred is not None:
+                    return pred
                 java_name, signature = self._math_call_signature(node, owner)
                 _emit_call_arguments(self, node, signature)
                 self._instruction(
@@ -1615,8 +1806,12 @@ class _CallsMixin(_CompilerBase):
         if signature.opcode == "invokeinterface":
             instruction += f" {len(signature.parameters) + 1}"
         self._instruction(instruction)
-        if method_name == "next" and owner in self.generator_elements:
-            return self._restore_yield_type(self.generator_elements[owner])
+        if method_name == "next":
+            if owner == "java/util/Iterator":
+                items = _items_of(receiver_type)
+                return self._restore_yield_type(items[0] if items else _OBJECT)
+            if owner in self.generator_elements:
+                return self._restore_yield_type(self.generator_elements[owner])
         return signature.result
 
     def _emit_constructor(self, owner: str, node: ast.Call) -> str:
@@ -1626,11 +1821,25 @@ class _CallsMixin(_CompilerBase):
             self._instruction("aconst_null")
             self._instruction(f"invokespecial {owner}/<init>(Ljava/lang/Object;)V")
             return _descriptor(owner)
-        signature = _bound_constructor(self, owner, node)
+        call_node = node
+        if (
+            owner in BUILTIN_CLASSES.values()
+            and owner not in _WRAPPED_EXCEPTION_SKIP
+            and len(node.args) == 1
+            and not node.keywords
+            and not _has_starred(node)
+            and self._type_of(node.args[0]) != _STRING
+        ):
+            wrapped = ast.copy_location(
+                ast.Call(node.func, [_TextOf(node.args[0])], []), node
+            )
+            if _direct_constructor(self, owner, wrapped) is not None:
+                call_node = wrapped
+        signature = _bound_constructor(self, owner, call_node)
         parameters = signature.parameters
         self._instruction(f"new {owner}")
         self._instruction("dup")
-        _emit_call_arguments(self, node, signature)
+        _emit_call_arguments(self, call_node, signature)
         self._instruction(f"invokespecial {owner}/<init>({''.join(parameters)})V")
         return _descriptor(owner)
 
@@ -1710,6 +1919,9 @@ class _CallsMixin(_CompilerBase):
         ):
             owner = self._resolve_type_name(node.func.value)
             if owner == "java/lang/Math":
+                pred = _emit_math_predicate(self, node, node.func.attr, emit=False)
+                if pred is not None:
+                    return pred
                 return self._math_call_signature(node, owner)[1].result
             signature = self._find_method(
                 owner,
@@ -1785,27 +1997,58 @@ class _CallsMixin(_CompilerBase):
         joined = _str_join_signature(self, node, arguments)
         if joined is not None:
             return joined
-        if not isinstance(node.func, ast.Attribute):
-            return None
-        func = node.func
-        if isinstance(func.value, ast.Name) and func.value.id == "self":
+        call_arg = node if (node.keywords or _has_starred(node)) else None
+        try:
+            if self._is_type_reference(node.func):
+                owner = self._resolve_type_name(node.func)
+                local = _project_constructor(self.project, owner)
+                if local is not None:
+                    return local
+                return self._find_method(
+                    owner, "<init>", arguments, static=False, call=call_arg
+                )
+            if isinstance(node.func, ast.Name):
+                bound = self._static_binding(node.func.id, arguments, call=call_arg)
+                return None if bound is None else bound[2]
+            if not isinstance(node.func, ast.Attribute):
+                return None
+            func = node.func
+            if isinstance(func.value, ast.Name) and func.value.id == "self":
+                return self._find_method(
+                    self.class_internal,
+                    func.attr,
+                    arguments,
+                    static=False,
+                    call=call_arg,
+                )
+            if self._is_type_reference(func.value):
+                owner = self._resolve_type_name(func.value)
+                found = self._find_method(
+                    owner, func.attr, arguments, static=True, call=call_arg
+                )
+                if found is not None:
+                    return found
+                if self._is_type_reference(func):
+                    nested = self._resolve_type_name(func)
+                    local = _project_constructor(self.project, nested)
+                    if local is not None:
+                        return local
+                    return self._find_method(
+                        nested, "<init>", arguments, static=False, call=call_arg
+                    )
+                return None
+            receiver = self._preview_type(func.value)
+            if receiver is None or not receiver.startswith("L"):
+                return None
             return self._find_method(
-                self.class_internal, func.attr, arguments, static=False, call=None
-            )
-        if self._is_type_reference(func.value):
-            return self._find_method(
-                self._resolve_type_name(func.value),
+                _internal_name(receiver),
                 func.attr,
                 arguments,
-                static=True,
-                call=None,
+                static=False,
+                call=call_arg,
             )
-        receiver = self._preview_type(func.value)
-        if receiver is None or not receiver.startswith("L"):
+        except JasminCompilerError:
             return None
-        return self._find_method(
-            _internal_name(receiver), func.attr, arguments, static=False, call=None
-        )
 
     def _str_method(self, node: ast.Call) -> tuple[str, str] | None:
         if not isinstance(node.func, ast.Attribute):
@@ -2162,6 +2405,15 @@ class _CallsMixin(_CompilerBase):
         if isinstance(argument, ast.Lambda) or self._is_method_reference(argument):
             self._emit_listener(argument, wanted)
             return
+        grown = _list_element(wanted)
+        if grown is not None and isinstance(argument, ast.Name):
+            local = self.locals.get(argument.id)
+            if local is not None and local[1] == _array_descriptor(grown):
+                raise self.error(
+                    argument,
+                    f"cannot pass fixed array {argument.id!r} to mutating list "
+                    f"parameter; pass list({argument.id}) to copy",
+                )
         actual = self._expression_as(argument, wanted)
         if wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS:
             self._box(actual)

@@ -499,7 +499,9 @@ def _emit_generator_wrapper(
             for argument in params
             if argument.arg in loaded
         ]
-    capture_descriptor = "".join(descriptor for _name, descriptor in captures)
+    capture_descriptor = "".join(
+        _jvm_descriptor(descriptor) for _name, descriptor in captures
+    )
     self._instruction(f"new {internal}")
     self._instruction("dup")
     for name, descriptor in captures:
@@ -620,14 +622,18 @@ class _AsyncGeneratorSupportMixin(_CompilerBase):
             '.field private "$closing" Z',
         ]
         for name, descriptor in fields:
-            lines.append(f".field private {json.dumps(name)} {descriptor}")
+            lines.append(
+                f".field private {json.dumps(name)} {_jvm_descriptor(descriptor)}"
+            )
         lines.append("")
         init_locals = 1
         init_slot = 1
         for _name, descriptor in captures:
             init_locals = init_slot + (2 if descriptor in {"D", "J"} else 1)
             init_slot += 2 if descriptor in {"D", "J"} else 1
-        capture_descriptor = "".join(descriptor for _name, descriptor in captures)
+        capture_descriptor = "".join(
+            _jvm_descriptor(descriptor) for _name, descriptor in captures
+        )
         lines.extend(
             (
                 f".method public <init>({capture_descriptor})V",
@@ -650,7 +656,9 @@ class _AsyncGeneratorSupportMixin(_CompilerBase):
         for name, descriptor in captures:
             lines.append("    aload_0")
             lines.append(f"    {self._load_opcode(descriptor)} {init_slot}")
-            lines.append(f"    putfield {internal}/{name} {descriptor}")
+            lines.append(
+                f"    putfield {internal}/{name} {_jvm_descriptor(descriptor)}"
+            )
             init_slot += 2 if descriptor in {"D", "J"} else 1
         lines.extend(("    return", ".end method", ""))
         lines.extend(
@@ -903,7 +911,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         try:
             for name, descriptor in captures:
                 self._instruction("aload_0")
-                self._instruction(f"getfield {internal}/{name} {descriptor}")
+                self._instruction(
+                    f"getfield {internal}/{name} {_jvm_descriptor(descriptor)}"
+                )
                 self._instruction(
                     f"{self._store_opcode(descriptor)} {self.locals[name][0]}"
                 )
@@ -957,10 +967,14 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             "",
         ]
         for name, descriptor in captures:
-            lines.append(f".field private {json.dumps(name)} {descriptor}")
+            lines.append(
+                f".field private {json.dumps(name)} {_jvm_descriptor(descriptor)}"
+            )
         if captures:
             lines.append("")
-        capture_descriptor = "".join(descriptor for _name, descriptor in captures)
+        capture_descriptor = "".join(
+            _jvm_descriptor(descriptor) for _name, descriptor in captures
+        )
         init_slot = 1
         init_locals = 1
         for _name, descriptor in captures:
@@ -979,7 +993,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         for name, descriptor in captures:
             lines.append("    aload_0")
             lines.append(f"    {self._load_opcode(descriptor)} {init_slot}")
-            lines.append(f"    putfield {internal}/{name} {descriptor}")
+            lines.append(
+                f"    putfield {internal}/{name} {_jvm_descriptor(descriptor)}"
+            )
             init_slot += 2 if descriptor in {"D", "J"} else 1
         lines.extend(("    return", ".end method", ""))
         throwable = "Ljava/lang/Throwable;"
@@ -1086,9 +1102,30 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         try:
             load_mark = len(self.instructions)
             self._emit_generator_dispatch(internal, start_label)
+            body_start = self._label("genbody")
+            body_end = self._label("genbodyend")
+            stop_err = self._label("genstoperr")
+            self._instruction(f"{body_start}:", indented=False)
             self._classify_lists(node)
             self._statements(node.body)
             self._instruction(f"goto {self.generator_exhausted}")
+            self._instruction(f"{body_end}:", indented=False)
+            self._instruction(f"{stop_err}:", indented=False)
+            self._instruction("pop")
+            self._instruction("aload_0")
+            self._emit_int(-1)
+            self._instruction(f"putfield {internal}/$state I")
+            self._instruction("new java/lang/RuntimeException")
+            self._instruction("dup")
+            self._instruction('ldc "generator raised StopIteration"')
+            self._instruction(
+                "invokespecial java/lang/RuntimeException/<init>(Ljava/lang/String;)V"
+            )
+            self._instruction("athrow")
+            self._instruction(
+                f".catch java/util/NoSuchElementException from {body_start} to {body_end} using {stop_err}",
+                indented=False,
+            )
             self._instruction(f"{self.generator_exhausted}:", indented=False)
             self._emit_generator_stop()
             spill_lines = self._spill_generator_fields()
@@ -1147,14 +1184,18 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             '.field private "$closing" Z',
         ]
         for name, descriptor in fields:
-            lines.append(f".field private {json.dumps(name)} {descriptor}")
+            lines.append(
+                f".field private {json.dumps(name)} {_jvm_descriptor(descriptor)}"
+            )
         lines.append("")
         init_locals = 1
         init_slot = 1
         for _name, descriptor in captures:
             init_locals = init_slot + (2 if descriptor in {"D", "J"} else 1)
             init_slot += 2 if descriptor in {"D", "J"} else 1
-        capture_descriptor = "".join(descriptor for _name, descriptor in captures)
+        capture_descriptor = "".join(
+            _jvm_descriptor(descriptor) for _name, descriptor in captures
+        )
         lines.extend(
             (
                 f".method public <init>({capture_descriptor})V",
@@ -1171,7 +1212,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         for name, descriptor in captures:
             lines.append("    aload_0")
             lines.append(f"    {self._load_opcode(descriptor)} {init_slot}")
-            lines.append(f"    putfield {internal}/{name} {descriptor}")
+            lines.append(
+                f"    putfield {internal}/{name} {_jvm_descriptor(descriptor)}"
+            )
             init_slot += 2 if descriptor in {"D", "J"} else 1
         lines.extend(("    return", ".end method", ""))
         lines.extend(
@@ -1290,7 +1333,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             name, descriptor = self.generator_fields[slot]
             lines.append("    aload_0")
             lines.append(f"    {self._load_opcode(descriptor)} {slot}")
-            lines.append(f"    putfield {self.generator_internal}/{name} {descriptor}")
+            lines.append(
+                f"    putfield {self.generator_internal}/{name} {_jvm_descriptor(descriptor)}"
+            )
         return lines
 
     def _reload_generator_fields(self) -> list[str]:
@@ -1300,7 +1345,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         for slot in sorted(self.generator_fields):
             name, descriptor = self.generator_fields[slot]
             lines.append("    aload_0")
-            lines.append(f"    getfield {self.generator_internal}/{name} {descriptor}")
+            lines.append(
+                f"    getfield {self.generator_internal}/{name} {_jvm_descriptor(descriptor)}"
+            )
             lines.append(f"    {self._store_opcode(descriptor)} {slot}")
         return lines
 

@@ -34,7 +34,14 @@ from Py2APK.compiler_j.indexer import (
     _index_class,
     _indexed_module_name,
 )
-from Py2APK.compiler_j.infer import InferredField, method_kind
+from Py2APK.compiler_j.infer import (
+    InferredField,
+    compute_promoted_list_params,
+    has_promoted_list_return,
+    method_kind,
+    promote_list_annotation,
+    promoted_list_params_of,
+)
 from Py2APK.compiler_j.passes.call_forms import (
     all_parameters,
     collect_module_constants,
@@ -228,6 +235,7 @@ class _ModuleBaseMixin(_CompilerBase):
         regular, posonly_count, kwonly_count = regular_parameters(
             node.args, has_self=has_self
         )
+        promoted = promoted_list_params_of(node)
         reg_params: list[str] = []
         reg_names: list[str] = []
         for argument in regular:
@@ -235,7 +243,12 @@ class _ModuleBaseMixin(_CompilerBase):
                 raise self.error(
                     argument, f"parameter {argument.arg!r} requires a type annotation"
                 )
-            reg_params.append(self._annotation(argument.annotation))
+            ann = (
+                promote_list_annotation(argument.annotation)
+                if argument.arg in promoted
+                else argument.annotation
+            )
+            reg_params.append(self._annotation(ann))
             reg_names.append(argument.arg)
         params = list(reg_params)
         names = list(reg_names)
@@ -272,9 +285,14 @@ class _ModuleBaseMixin(_CompilerBase):
             constants=getattr(self, "_module_constants", None),
             allow_non_literal=True,
         )
+        ret_ann = (
+            promote_list_annotation(node.returns)
+            if has_promoted_list_return(node)
+            else node.returns
+        )
         return _MethodSignature(
             tuple(params),
-            self._annotation(node.returns),
+            self._annotation(ret_ann),
             opcode=opcode,
             owner=owner,
             parameter_names=tuple(names),
@@ -866,8 +884,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         descriptor = _constant_annotation_descriptor(statement.annotation)
         if descriptor is None:
             return None
+        resolved_value = self._resolve_math_const(statement.value)
         literal = _module_constant_literal(
-            statement.value, descriptor, self._module_constants
+            resolved_value, descriptor, self._module_constants
         )
         if literal is not None:
             return statement.target.id, descriptor, literal, True
@@ -1010,6 +1029,18 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.tree
         )
         classes, functions, constants = self._collect_module_members()
+        mod_stem = (
+            self.source.parent.name
+            if self.source.name == "__init__.py"
+            else self.source.stem
+        )
+        compute_promoted_list_params(
+            self.tree,
+            project=self.project,
+            catalog=self.catalog,
+            owner="/".join(filter(None, (self.package, mod_stem))),
+            imports=self.imports,
+        )
         has_module = bool(functions or constants)
         if len(classes) == 1 and not has_module:
             self._compile_class(classes[0])
@@ -1356,12 +1387,49 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 "AsyncIterable, and Callable are supported",
             )
 
+    def _resolve_math_const(self, expr: ast.expr) -> ast.expr:
+        """Resolve imported or aliased math float constants to ``ast.Constant``."""
+        math_values = {
+            "pi": math.pi,
+            "e": math.e,
+            "tau": math.tau,
+            "inf": math.inf,
+            "nan": math.nan,
+        }
+        target = expr.operand if (
+            isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub)
+        ) else expr
+        negate = target is not expr
+        value: float | None = None
+        if isinstance(target, ast.Name) and target.id in self._math_constants:
+            value = self._math_constants[target.id]
+        elif (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and self.imports.get(target.value.id) == "java/lang/Math"
+            and target.attr in math_values
+        ):
+            value = math_values[target.attr]
+        if value is None:
+            return expr
+        return ast.copy_location(ast.Constant(-value if negate else value), expr)
+
     def _bind_math_from_import(self, node: ast.ImportFrom) -> None:
-        math_constants = {"pi": math.pi, "e": math.e, "tau": math.tau}
+        math_constants = {
+            "pi": math.pi,
+            "e": math.e,
+            "tau": math.tau,
+            "inf": math.inf,
+            "nan": math.nan,
+        }
+        math_predicates = {"isinf", "isnan", "isfinite"}
         for alias in node.names:
             local = alias.asname or alias.name
             if alias.name in math_constants:
                 self._math_constants[local] = math_constants[alias.name]
+                continue
+            if alias.name in math_predicates:
+                self.imported_functions[local] = ("math", alias.name)
                 continue
             row = math_method(alias.name)
             if row is None:
@@ -1756,6 +1824,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 )
             self.fields[name] = descriptor
             return seen_default
+        resolved = self._resolve_math_const(item.value)
+        if resolved is not item.value:
+            item = copy.copy(item)
+            item.value = resolved
         default = _field_default(item, descriptor)
         if default is None:
             raise self.error(item.value, _dataclass_default_message(name))

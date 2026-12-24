@@ -199,7 +199,7 @@ _REFLECT_METHODS = (
 _CONTAINER_METHODS = (
     *_rows("java/util/Arrays", "invokestatic", f"copyOfRange([BII)[B copyOfRange([{_ANY}II)[{_ANY}"),
     *_rows("java/lang/Object", "invokevirtual", f"getClass()Ljava/lang/Class; equals({_ANY})Z toString(){_STRING}"),
-    *_rows("java/lang/Class", "invokevirtual", "isArray()Z getComponentType()Ljava/lang/Class;"),
+    *_rows("java/lang/Class", "invokevirtual", f"isArray()Z getComponentType()Ljava/lang/Class; getName(){_STRING}"),
     *_rows("java/lang/reflect/Array", "invokestatic", f"getLength({_ANY})I get({_ANY}I){_ANY}"),
     *_rows("java/lang/Number", "invokevirtual", "doubleValue()D intValue()I"),
     *_rows("java/lang/Integer", "invokevirtual", "intValue()I"),
@@ -253,6 +253,7 @@ _CONTAINER_METHODS = (
     *_rows("java/util/LinkedHashSet", "invokevirtual", f"addAll({_COLLECTION})Z"),
     *_rows("java/util/HashSet", "invokespecial", "<init>()V"),
     *_rows("java/util/HashSet", "invokevirtual", f"add({_ANY})Z size()I"),
+    *_rows("java/util/Set", "invokeinterface", f"size()I containsAll({_COLLECTION})Z"),
 )
 
 _TLS = "javax/net/ssl"
@@ -286,7 +287,12 @@ _NETWORK_METHODS = (
     *_rows("java/lang/Float", "invokevirtual", "floatValue()F"),
     *_rows("java/util/ArrayList", "invokevirtual", f"set(I{_ANY}){_ANY}"),
     *_rows("java/lang/Integer", "invokestatic", f"valueOf({_STRING})Ljava/lang/Integer;"),
-    *_rows("java/lang/Long", "invokestatic", f"toString(J){_STRING}"),
+    *_rows(
+        "java/lang/Long",
+        "invokestatic",
+        f"toString(J){_STRING} toBinaryString(J){_STRING} "
+        f"toOctalString(J){_STRING} toHexString(J){_STRING}",
+    ),
     *_rows(
         "java/lang/String",
         "invokevirtual",
@@ -395,6 +401,12 @@ _RUNTIME_FIELDS = (
     ("java/lang/System", "err", "Ljava/io/PrintStream;", 1),
     ("java/util/Locale", "ROOT", _LOCALE, 1),
     ("java/math/RoundingMode", "HALF_EVEN", _ROUNDING_MODE, 1),
+    ("java/lang/Float", "POSITIVE_INFINITY", "F", 1),
+    ("java/lang/Float", "NEGATIVE_INFINITY", "F", 1),
+    ("java/lang/Float", "NaN", "F", 1),
+    ("java/lang/Double", "POSITIVE_INFINITY", "D", 1),
+    ("java/lang/Double", "NEGATIVE_INFINITY", "D", 1),
+    ("java/lang/Double", "NaN", "D", 1),
     *_RUNTIME_REGEX_FIELDS,
 )
 
@@ -438,6 +450,8 @@ _RUNTIME_FORMAT_METHODS = (
     ("java/lang/Double", "valueOf", "D", "Ljava/lang/Double;", 1, "invokestatic"),
     ("java/lang/Double", "toString", "D", _STRING, 1, "invokestatic"),
     ("java/lang/Double", "parseDouble", _STRING, "D", 1, "invokestatic"),
+    ("java/lang/Double", "doubleValue", "", "D", 0, "invokevirtual"),
+    ("java/lang/Double", "intValue", "", "I", 0, "invokevirtual"),
     ("java/lang/Float", "toString", "F", _STRING, 1, "invokestatic"),
     ("java/lang/Math", "abs", "D", "D", 1, "invokestatic"),
 )
@@ -501,6 +515,7 @@ _RUNTIME_METHODS = (
     ("java/lang/System", "currentTimeMillis", "", "J", 1, "invokestatic"),
     ("java/io/PrintStream", "println", "Ljava/lang/Object;", "V", 0, "invokevirtual"),
     ("java/io/PrintStream", "println", _STRING, "V", 0, "invokevirtual"),
+    ("java/io/PrintStream", "flush", "", "V", 0, "invokevirtual"),
     ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
     ("java/util/ArrayList", "<init>", "", "V", 0, "invokespecial"),
     ("java/util/ArrayList", "add", "Ljava/lang/Object;", "Z", 0, "invokevirtual"),

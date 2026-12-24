@@ -5,13 +5,13 @@ Read [facts.md](facts.md) first. Do not run in parallel with
 
 ## Phase 1 — Baseline and tests first
 
-- [ ] Run `sila prime` and record the time. Run `sila recall` for `print`
+- [x] Run `sila prime` and record the time. Run `sila recall` for `print`
       evaluation order, `System.out`, and `lower_spread_print`. Run
       `ripwire . --impact=` with `--format=lines --limit=20` on
       `_emit_print_call`, `_print_value`, `_print_words`,
       `lower_spread_print`, and `is_spread_print`.
-- [ ] Run `just jasmin-snapshot` before any compiler edit.
-- [ ] Add `tests/idioms/print_eval_order.py` covering:
+- [x] Run `just jasmin-snapshot` before any compiler edit.
+- [x] Add `tests/idioms/print_eval_order.py` covering:
       - `print(1, f(2))` and `print(f(1), f(2), f(3))`
       - `sep=` evaluated once on 0, 1, and 3 args (`print(sep=s())`,
         `print(1, sep=s())`, `print(1, 2, 3, sep=s())`)
@@ -28,9 +28,9 @@ Read [facts.md](facts.md) first. Do not run in parallel with
         `flush=True`/`False`/`f()`, `file=None`
       - `print` inside a generator, lambda, loop, and `async def` with
         `await`, plus mixed types (`float`, `long`, `bool`, `None`, `bytes`).
-- [ ] Confirm the idiom matches CPython and fails on the current JVM with
+- [x] Confirm the idiom matches CPython and fails on the current JVM with
       `just test tests/test_pythonic_types.py`.
-- [ ] Add Jasmin assertions in `tests/test_print_call_and_bytes_text.py`
+- [x] Add Jasmin assertions in `tests/test_print_call_and_bytes_text.py`
       (temps stored before first `System.out`, no temps on constant/single-arg
       calls; update `test_print_rejects_unsupported_forms` so `flush=True`,
       `file=None`, `sep=None`, `end=None` become positive tests while
@@ -38,7 +38,7 @@ Read [facts.md](facts.md) first. Do not run in parallel with
 
 ## Phase 2 — Fix evaluation order and keywords
 
-- [ ] Update `_print_words` (`Py2APK/compiler_j/calls.py:923`) and
+- [x] Update `_print_words` (`Py2APK/compiler_j/calls.py:923`) and
       `_emit_print_call` (`Py2APK/compiler_j/calls.py:963`) to:
       - accept `sep` (`str | None`), `end` (`str | None`), `flush` (`bool`),
         and `file=None`
@@ -51,7 +51,7 @@ Read [facts.md](facts.md) first. Do not run in parallel with
         `"\n"` for runtime `null` `sep`/`end`; call `PrintStream/flush()V`
         when `flush` is truthy (register in `Py2APK/stdlib_cache.py` if
         needed).
-- [ ] Update `is_spread_print` (`Py2APK/compiler_j/passes/statements.py:155`)
+- [x] Update `is_spread_print` (`Py2APK/compiler_j/passes/statements.py:155`)
       to respect user-defined `print` shadowing, and update
       `lower_spread_print` (`Py2APK/compiler_j/passes/statements.py:168`) so
       plain items, starred items (including strings, dicts, tuples,
@@ -62,17 +62,17 @@ Read [facts.md](facts.md) first. Do not run in parallel with
 
 ## Phase 3 — Verification and closure
 
-- [ ] Run `just jasmin-diff`, verify only expected `print` diffs appear, and
+- [x] Run `just jasmin-diff`, verify only expected `print` diffs appear, and
       delete `.py2apk/jasmin-baseline.json`.
-- [ ] Update `docs/covered.md`, `docs/not-covered.md`, and (if pass changed)
+- [x] Update `docs/covered.md`, `docs/not-covered.md`, and (if pass changed)
       `docs/ast-passes.md`; run `ripwire . --doc-drift --legend=dict` until
       `drift="0"`.
-- [ ] Run `just check`, `just lint`, `just test tests/test_pythonic_types.py tests/test_print_call_and_bytes_text.py tests/test_ast_passes.py tests/test_cli_compile_calls.py`,
+- [x] Run `just check`, `just lint`, `just test tests/test_pythonic_types.py tests/test_print_call_and_bytes_text.py tests/test_ast_passes.py tests/test_cli_compile_calls.py`,
       and `ripwire . --quality-delta --format=lines`. Do not run
       `just full-test`.
-- [ ] Run cleanup (`sila clean --repo --dry-run` clean, no leftover temp
+- [x] Run cleanup (`sila clean --repo --dry-run` clean, no leftover temp
       files).
-- [ ] Record a `sila lesson` or `case`, run `sila facts verify`, write
+- [x] Record a `sila lesson` or `case`, run `sila facts verify`, write
       `goals/print-eval-order/evidence.md` with `## Memory Writes`
       (`sila/memory-writes/v1`) and standalone `Verdict: PASS`, run
       `sila handoff`, `sila gate`, commit under `fix:` with

@@ -28,11 +28,20 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 30
-- 🟡 **Ready to Execute (Pending)**: 12 (11 independent ⚡, 1 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
+- 🔵 **In Progress (Claimed)**: 1
 - ⛔ **Blocked on Prerequisites**: 3
 - 🟢 **Implemented**: 15 (6 verified 📜, 9 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 27 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
 - 📋 **Execution Tasks Progress**: 321/549 completed (58%)
+
+---
+
+## 🔵 In Progress (Claimed Goals)
+
+| Goal Package | Tier | Mode | Agent | Status & Note | Started |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| [`math-special-floats`](math-special-floats/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@coordinator` | in progress | 2026-12-24 12:39Z |
 
 ---
 
@@ -41,7 +50,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#21)` | - | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
-| [`math-special-floats`](math-special-floats/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#32)` | - | Support non-finite floats, Python float text, and math predicates — Emit valid Jasmin bytecode for IEEE 754 infinity and NaN constants in both 32-bi... | `/goal goals/math-special-floats/goal.md` |
 | [`print-eval-order`](print-eval-order/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#33)` | - | Match CPython print() evaluation order and keywords — Make `print()` match CPython: evaluate all positional/starred arguments and keyw... | `/goal goals/print-eval-order/goal.md` |
 | [`builtin-next`](builtin-next/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#35)` | - | Support `next()`, `iter()`, and PEP 479 generator exhaustion — Implement Python's sync `next(iterator[, default])`, `iter(iterable)`, and `iter... | `/goal goals/builtin-next/goal.md` |
 | [`set-comparisons`](set-comparisons/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#39)` | - | Support set comparison operators `<=`, `<`, `>=`, `>` — Support subset and superset comparisons (`<=`, `<`, `>=`, `>`) on typed sets, `d... | `/goal goals/set-comparisons/goal.md` |

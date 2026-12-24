@@ -12,11 +12,9 @@ from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _STRING,
     JasminCompilerError,
-    _array_descriptor,
     _descriptor,
     _internal_name,
     _jvm_descriptor,
-    _list_element,
     _literal_int,
     _MethodSignature,
 )
@@ -203,10 +201,7 @@ class _PlacesMixin(_CompilerBase):
         kind: str,
     ) -> str | None:
         """Coerce the stack value to ``field_type`` and hold wide values."""
-        element = _list_element(descriptor)
-        if element is not None and field_type == _array_descriptor(element):
-            self._emit_to_array(element)
-            descriptor = field_type
+        descriptor = self._fit_list(target, descriptor, field_type)
         descriptor = self._widen(descriptor, field_type)
         if _jvm_descriptor(descriptor) != field_type and not self._compatible(
             descriptor, field_type
@@ -476,7 +471,24 @@ class _PlacesMixin(_CompilerBase):
 
     def _chained_assign(self, targets: list[ast.expr], value: ast.expr) -> None:
         """Lower ``a = b = value``. Python evaluates ``value`` one time."""
-        held = value if isinstance(value, ast.Constant) else self._hold_value(value)
+        if isinstance(value, ast.Constant):
+            held: ast.expr = value
+        else:
+            sink = next(
+                (
+                    target.id
+                    for target in targets
+                    if isinstance(target, ast.Name)
+                    and target.id in self.mutable_lists
+                ),
+                None,
+            )
+            previous = self.list_sink
+            self.list_sink = sink
+            try:
+                held = self._hold_value(value)
+            finally:
+                self.list_sink = previous
         for target in targets:
             self._assign(target, held)
 

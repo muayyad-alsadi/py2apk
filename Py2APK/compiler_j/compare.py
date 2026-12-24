@@ -6,7 +6,7 @@ import ast
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
-from Py2APK.compiler_j.generic import _is_empty_container
+from Py2APK.compiler_j.generic import _conflict, _is_empty_container, _items_of
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _HASH_SET,
@@ -28,8 +28,39 @@ from Py2APK.compiler_j.types import (
 )
 
 _OBJECT = "Ljava/lang/Object;"
+_SET = "Ljava/util/Set;"
+_SET_TYPES = frozenset({_HASH_SET, _SET})
 _UNTYPED = "untyped"
 """Two untyped values on the stack. They can hold numbers."""
+_ORDER_ERROR = "an order needs two numbers, two str, or two sets"
+
+
+def _is_set(descriptor: str) -> bool:
+    """Return whether ``descriptor`` is a ``HashSet`` or ``java.util.Set``."""
+    return descriptor in _SET_TYPES
+
+
+def _is_empty_set(node: ast.expr) -> bool:
+    """Return whether ``node`` is an inline ``set()`` call with no arguments."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "set"
+        and not node.args
+        and not node.keywords
+    )
+
+
+def _set_element_conflict(left: str, right: str) -> bool:
+    """Return whether two typed sets have incompatible element types."""
+    left_items = _items_of(left)
+    right_items = _items_of(right)
+    if len(left_items) != 1 or len(right_items) != 1:
+        return False
+    first, second = left_items[0], right_items[0]
+    if _OBJECT in {first, second}:
+        return False
+    return first != second or _conflict(first, second)
 
 
 class _CompareMixin(_CompilerBase):
@@ -49,6 +80,12 @@ class _CompareMixin(_CompilerBase):
         ast.LtE: "if_icmpgt",
         ast.Gt: "if_icmple",
         ast.GtE: "if_icmplt",
+    }
+    _SET_HELPERS: ClassVar[dict[type[Any], str]] = {
+        ast.Lt: "set_lt",
+        ast.LtE: "set_le",
+        ast.Gt: "set_gt",
+        ast.GtE: "set_ge",
     }
 
     def _compare_value(self, node: ast.Compare) -> str:
@@ -84,12 +121,32 @@ class _CompareMixin(_CompilerBase):
     def _unary_not_type(self, node: ast.UnaryOp) -> str:
         return self._condition_type(node.operand)
 
+    def _compare_operand_type(self, node: ast.expr) -> str:
+        """Return the type of a comparison operand, treating ``set()`` as a set."""
+        if _is_empty_set(node):
+            return _HASH_SET
+        return self._type_of(node)
+
+    def _emit_compare_operand(self, node: ast.expr) -> str:
+        """Push a comparison operand, emitting inline ``set()`` as an empty HashSet."""
+        if _is_empty_set(node):
+            self._instruction(f"new {_HASH_SET_OWNER}")
+            self._instruction("dup")
+            self._instruction(f"invokespecial {_HASH_SET_OWNER}/<init>()V")
+            return _HASH_SET
+        return self._expression(node)
+
+    def _compare_number(self, node: ast.expr) -> str:
+        if _is_empty_set(node):
+            return self._emit_compare_operand(node)
+        return self._number(node)
+
     def _compare_type(self, node: ast.Compare) -> str:
         if len(node.ops) != len(node.comparators) or not node.ops:
             raise self.error(node, "only single comparisons are supported")
-        left = self._type_of(node.left)
+        left = self._compare_operand_type(node.left)
         for op, right_node in zip(node.ops, node.comparators, strict=True):
-            right = self._type_of(right_node)
+            right = self._compare_operand_type(right_node)
             self._check_compare_link(node, op, left, right)
             left = right
         return "Z"
@@ -177,11 +234,15 @@ class _CompareMixin(_CompilerBase):
         if type(op) in self._ORDERED_FALSE:
             if _OBJECT in {left, right}:
                 return
-            left, right = _unboxed(left), _unboxed(right)
-            if not (_numeric(left) and _numeric(right)) and not (
-                left == right == _STRING
+            left_u, right_u = _unboxed(left), _unboxed(right)
+            if _is_set(left_u) and _is_set(right_u):
+                if _set_element_conflict(left, right):
+                    raise self.error(node, _ORDER_ERROR)
+                return
+            if not (_numeric(left_u) and _numeric(right_u)) and not (
+                left_u == right_u == _STRING
             ):
-                raise self.error(node, "an order needs two numbers or two str")
+                raise self.error(node, _ORDER_ERROR)
             return
         if isinstance(op, ast.Eq | ast.NotEq):
             numeric = _numeric(left) and _numeric(right)
@@ -281,6 +342,7 @@ class _CompareMixin(_CompilerBase):
     ) -> None:
         """Jump to ``label`` when ``left < right`` is false. Both are on the stack."""
         opcode = self._ORDERED_FALSE[type(op)]
+        set_helper = self._SET_HELPERS[type(op)]
         if left in {"I", "Z"} and right in {"I", "Z"}:
             self._instruction(f"{opcode} {label}")
             return
@@ -290,8 +352,20 @@ class _CompareMixin(_CompilerBase):
             self._box(left)
             self._reload(right_slot, right)
             self._box(right)
-            self._instruction(f"invokestatic py2apk/order({_OBJECT}{_OBJECT})I")
-        elif left == right == _STRING:
+            self._instruction(
+                f"invokestatic py2apk/{set_helper}({_OBJECT}{_OBJECT})Z"
+            )
+            self._instruction(f"ifeq {label}")
+            return
+        if _is_set(left) and _is_set(right):
+            if _set_element_conflict(left, right):
+                raise self.error(node, _ORDER_ERROR)
+            self._instruction(
+                f"invokestatic py2apk/{set_helper}({_OBJECT}{_OBJECT})Z"
+            )
+            self._instruction(f"ifeq {label}")
+            return
+        if left == right == _STRING:
             self._instruction(f"invokevirtual java/lang/String/compareTo({_STRING})I")
         elif _numeric(left) and _numeric(right):
             target = _equality_width(left, right)
@@ -304,7 +378,7 @@ class _CompareMixin(_CompilerBase):
                 {"J": "lcmp", "F": f"fcmp{nan}", "D": f"dcmp{nan}"}[target]
             )
         else:
-            raise self.error(node, "an order needs two numbers or two str")
+            raise self.error(node, _ORDER_ERROR)
         self._instruction(f"{opcode.replace('if_icmp', 'if')} {label}")
 
     def _bool_jump_false(self, node: ast.BoolOp, label: str) -> None:
@@ -480,7 +554,7 @@ class _CompareMixin(_CompilerBase):
         """Jump to ``label`` when a chain fails. Each comparator is emitted once."""
         left_node: ast.expr = node.left
         ordered = all(type(op) in self._ORDERED_FALSE for op in node.ops)
-        push = self._number if ordered else self._expression
+        push = self._compare_number if ordered else self._emit_compare_operand
         left_desc = push(left_node)
         left_slot = self._park(left_desc)
         for op, right_node in zip(node.ops, node.comparators, strict=True):
@@ -514,9 +588,32 @@ class _CompareMixin(_CompilerBase):
         label: str,
     ) -> None:
         if type(op) in self._ORDERED_FALSE:
+            if _OBJECT in {left, right}:
+                self._reload(left_slot, left)
+                self._reload(right_slot, right)
+                self._ordered_jump(node, op, left, right, label)
+                return
             self._reload(left_slot, left)
+            left_u = self._unbox(left)
             self._reload(right_slot, right)
-            self._ordered_jump(node, op, left, right, label)
+            right_u = self._unbox(right)
+            self._ordered_jump(node, op, left_u, right_u, label)
+            return
+        if isinstance(op, ast.In | ast.NotIn):
+            self._check_contains(node, left, right)
+            left_name = self._cursor_name("chain_l")
+            right_name = self._cursor_name("chain_r")
+            self.locals[left_name] = (left_slot, left)
+            self.locals[right_name] = (right_slot, right)
+            left_ref = ast.copy_location(ast.Name(left_name, ast.Load()), left_node)
+            right_ref = ast.copy_location(ast.Name(right_name, ast.Load()), right_node)
+            try:
+                self._emit_contains(node, left_ref, right_ref)
+            finally:
+                _ = self.locals.pop(left_name, None)
+                _ = self.locals.pop(right_name, None)
+            absent = isinstance(op, ast.NotIn)
+            self._instruction(f"{'ifne' if absent else 'ifeq'} {label}")
             return
         swapped = isinstance(right_node, ast.Constant) and not isinstance(
             left_node, ast.Constant
@@ -565,11 +662,14 @@ class _CompareMixin(_CompilerBase):
         left operand is on top of the stack.
         """
         if isinstance(node.ops[0], ast.Lt | ast.LtE | ast.Gt | ast.GtE):
-            left = self._number(node.left)
-            right = self._number(node.comparators[0])
+            left = self._compare_number(node.left)
+            right = self._compare_number(node.comparators[0])
             return left, right, False
         if isinstance(node.ops[0], ast.Eq | ast.NotEq):
-            types = [self._type_of(node.left), self._type_of(node.comparators[0])]
+            types = [
+                self._compare_operand_type(node.left),
+                self._compare_operand_type(node.comparators[0]),
+            ]
             if _OBJECT in types and any(map(_numeric, types)):
                 self._emit_as(node.left, _OBJECT)
                 self._emit_as(node.comparators[0], _OBJECT)
@@ -582,11 +682,11 @@ class _CompareMixin(_CompilerBase):
         if isinstance(node.comparators[0], ast.Constant) and not isinstance(
             node.left, ast.Constant
         ):
-            right = self._expression(node.comparators[0])
-            left = self._expression(node.left)
+            right = self._emit_compare_operand(node.comparators[0])
+            left = self._emit_compare_operand(node.left)
             return left, right, True
-        left = self._expression(node.left)
-        right = self._expression(node.comparators[0])
+        left = self._emit_compare_operand(node.left)
+        right = self._emit_compare_operand(node.comparators[0])
         return left, right, False
 
     def _equality_jump(

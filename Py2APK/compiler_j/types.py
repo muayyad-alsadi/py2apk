@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -120,9 +121,9 @@ _DATACLASS_MODULE = "dataclasses"
 
 _DATACLASS_DECORATOR = "dataclasses/dataclass"
 
-_DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "Z"})
+_DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "D", "Z"})
 
-_MODULE_CONSTANT_TYPES = frozenset({_STRING, "I", "F", "Z", "[B"})
+_MODULE_CONSTANT_TYPES = frozenset({_STRING, "I", "F", "D", "Z", "[B"})
 
 _JSON_MODULE = "json"
 
@@ -222,6 +223,20 @@ def _default_literal(
     if isinstance(value, ast.UnaryOp) and isinstance(value.op, ast.USub):
         literal = value.operand
         negate = True
+    if (
+        descriptor in {"F", "D"}
+        and isinstance(literal, ast.Attribute)
+        and literal.attr in {"inf", "nan"}
+    ):
+        raw = math.inf if literal.attr == "inf" else math.nan
+        return ast.copy_location(ast.Constant(-raw if negate else raw), value), None
+    if (
+        descriptor in {"F", "D"}
+        and isinstance(literal, ast.Name)
+        and literal.id in {"inf", "nan"}
+    ):
+        raw = math.inf if literal.id == "inf" else math.nan
+        return ast.copy_location(ast.Constant(-raw if negate else raw), value), None
     if not isinstance(literal, ast.Constant):
         return None, "default parameter value must be a literal constant"
     matched, reason = _typed_literal(literal.value, descriptor, negate=negate)
@@ -730,6 +745,10 @@ def _wider_number(left: str, right: str) -> str | None:
 
 def _float_text(value: float) -> str:
     """Return ``value`` as Jasmin reads it. Jasmin rejects ``1e-07``."""
+    if not math.isfinite(value):
+        raise JasminCompilerError(
+            f"non-finite float literal {value!r} cannot use ldc"
+        )
     text = repr(value)
     return text if "." in text else text.replace("e", ".0e")
 
@@ -761,7 +780,10 @@ def _wide_literal(node: ast.expr, wanted: str) -> str | None:
     if wanted == "J" and isinstance(node.value, int):
         return str(node.value)
     if wanted == "D" and isinstance(node.value, int | float):
-        return _float_text(float(node.value))
+        value = float(node.value)
+        if not math.isfinite(value):
+            return None
+        return _float_text(value)
     return None
 
 
@@ -785,7 +807,7 @@ def _numeric(descriptor: str) -> bool:
 
 
 def _reference(descriptor: str) -> bool:
-    return descriptor == "null" or descriptor.startswith(("L", "["))
+    return descriptor == "null" or _jvm_descriptor(descriptor).startswith(("L", "["))
 
 
 def _equality_width(left: str, right: str) -> str:
@@ -871,6 +893,7 @@ class FormatSpec:
     fill_explicit: bool = False
     align: str = ""
     sign: str = ""
+    coerce_zero: bool = False
     alt: bool = False
     zero: bool = False
     width: int | None = None
@@ -1029,8 +1052,9 @@ def _parse_format_spec(
     sign = cursor.peek(0) if cursor.peek(0) in _FORMAT_SIGN else ""
     if sign:
         cursor.advance(1)
-    if cursor.peek(0) == "z":
-        raise ValueError("format spec 'z' option is not supported")
+    coerce_zero = cursor.peek(0) == "z"
+    if coerce_zero:
+        cursor.advance(1)
     alt = cursor.peek(0) == "#"
     if alt:
         cursor.advance(1)
@@ -1055,9 +1079,7 @@ def _parse_format_spec(
                 "nested format fields are only supported for width and precision"
             )
         ch = cursor.peek(0)
-        if ch == "n":
-            raise ValueError("format spec type 'n' is not supported")
-        if ch in _FORMAT_ALL_TYPES:
+        if ch == "n" or ch in _FORMAT_ALL_TYPES:
             type_code = ch
             cursor.advance(1)
     if not cursor.at_end():
@@ -1074,6 +1096,7 @@ def _parse_format_spec(
         fill_explicit=fill_explicit,
         align=align,
         sign=sign,
+        coerce_zero=coerce_zero,
         alt=alt,
         zero=zero,
         width=width,
@@ -1115,12 +1138,8 @@ def _plan_int_spec(spec: FormatSpec, descriptor: str) -> FormatPlan:
             raise ValueError("sign not allowed with integer format specifier 'c'")
         if spec.alt:
             raise ValueError("alternate form (#) not allowed with 'c'")
-        if spec.zero:
-            raise ValueError("zero padding not allowed with 'c'")
         if spec.grouping:
             raise ValueError(f"cannot specify {spec.grouping!r} with 'c'")
-        if spec.align == "=":
-            raise ValueError("'=' alignment not allowed with 'c'")
         if spec.precision is not None or spec.precision_expr is not None:
             raise ValueError("precision not allowed with 'c'")
         return FormatPlan(kind="fmt_char", spec=spec)
@@ -1142,14 +1161,15 @@ def _plan_int_spec(spec: FormatSpec, descriptor: str) -> FormatPlan:
         and spec.align in {"", ">", "<"}
         and not (spec.zero and spec.align)
     ):
+        has_width = spec.width is not None and spec.width > 0
         flags = ""
-        if spec.align == "<":
+        if spec.align == "<" and has_width:
             flags += "-"
         if spec.sign in {"+", " "}:
             flags += spec.sign
-        if spec.zero and not spec.align:
+        if spec.zero and not spec.align and has_width:
             flags += "0"
-        width_text = "" if spec.width is None else str(spec.width)
+        width_text = str(spec.width) if has_width else ""
         return FormatPlan(kind="java", java_pattern=f"%{flags}{width_text}d", spec=spec)
     return FormatPlan(kind="fmt_int", spec=spec)
 
@@ -1162,6 +1182,12 @@ def _plan_float_spec(spec: FormatSpec) -> FormatPlan:
 
 def _plan_format_spec(spec: FormatSpec, descriptor: str) -> FormatPlan:
     """Validate a parsed FormatSpec against a JVM descriptor and return a lowering plan."""
+    if (
+        spec.coerce_zero
+        or spec.type_code == "n"
+        or descriptor in {"J", "Ljava/lang/Object;"}
+    ):
+        return FormatPlan(kind="dynamic", spec=spec)
     if descriptor == _STRING:
         return _plan_str_spec(spec)
     if descriptor in {"I", "Z"}:
@@ -1294,10 +1320,12 @@ BUILTIN_CLASSES = {
     "Exception": "java/lang/Exception",
     "ValueError": "java/lang/IllegalArgumentException",
     "RuntimeError": "java/lang/RuntimeException",
+    "LookupError": "py2apk/LookupError",
     "KeyError": "py2apk/KeyError",
     "IndexError": "java/lang/IndexOutOfBoundsException",
     "TypeError": "java/lang/ClassCastException",
     "ZeroDivisionError": "java/lang/ArithmeticException",
+    "OverflowError": "java/lang/ArithmeticException",
     "NotImplementedError": "java/lang/UnsupportedOperationException",
     "AssertionError": "java/lang/AssertionError",
     "OSError": "java/io/IOException",

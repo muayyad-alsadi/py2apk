@@ -21,6 +21,7 @@ from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.types import (
     _STRING,
     JasminCompilerError,
+    _list_origin,
     _optional_descriptor,
 )
 
@@ -36,20 +37,81 @@ class _HintsMixin(_CompilerBase):
     ) -> None:
         """Find the types of the locals that need a later value."""
         self.local_hints = {}
-        unclear = get_function_facts(node).unclear_names
+        facts = get_function_facts(node)
+        origins = dict(facts.list_origins)
+        unclear_roots = {
+            _list_origin(name, origins)
+            for name in facts.unclear_names
+            if name in origins
+        }
+        unclear = set(facts.unclear_names) | {
+            name
+            for name in origins
+            if _list_origin(name, origins) in unclear_roots
+        }
         if not unclear:
             return
         body = node.body if statements is None else statements
         found: dict[str, str] = {}
+        empty_names: set[str] = set()
         with self._inner_scope():
             fixed = set(self.locals)
-            for _pass in range(2):
-                self._walk_types(body, found, fixed)
+            for _pass in range(3):
+                self._walk_types(body, found, fixed, empty_names)
+                self._propagate_alias_hints(node, origins, found, fixed, empty_names)
         self.local_hints = {
             name: kind
             for name, kind in found.items()
             if name in unclear and kind not in {_EMPTY, _UNCLEAR, "null"}
         }
+
+    def _propagate_alias_hints(
+        self,
+        node: ast.AST,
+        origins: dict[str, str],
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
+    ) -> None:
+        """Propagate empty-container hints across alias groups and reject conflicts."""
+        groups: dict[str, list[str]] = {}
+        for name in origins:
+            groups.setdefault(_list_origin(name, origins), []).append(name)
+        for members in groups.values():
+            if not any(
+                m in empty_names or found.get(m) == _EMPTY for m in members
+            ):
+                continue
+            for m in members:
+                empty_names.add(m)
+            resolved: str | None = None
+            for m in members:
+                kind = found.get(m)
+                if kind is None or kind in {_EMPTY, "null"}:
+                    continue
+                if kind == _UNCLEAR:
+                    raise self.error(
+                        node,
+                        f"conflicting inferred element types for empty container {m!r}",
+                    )
+                if resolved is None:
+                    resolved = kind
+                else:
+                    merged = self._merge_types(resolved, kind)
+                    if merged == _UNCLEAR:
+                        raise self.error(
+                            node,
+                            f"conflicting inferred element types for empty container {m!r}: "
+                            f"{resolved} and {kind}",
+                        )
+                    resolved = merged
+            if resolved is None:
+                continue
+            for m in members:
+                if m in fixed:
+                    continue
+                found[m] = resolved
+                self._declare(ast.Name(m), resolved)
 
     def _read_type(self, node: ast.expr) -> str | None:
         """Return the type of ``node``, or ``None`` when it is not known yet."""
@@ -61,11 +123,31 @@ class _HintsMixin(_CompilerBase):
             return None
 
     def _note_type(
-        self, name: str, kind: str | None, found: dict[str, str], fixed: set[str]
+        self,
+        name: str,
+        kind: str | None,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str] | None = None,
+        where: ast.AST | None = None,
     ) -> None:
         if name in fixed or kind is None or kind in {"V", "lambda"}:
             return
-        merged = self._merge_types(found.get(name), kind)
+        if kind == _EMPTY and empty_names is not None:
+            empty_names.add(name)
+        known = found.get(name)
+        merged = self._merge_types(known, kind)
+        if (
+            merged == _UNCLEAR
+            and empty_names is not None
+            and name in empty_names
+            and known not in {None, _EMPTY, _UNCLEAR, "null"}
+        ):
+            raise self.error(
+                where or ast.Pass(),
+                f"conflicting inferred element types for empty container {name!r}: "
+                f"{known} and {kind}",
+            )
         found[name] = merged
         if merged not in {_EMPTY, _UNCLEAR, "null"}:
             self._declare(ast.Name(name), merged)
@@ -87,24 +169,32 @@ class _HintsMixin(_CompilerBase):
             return _UNCLEAR
 
     def _walk_types(
-        self, statements: list[ast.stmt], found: dict[str, str], fixed: set[str]
+        self,
+        statements: list[ast.stmt],
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
     ) -> None:
         for node in statements:
             if isinstance(node, ast.Assign):
                 for target in node.targets:
-                    self._note_target(target, node.value, found, fixed)
+                    self._note_target(target, node.value, found, fixed, empty_names)
             elif isinstance(node, ast.AugAssign):
-                self._note_aug_assign(node, found, fixed)
+                self._note_aug_assign(node, found, fixed, empty_names)
             elif isinstance(node, ast.AnnAssign):
-                self._note_annotation(node, found, fixed)
+                self._note_annotation(node, found, fixed, empty_names)
             elif isinstance(node, ast.Return):
-                self._note_returned(node, found, fixed)
+                self._note_returned(node, found, fixed, empty_names)
             elif isinstance(node, ast.Expr):
-                self._note_growth(node.value, found, fixed)
-            self._walk_inner(node, found, fixed)
+                self._note_growth(node.value, found, fixed, empty_names)
+            self._walk_inner(node, found, fixed, empty_names)
 
     def _walk_inner(
-        self, node: ast.stmt, found: dict[str, str], fixed: set[str]
+        self,
+        node: ast.stmt,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
     ) -> None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             return
@@ -117,11 +207,11 @@ class _HintsMixin(_CompilerBase):
         for name in ("body", "orelse", "finalbody"):
             inner = getattr(node, name, None)
             if isinstance(inner, list):
-                self._walk_types(inner, found, fixed)
+                self._walk_types(inner, found, fixed, empty_names)
         for handler in getattr(node, "handlers", []):
-            self._walk_types(handler.body, found, fixed)
+            self._walk_types(handler.body, found, fixed, empty_names)
         for case in getattr(node, "cases", []):
-            self._walk_types(case.body, found, fixed)
+            self._walk_types(case.body, found, fixed, empty_names)
 
     def _note_target(
         self,
@@ -129,20 +219,57 @@ class _HintsMixin(_CompilerBase):
         value: ast.expr,
         found: dict[str, str],
         fixed: set[str],
+        empty_names: set[str],
     ) -> None:
         if isinstance(target, ast.Name):
             kind = self._read_type(value)
+            if kind is None and isinstance(value, ast.Name) and value.id in found:
+                kind = found[value.id]
             if kind is not None and target.id in self.mutable_lists:
                 fixed_size = kind == "[B" or _tuple_items(kind) is not None
                 element = self._sequence_element(kind) if kind else None
                 if element is not None and not fixed_size:
                     kind = _grown_list(element)
-            self._note_type(target.id, kind, found, fixed)
+            self._note_type(target.id, kind, found, fixed, empty_names, target)
+            return
+        if isinstance(target, ast.Attribute) and isinstance(value, ast.Name):
+            if value.id in empty_names or found.get(value.id) == _EMPTY:
+                field_type = self._read_type(target)
+                if field_type is not None and field_type not in {
+                    _EMPTY,
+                    _UNCLEAR,
+                    "null",
+                }:
+                    if value.id in self.mutable_lists:
+                        fixed_size = (
+                            field_type == "[B" or _tuple_items(field_type) is not None
+                        )
+                        element = (
+                            None
+                            if fixed_size
+                            else self._sequence_element(field_type)
+                        )
+                        if element is not None:
+                            field_type = _grown_list(element)
+                    self._note_type(
+                        value.id, field_type, found, fixed, empty_names, target
+                    )
             return
         if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
             key, item = self._read_type(target.slice), self._read_type(value)
-            if found.get(target.value.id) == _EMPTY and key and item:
-                self._note_type(target.value.id, _map_type(key, item), found, fixed)
+            is_empty = (
+                found.get(target.value.id) == _EMPTY
+                or target.value.id in empty_names
+            )
+            if is_empty and key and item:
+                self._note_type(
+                    target.value.id,
+                    _map_type(key, item),
+                    found,
+                    fixed,
+                    empty_names,
+                    target,
+                )
             return
         if not isinstance(target, ast.Tuple | ast.List):
             return
@@ -150,7 +277,7 @@ class _HintsMixin(_CompilerBase):
         same = isinstance(value, ast.Tuple) and len(value.elts) == len(target.elts)
         if isinstance(value, ast.Tuple) and same and not stars:
             for place, item in zip(target.elts, value.elts, strict=True):
-                self._note_target(place, item, found, fixed)
+                self._note_target(place, item, found, fixed, empty_names)
             return
         kind = self._read_type(value)
         if not kind:
@@ -160,11 +287,11 @@ class _HintsMixin(_CompilerBase):
         for index, place in enumerate(target.elts):
             if isinstance(place, ast.Starred) and isinstance(place.value, ast.Name):
                 rest = _grown_list(one) if one else None
-                self._note_type(place.value.id, rest, found, fixed)
+                self._note_type(place.value.id, rest, found, fixed, empty_names, place)
             if not isinstance(place, ast.Name):
                 continue
             known = items[index] if items and index < len(items) else one
-            self._note_type(place.id, known, found, fixed)
+            self._note_type(place.id, known, found, fixed, empty_names, place)
 
     def _iter_element(self, node: ast.expr) -> str | None:
         """Return the element type of an iterable expression, or ``None``."""
@@ -181,21 +308,35 @@ class _HintsMixin(_CompilerBase):
             return None
 
     def _note_aug_assign(
-        self, node: ast.AugAssign, found: dict[str, str], fixed: set[str]
+        self,
+        node: ast.AugAssign,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
     ) -> None:
         if not isinstance(node.target, ast.Name):
             return
         name = node.target.id
-        if isinstance(node.op, ast.Add) and found.get(name) == _EMPTY:
+        if isinstance(node.op, ast.Add) and (
+            found.get(name) == _EMPTY or name in empty_names
+        ):
             element = self._iter_element(node.value)
             if element is not None:
-                self._note_type(name, _grown_list(element), found, fixed)
+                self._note_type(
+                    name, _grown_list(element), found, fixed, empty_names, node
+                )
                 return
         value = ast.copy_location(ast.BinOp(node.target, node.op, node.value), node)
-        self._note_type(name, self._read_type(value), found, fixed)
+        self._note_type(
+            name, self._read_type(value), found, fixed, empty_names, node
+        )
 
     def _note_annotation(
-        self, node: ast.AnnAssign, found: dict[str, str], fixed: set[str]
+        self,
+        node: ast.AnnAssign,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
     ) -> None:
         if not isinstance(node.target, ast.Name):
             return
@@ -207,23 +348,33 @@ class _HintsMixin(_CompilerBase):
         element = None if fixed_size else self._sequence_element(kind)
         if element is not None and node.target.id in self.mutable_lists:
             kind = _grown_list(element)
-        self._note_type(node.target.id, kind, found, fixed)
+        self._note_type(node.target.id, kind, found, fixed, empty_names, node)
 
     def _note_returned(
-        self, node: ast.Return, found: dict[str, str], fixed: set[str]
+        self,
+        node: ast.Return,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
     ) -> None:
         value = node.value
-        if not isinstance(value, ast.Name) or found.get(value.id) != _EMPTY:
+        if not isinstance(value, ast.Name) or (
+            found.get(value.id) != _EMPTY and value.id not in empty_names
+        ):
             return
         kind = self.method_result
         fixed_size = kind == "[B" or _tuple_items(kind) is not None
         element = None if fixed_size else self._sequence_element(kind)
         if element is not None and value.id in self.mutable_lists:
             kind = _grown_list(element)
-        self._note_type(value.id, kind, found, fixed)
+        self._note_type(value.id, kind, found, fixed, empty_names, node)
 
     def _note_growth(
-        self, node: ast.expr, found: dict[str, str], fixed: set[str]
+        self,
+        node: ast.expr,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
     ) -> None:
         """Read the item type from ``items.append(value)`` and its relatives."""
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
@@ -231,18 +382,26 @@ class _HintsMixin(_CompilerBase):
         owner = node.func.value
         if not isinstance(owner, ast.Name) or not node.args:
             return
-        if owner.id in fixed or found.get(owner.id) != _EMPTY:
+        if owner.id in fixed or (
+            found.get(owner.id) != _EMPTY and owner.id not in empty_names
+        ):
             return
         name = node.func.attr
         if name == "extend":
             element = self._iter_element(node.args[-1])
             if element is not None:
-                self._note_type(owner.id, _grown_list(element), found, fixed)
+                self._note_type(
+                    owner.id, _grown_list(element), found, fixed, empty_names, node
+                )
             return
         kind = self._read_type(node.args[-1])
         if not kind or kind == "null":
             return
         if name in {"append", "insert"}:
-            self._note_type(owner.id, _grown_list(kind), found, fixed)
+            self._note_type(
+                owner.id, _grown_list(kind), found, fixed, empty_names, node
+            )
         elif name == "add":
-            self._note_type(owner.id, _set_type(kind), found, fixed)
+            self._note_type(
+                owner.id, _set_type(kind), found, fixed, empty_names, node
+            )

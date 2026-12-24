@@ -21,6 +21,16 @@ from Py2APK.compiler_j.types import (
     _MethodSignature,
 )
 
+_LOOKUP_ERROR = "py2apk/LookupError"
+_INDEX_ERROR = "java/lang/IndexOutOfBoundsException"
+
+
+def _expand_catch(catch_type: str) -> list[str]:
+    """Expand ``LookupError`` to catch both ``KeyError`` and ``IndexError``."""
+    if catch_type == _LOOKUP_ERROR:
+        return [catch_type, _INDEX_ERROR]
+    return [catch_type]
+
 
 def _proved_after(statement: ast.stmt) -> ast.expr | None:
     """Return the test that is true after ``if not <test>: <leave>``."""
@@ -176,16 +186,16 @@ class _ExceptionsMixin(_CompilerBase):
         if handler.type is None:
             return ["java/lang/Throwable"]
         if not isinstance(handler.type, ast.Tuple):
-            return [self._resolve_type_name(handler.type)]
+            return _expand_catch(self._resolve_type_name(handler.type))
         if not handler.type.elts:
             raise self.error(handler.type, "except tuple is empty")
         found: list[str] = []
         for item in handler.type.elts:
             if isinstance(item, ast.Tuple | ast.Starred):
                 raise self.error(item, "except tuple entries must be type names")
-            catch_type = self._resolve_type_name(item)
-            if catch_type not in found:
-                found.append(catch_type)
+            for catch_type in _expand_catch(self._resolve_type_name(item)):
+                if catch_type not in found:
+                    found.append(catch_type)
         return found
 
     def _emit_handler(
@@ -338,7 +348,9 @@ class _ExceptionsMixin(_CompilerBase):
         for argument in node.args:
             if not self._is_type_reference(argument):
                 raise self.error(argument, "suppress expects a type name")
-            catches.append(self._resolve_type_name(argument))
+            for catch_type in _expand_catch(self._resolve_type_name(argument)):
+                if catch_type not in catches:
+                    catches.append(catch_type)
         return catches
 
     def _with_suppress(

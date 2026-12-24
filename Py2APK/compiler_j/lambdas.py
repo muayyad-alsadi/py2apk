@@ -191,7 +191,9 @@ class _LambdasMixin(_CompilerBase):
         simple = self.class_internal.rsplit("/", 1)[-1]
         internal = f"{self.class_internal}$lambda${self.lambda_serial}"
         filename = f"{simple}$lambda${self.lambda_serial}.j"
-        descriptor = "".join(descriptor for _name, descriptor in captures)
+        descriptor = "".join(
+            _jvm_descriptor(descriptor) for _name, descriptor in captures
+        )
         self._instruction(f"new {internal}")
         self._instruction("dup")
         for name, capture_type in captures:
@@ -345,7 +347,9 @@ class _LambdasMixin(_CompilerBase):
     ) -> None:
         for name, descriptor in captures:
             self._instruction("aload_0")
-            self._instruction(f"getfield {internal}/{name} {descriptor}")
+            self._instruction(
+                f"getfield {internal}/{name} {_jvm_descriptor(descriptor)}"
+            )
             self._instruction(
                 f"{self._store_opcode(descriptor)} {body_locals[name][0]}"
             )
@@ -373,7 +377,9 @@ class _LambdasMixin(_CompilerBase):
     ) -> str:
         lines = _synthetic_preamble(source, internal, super_name, interface)
         for name, descriptor in captures:
-            lines.append(f".field private {json.dumps(name)} {descriptor}")
+            lines.append(
+                f".field private {json.dumps(name)} {_jvm_descriptor(descriptor)}"
+            )
         if captures:
             lines.append("")
         lines.extend(self._synthetic_init(internal, super_name, captures))
@@ -395,7 +401,9 @@ class _LambdasMixin(_CompilerBase):
         super_name: str,
         captures: list[tuple[str, str]],
     ) -> list[str]:
-        capture_desc = "".join(descriptor for _name, descriptor in captures)
+        capture_desc = "".join(
+            _jvm_descriptor(descriptor) for _name, descriptor in captures
+        )
         init_locals = 1 + sum(
             2 if descriptor in {"D", "J"} else 1 for _name, descriptor in captures
         )
@@ -410,7 +418,9 @@ class _LambdasMixin(_CompilerBase):
         for name, descriptor in captures:
             lines.append("    aload_0")
             lines.append(f"    {self._load_opcode(descriptor)} {init_slot}")
-            lines.append(f"    putfield {internal}/{name} {descriptor}")
+            lines.append(
+                f"    putfield {internal}/{name} {_jvm_descriptor(descriptor)}"
+            )
             init_slot += 2 if descriptor in {"D", "J"} else 1
         lines.extend(("    return", ".end method", ""))
         return lines
@@ -531,7 +541,9 @@ class _LambdasMixin(_CompilerBase):
     def _push_function_value(
         self, internal: str, captures: list[tuple[str, str]]
     ) -> None:
-        descriptor = "".join(descriptor for _name, descriptor in captures)
+        descriptor = "".join(
+            _jvm_descriptor(descriptor) for _name, descriptor in captures
+        )
         self._instruction(f"new {internal}")
         self._instruction("dup")
         for name, capture_type in captures:
@@ -695,11 +707,13 @@ _BUILTIN_CALLS = {
     "filter",
     "float",
     "int",
+    "iter",
     "len",
     "list",
     "map",
     "max",
     "min",
+    "next",
     "print",
     "range",
     "set",

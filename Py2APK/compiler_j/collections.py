@@ -20,7 +20,11 @@ from Py2APK.compiler_j.generic import (
     _tuple_items,
     _tuple_type,
 )
-from Py2APK.compiler_j.passes.facts import get_function_facts, is_field_list
+from Py2APK.compiler_j.passes.facts import (
+    FunctionFacts,
+    get_function_facts,
+    is_field_list,
+)
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
@@ -32,14 +36,52 @@ from Py2APK.compiler_j.types import (
     _LINKED_HASH_MAP_OWNER,
     _NEWARRAY,
     _OBJECT_ARRAY,
-    _STRING, _function_type, _jvm_descriptor, _parse_function_type,
+    _STRING,
     JasminCompilerError,
     _array_descriptor,
+    _function_type,
+    _internal_name,
     _is_none,
+    _jvm_descriptor,
     _list_element,
     _list_origin,
     _literal_int,
     _MethodSignature,
+    _parse_function_type,
+)
+
+_READONLY_LIST_BUILTINS = frozenset(
+    {
+        "all",
+        "any",
+        "bool",
+        "bytearray",
+        "bytes",
+        "divmod",
+        "enumerate",
+        "filter",
+        "hash",
+        "id",
+        "isinstance",
+        "iter",
+        "len",
+        "list",
+        "map",
+        "max",
+        "min",
+        "next",
+        "print",
+        "range",
+        "repr",
+        "reversed",
+        "set",
+        "sorted",
+        "str",
+        "sum",
+        "tuple",
+        "type",
+        "zip",
+    }
 )
 
 
@@ -280,10 +322,34 @@ class _CollectionsMixin(_CompilerBase):
         self._instruction(f"invokevirtual {_ARRAY_LIST_OWNER}/get(I)Ljava/lang/Object;")
         return self._restore_yield_type(element)
 
+    def _reject_grown_subscript_store(
+        self, target: ast.Subscript, value: ast.expr
+    ) -> None:
+        """Refuse storing a grown ArrayList local into a fixed-array slot."""
+        if not isinstance(value, ast.Name):
+            return
+        val_type = self._type_of(value)
+        elem = _list_element(val_type)
+        if elem is None:
+            return
+        container = self._type_of(target.value)
+        expected: str | None = None
+        if self._is_map(container):
+            _, expected = _map_items(container)
+        else:
+            expected = self._sequence_element(container)
+        if expected == _array_descriptor(elem):
+            raise self.error(
+                target,
+                "cannot store a growing list in a subscript item; "
+                "inner lists are stored as fixed arrays and would copy instead of aliasing",
+            )
+
     def _subscript_store(self, target: ast.Subscript, value: ast.expr) -> None:
         if isinstance(target.slice, ast.Slice):
             self._slice_store(target, target.slice, value)
             return
+        self._reject_grown_subscript_store(target, value)
         if self._dict_store(target, value):
             return
         sequence = self._type_of(target.value)
@@ -988,6 +1054,9 @@ class _CollectionsMixin(_CompilerBase):
             and _list_origin(name, origins) not in tuples
         }
         self._hint_locals(node, statements)
+        self._reject_java_arrays_to_mutating_params(
+            body, facts, origins, literals
+        )
 
     def _tuple_locals(
         self,
@@ -1044,6 +1113,143 @@ class _CollectionsMixin(_CompilerBase):
             changed = len(tuples) != before
         return tuples
 
+    def _constructor_sig_for(self, owner: str) -> _MethodSignature | None:
+        target = self.project.get(owner)
+        if target is None:
+            return None
+        return _MethodSignature(
+            parameters=target.constructor,
+            result="V",
+            opcode="invokespecial",
+            owner=owner,
+            parameter_names=target.constructor_names,
+            parameter_defaults=target.constructor_defaults,
+            posonly_count=target.constructor_posonly_count,
+            kwonly_count=target.constructor_kwonly_count,
+            vararg=target.constructor_vararg,
+            kwarg=target.constructor_kwarg,
+            default_fields=target.constructor_default_fields,
+        )
+
+    def _project_method_sig(self, owner: str, attr: str) -> _MethodSignature | None:
+        seen: set[str] = set()
+        current: str | None = owner
+        while current and current not in seen:
+            seen.add(current)
+            local = self.project.get(current)
+            if local is None:
+                break
+            if attr in local.methods:
+                return local.methods[attr]
+            if attr in local.reexports:
+                return self._constructor_sig_for(local.reexports[attr])
+            nested = f"{current}${attr}"
+            if nested in self.project:
+                return self._constructor_sig_for(nested)
+            current = local.base
+        return None
+
+    def _resolve_escape_signature(
+        self, call: ast.Call, pos_types: tuple[str, ...]
+    ) -> _MethodSignature | None:
+        sig = self._signature_for_call(call, pos_types)
+        if sig is not None:
+            return sig
+        if isinstance(call.func, ast.Name):
+            name = call.func.id
+            local_cls = self.project.get(self.class_internal)
+            if local_cls is not None and name in local_cls.methods:
+                return local_cls.methods[name]
+            imported_fn = self.imported_functions.get(name)
+            if imported_fn is not None:
+                return self._project_method_sig(imported_fn[0], imported_fn[1])
+            for candidate in (
+                self.imports.get(name),
+                f"{self.package}/{name}" if self.package else name,
+                f"{self.class_internal}${name}",
+            ):
+                if candidate is not None and candidate in self.project:
+                    return self._constructor_sig_for(candidate)
+            return None
+        if isinstance(call.func, ast.Attribute):
+            recv = call.func.value
+            attr = call.func.attr
+            if isinstance(recv, ast.Name) and recv.id == "self":
+                return self._project_method_sig(self.class_internal, attr)
+            if self._is_type_reference(recv):
+                return self._project_method_sig(self._resolve_type_name(recv), attr)
+            rec_type = self._preview_type(recv)
+            if rec_type is not None and rec_type.startswith("L"):
+                return self._project_method_sig(_internal_name(rec_type), attr)
+        return None
+
+    def _is_readonly_builtin_call(self, call: ast.Call) -> bool:
+        if not isinstance(call.func, ast.Name):
+            return False
+        name = call.func.id
+        if name not in _READONLY_LIST_BUILTINS or name in self.locals:
+            return False
+        local_cls = self.project.get(self.class_internal)
+        if local_cls is not None and name in local_cls.methods:
+            return False
+        return name not in self.imported_functions
+
+    def _param_desc_for_arg(
+        self,
+        signature: _MethodSignature,
+        *,
+        arg_index: int | None,
+        keyword: str | None,
+    ) -> str | None:
+        if keyword is not None:
+            if keyword in signature.parameter_names:
+                kidx = signature.parameter_names.index(keyword)
+                if kidx < len(signature.parameters):
+                    return signature.parameters[kidx]
+            return None
+        if arg_index is None:
+            return None
+        if arg_index < signature.regular_count:
+            return signature.parameters[arg_index]
+        if signature.vararg is not None:
+            return signature.vararg[1]
+        return None
+
+    def _preview_call_pos_types(
+        self,
+        call: ast.Call,
+        arg_name: str,
+        origins: dict[str, str],
+        literals: dict[str, ast.List],
+        mutable: set[str],
+    ) -> tuple[tuple[str, ...], bool]:
+        pos_types: list[str] = []
+        matched = any(
+            isinstance(kw.value, ast.Name) and kw.value.id == arg_name
+            for kw in call.keywords
+        )
+        for argument in call.args:
+            if isinstance(argument, ast.Starred):
+                if (
+                    isinstance(argument.value, ast.Name)
+                    and argument.value.id == arg_name
+                ):
+                    matched = True
+                continue
+            if isinstance(argument, ast.Name) and argument.id == arg_name:
+                matched = True
+            if isinstance(argument, ast.Name) and argument.id in origins:
+                root = _list_origin(argument.id, origins)
+                element = self._preview_list_element(literals.get(root))
+                if root in mutable or element is None:
+                    pos_types.append(_ARRAY_LIST)
+                else:
+                    pos_types.append(_array_descriptor(element))
+                continue
+            preview = self._preview_type(argument)
+            pos_types.append(preview if preview is not None else _OBJECT)
+        return tuple(pos_types), matched
+
     def _accepts_list_array(
         self,
         call: ast.Call,
@@ -1052,40 +1258,174 @@ class _CollectionsMixin(_CompilerBase):
         literals: dict[str, ast.List],
         mutable: set[str],
     ) -> bool:
-        def origin_of(name: str) -> str:
-            seen: set[str] = set()
-            while name in origins and origins[name] != name and name not in seen:
-                seen.add(name)
-                name = origins[name]
-            return name
+        if self._is_readonly_builtin_call(call):
+            return True
+        if isinstance(call.func, ast.Name) and call.func.id in self.locals:
+            return False
+        pos_types, matched = self._preview_call_pos_types(
+            call, arg_name, origins, literals, mutable
+        )
+        if not matched:
+            return False
+        signature = self._resolve_escape_signature(call, pos_types)
+        element = self._preview_list_element(
+            literals.get(_list_origin(arg_name, origins))
+        )
+        if signature is None or element is None:
+            return False
+        wanted_array = _array_descriptor(element)
+        return self._all_arg_slots_match(
+            call, arg_name, signature, wanted_array, element
+        )
 
-        types: list[str] = []
-        index = -1
+    def _all_arg_slots_match(
+        self,
+        call: ast.Call,
+        arg_name: str,
+        signature: _MethodSignature,
+        wanted_array: str,
+        element: str,
+    ) -> bool:
         for position, argument in enumerate(call.args):
-            if isinstance(argument, ast.Name) and argument.id == arg_name:
-                index = position
-            if isinstance(argument, ast.Name) and argument.id in origins:
-                root = origin_of(argument.id)
-                literal = literals.get(root)
-                element = (
-                    self._preview_list_element(literal) if literal is not None else None
+            if (
+                isinstance(argument, ast.Name)
+                and argument.id == arg_name
+                and self._param_desc_for_arg(
+                    signature, arg_index=position, keyword=None
                 )
-                if root in mutable or element is None:
-                    types.append(_ARRAY_LIST)
-                else:
-                    types.append(_array_descriptor(element))
-                continue
-            preview = self._preview_type(argument)
-            if preview is None:
+                != wanted_array
+            ):
                 return False
-            types.append(preview)
-        if index < 0:
+            if (
+                isinstance(argument, ast.Starred)
+                and isinstance(argument.value, ast.Name)
+                and argument.value.id == arg_name
+                and self._param_desc_for_arg(
+                    signature, arg_index=position, keyword=None
+                )
+                != element
+            ):
+                return False
+        return not any(
+            isinstance(kw.value, ast.Name)
+            and kw.value.id == arg_name
+            and (
+                kw.arg is None
+                or self._param_desc_for_arg(
+                    signature, arg_index=None, keyword=kw.arg
+                )
+                != wanted_array
+            )
+            for kw in call.keywords
+        )
+
+    def _reject_java_arrays_to_mutating_params(
+        self,
+        body: list[ast.stmt],
+        facts: FunctionFacts,
+        origins: dict[str, str],
+        literals: dict[str, ast.List],
+    ) -> None:
+        """Reject named real Java arrays passed to promoted ``$grown[T]`` params."""
+        for pcall in facts.param_facts.passed:
+            if pcall.starred:
+                continue
+            local_entry = self.locals.get(pcall.param)
+            if local_entry is None or pcall.param in self.list_elements:
+                continue
+            desc = local_entry[1]
+            if (
+                not desc.startswith("[")
+                or desc == "[B"
+                or _tuple_items(desc) is not None
+            ):
+                continue
+            if self._call_expects_grown_list(
+                pcall.call, arg_index=pcall.arg_index, keyword=pcall.keyword
+            ):
+                raise self.error(
+                    pcall.call,
+                    f"cannot pass Java array {pcall.param!r} to mutating list "
+                    f"parameter; pass list({pcall.param}) instead",
+                )
+        assigned_rhs: dict[str, ast.expr] = {}
+        for stmt in ast.walk(ast.Module(body=body, type_ignores=[])):
+            if isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    if isinstance(target, ast.Name):
+                        assigned_rhs[target.id] = stmt.value
+            elif (
+                isinstance(stmt, ast.AnnAssign)
+                and stmt.value is not None
+                and isinstance(stmt.target, ast.Name)
+            ):
+                assigned_rhs[stmt.target.id] = stmt.value
+        for call, arg_name in facts.list_escapes:
+            root = _list_origin(arg_name, origins)
+            if root in literals or arg_name in self.mutable_lists:
+                continue
+            if self._is_readonly_builtin_call(call):
+                continue
+            if not self._escape_expects_grown_list(call, arg_name):
+                continue
+            rhs = assigned_rhs.get(arg_name)
+            if rhs is None:
+                continue
+            try:
+                rhs_type = self._type_of(rhs)
+            except (JasminCompilerError, ValueError):
+                continue
+            if (
+                rhs_type.startswith("[")
+                and rhs_type != "[B"
+                and _tuple_items(rhs_type) is None
+                and _list_element(rhs_type) is None
+            ):
+                raise self.error(
+                    call,
+                    f"cannot pass Java array {arg_name!r} to mutating list "
+                    f"parameter; pass list({arg_name}) instead",
+                )
+
+    def _call_expects_grown_list(
+        self,
+        call: ast.Call,
+        *,
+        arg_index: int | None,
+        keyword: str | None,
+    ) -> bool:
+        if self._is_readonly_builtin_call(call):
             return False
-        signature = self._signature_for_call(call, tuple(types))
-        element = self._preview_list_element(literals.get(origin_of(arg_name)))
-        if signature is None or element is None or index >= len(signature.parameters):
+        if isinstance(call.func, ast.Name) and call.func.id in self.locals:
+            return True
+        pos_types = tuple(
+            self._preview_type(a) or _OBJECT
+            for a in call.args
+            if not isinstance(a, ast.Starred)
+        )
+        sig = self._resolve_escape_signature(call, pos_types)
+        if sig is None:
             return False
-        return signature.parameters[index] == _array_descriptor(element)
+        param_desc = self._param_desc_for_arg(
+            sig, arg_index=arg_index, keyword=keyword
+        )
+        return param_desc is not None and _list_element(param_desc) is not None
+
+    def _escape_expects_grown_list(self, call: ast.Call, arg_name: str) -> bool:
+        for idx, arg in enumerate(call.args):
+            if (
+                isinstance(arg, ast.Name)
+                and arg.id == arg_name
+                and self._call_expects_grown_list(call, arg_index=idx, keyword=None)
+            ):
+                return True
+        return any(
+            kw.arg is not None
+            and isinstance(kw.value, ast.Name)
+            and kw.value.id == arg_name
+            and self._call_expects_grown_list(call, arg_index=None, keyword=kw.arg)
+            for kw in call.keywords
+        )
 
     def _preview_list_element(self, node: ast.List | None) -> str | None:
         if node is None or not node.elts:
@@ -1118,7 +1458,11 @@ class _CollectionsMixin(_CompilerBase):
                 return "[B"
             return None
         if isinstance(node, ast.Name):
-            return self.preview_locals.get(node.id)
+            preview = self.preview_locals.get(node.id)
+            if preview is not None:
+                return preview
+            local = self.locals.get(node.id)
+            return local[1] if local is not None else None
         if isinstance(node, ast.List):
             element = self._preview_list_element(node)
             if element is None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import math
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
@@ -330,11 +331,10 @@ class _CompilerCore:
         return f"py2apk_for_{role}_{self.for_serial}"
 
     def _is_generator_type(self, descriptor: str) -> bool:
-        return (
-            descriptor.startswith("L")
-            and descriptor.endswith(";")
-            and _internal_name(descriptor) in self.generator_elements
-        )
+        if not descriptor.startswith("L") or not descriptor.endswith(";"):
+            return False
+        owner = _internal_name(descriptor)
+        return owner == "java/util/Iterator" or owner in self.generator_elements
 
     def _async_iterator_element(self, owner: str) -> str | None:
         raise NotImplementedError(owner)
@@ -452,7 +452,7 @@ class _CompilerCore:
             self._emit_int(value)
             return "I"
         if isinstance(value, float):
-            self._instruction(f"ldc {_float_text(value)}")
+            self._emit_float_const(value, "F")
             return "F"
         if isinstance(value, str):
             self._instruction(f"ldc {json.dumps(value)}")
@@ -470,6 +470,25 @@ class _CompilerCore:
             self._emit_int(byte)
             self._instruction("bastore")
         return "[B"
+
+    def _emit_float_const(self, value: float, desc: str) -> None:
+        """Emit a float or double constant, using static fields for non-finite values."""
+        if desc == "D":
+            if math.isnan(value):
+                self._instruction("getstatic java/lang/Double/NaN D")
+            elif math.isinf(value):
+                field_name = "POSITIVE_INFINITY" if value > 0 else "NEGATIVE_INFINITY"
+                self._instruction(f"getstatic java/lang/Double/{field_name} D")
+            else:
+                self._instruction(f"ldc2_w {_float_text(value)}")
+            return
+        if math.isnan(value):
+            self._instruction("getstatic java/lang/Float/NaN F")
+        elif math.isinf(value):
+            field_name = "POSITIVE_INFINITY" if value > 0 else "NEGATIVE_INFINITY"
+            self._instruction(f"getstatic java/lang/Float/{field_name} F")
+        else:
+            self._instruction(f"ldc {_float_text(value)}")
 
     def _emit_int(self, value: int) -> None:
         if -1 <= value <= 5:
@@ -502,6 +521,9 @@ class _CompilerCore:
             if held is not None:
                 return held in {element, _OBJECT}
             actual = _ARRAY_LIST
+        held = _list_element(wanted)
+        if held is not None and actual == _array_descriptor(held):
+            return True
         if actual == "null":
             return wanted not in _NUMBERS
         if actual == wanted:
@@ -679,7 +701,10 @@ class _CompilerCore:
             return self._condition_as_bool(node)
         literal = _wide_literal(node, wanted)
         if literal is not None:
-            self._instruction(f"ldc2_w {literal}")
+            if wanted == "D":
+                self._emit_float_const(float(literal), "D")
+            else:
+                self._instruction(f"ldc2_w {literal}")
             return wanted
         actual = self._widen(self._expression_expected(node, wanted), wanted)
         if wanted == _OBJECT and actual in _BOX_METHODS:

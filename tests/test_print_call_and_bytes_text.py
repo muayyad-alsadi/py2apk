@@ -133,12 +133,20 @@ class PrintCallTests(unittest.TestCase):
             (
                 "float_arg",
                 _class_source("print(ratio)", params="ratio: float"),
-                (sys_out, "invokevirtual java/io/PrintStream/println(F)V"),
+                (
+                    sys_out,
+                    "invokestatic py2apk/float_text(D)Ljava/lang/String;",
+                    "invokevirtual java/io/PrintStream/println(Ljava/lang/String;)V",
+                ),
             ),
             (
                 "double_arg",
                 _class_source("print(wide)", params="wide: double"),
-                (sys_out, "invokevirtual java/io/PrintStream/println(D)V"),
+                (
+                    sys_out,
+                    "invokestatic py2apk/float_text(D)Ljava/lang/String;",
+                    "invokevirtual java/io/PrintStream/println(Ljava/lang/String;)V",
+                ),
             ),
             (
                 "none_arg",
@@ -181,14 +189,14 @@ class PrintCallTests(unittest.TestCase):
     def test_print_rejects_unsupported_forms(self) -> None:
         cases: tuple[tuple[str, str, str], ...] = (
             (
-                "file_kw",
-                _class_source('print("a", file=None)'),
-                "print() accepts the keywords sep and end",
+                "unknown_kw",
+                _class_source('print("a", bogus=1)'),
+                "print()",
             ),
             (
-                "flush_kw",
-                _class_source('print("a", flush=True)'),
-                "print() accepts the keywords sep and end",
+                "file_non_none",
+                _class_source('print("a", file="out")'),
+                "print() file argument only supports None",
             ),
             (
                 "nested_kw",

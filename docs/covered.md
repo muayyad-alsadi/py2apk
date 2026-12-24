@@ -1357,8 +1357,35 @@ builds `Owner$cmp$N`, which implements `Comparator`, and swaps the two
 
 Pass 2 also lowers mixed `print(a, *items, b)` calls, chained
 comparisons with `in` or `not in` (such as `1 < x in items`),
-`dict((k, v) for ...)`, and `xs.extend(x for ...)`. `from math import
-pi, e, tau` binds those constants and respects local shadowing.
+`dict((k, v) for ...)`, `xs.extend(x for ...)`, `iter(x)` /
+`iter(callable, sentinel)`, and non-constant chained assignments
+(`a = b = [1]`). `from math import pi, e, tau, inf, nan, isinf, isnan,
+isfinite` binds those constants and predicates (minSdk 21 safe) and respects
+local shadowing.
+
+Additional supported forms:
+
+- Non-finite floats (`math.inf`, `math.nan`, `1e400`), Python float text
+  formatting (`float_text`), CPython-compatible `float()`/`double()` string
+  parsing, `int(nan)` (`ValueError`) and `int(inf)` (`OverflowError`), and
+  float `%`/`//` on non-finite operands.
+- `print()` evaluates positional arguments and keywords (`sep`, `end`,
+  `flush`, `file=None`) in CPython source order before writing output.
+- `next(it)` and `next(it, default)` (with eager default evaluation and
+  PEP 479 `RuntimeError` when `StopIteration` escapes a generator body).
+- `LookupError` catches both `KeyError` and `IndexError` (`except`,
+  `contextlib.suppress`, `isinstance`); `KeyError` formats 0/1/multi-arg
+  messages and `repr(e)` matches Python exception names.
+- Set subset/superset comparisons (`<=`, `<`, `>=`, `>`) on typed sets,
+  `dict.keys()`/`dict.items()` views, inline `set()`, and chained/untyped
+  comparisons.
+- Chained mutable container assignments (`a = b = [1]`, `[]`, `{}`, `set()`,
+  `self.p = self.q = [1]`) and Pass-1 fixed-point `$grown[T]` promotion for
+  mutating `list[T]` parameters (keeping read-only `list[T]` and `main(args)`
+  as zero-overhead `[T` arrays).
+- Runtime dynamic and composed format specs (`format(x, spec)`,
+  `f"{x:{spec}}"`, `"{:{}}".format(...)`, `z`, `n` in C locale) via
+  `py2apk.format_value`.
 
 ```python
 def square(n: int) -> int:

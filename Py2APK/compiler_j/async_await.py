@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import json
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
@@ -46,6 +46,12 @@ def _tuple_of(items: list[ast.Await], node: ast.AST) -> ast.Tuple:
 
 
 class _AsyncIteratorMixin(_CompilerBase):
+    if TYPE_CHECKING:
+
+        def _unify_default_type(
+            self, item_desc: str, default_desc: str, node: ast.AST
+        ) -> str: ...
+
     def _init_async_state(self, project: dict[str, LocalType]) -> None:
         self.promises: dict[str, str] = {}
         self.in_async: bool = False
@@ -433,12 +439,13 @@ class _AsyncIteratorMixin(_CompilerBase):
             if actual in _BOX_METHODS:
                 self._box(actual)
             return
-        if not self._compatible(actual, element):
-            raise self.error(
-                node, f"anext() default has type {actual}, expected {element}"
-            )
-        if element in _BOX_METHODS:
-            self._box(element)
+        unified = self._unify_default_type(element, actual, node)
+        if actual in _BOX_METHODS:
+            if unified in _BOX_METHODS and actual != unified:
+                self._widen(actual, unified)
+                self._box(unified)
+            else:
+                self._box(actual)
 
     def _type_anext_call(self, node: ast.Call) -> str:
         _ = self._resolve_anext_call(node)
@@ -743,7 +750,8 @@ class _AsyncMixin(_AsyncIteratorMixin):
         task_internal = f"{self.class_internal}$async${serial}"
         simple = self.class_internal.rsplit("/", 1)[-1]
         ctor_params = "Lpy2apk/Promise;" + "".join(
-            descriptor for _field_name, _local_name, descriptor in capture_defs
+            _jvm_descriptor(descriptor)
+            for _field_name, _local_name, descriptor in capture_defs
         )
         saved = (
             self.instructions,
@@ -900,7 +908,9 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self._classify_lists(node)
         for field_name, local_name, descriptor in capture_defs:
             self._instruction("aload_0")
-            self._instruction(f"getfield {task_internal}/{field_name} {descriptor}")
+            self._instruction(
+                f"getfield {task_internal}/{field_name} {_jvm_descriptor(descriptor)}"
+            )
             self._instruction(
                 f"{self._store_opcode(descriptor)} {self.locals[local_name][0]}"
             )
@@ -932,7 +942,9 @@ class _AsyncMixin(_AsyncIteratorMixin):
             '.field private "$promise" Lpy2apk/Promise;',
         ]
         for field_name, _local_name, descriptor in capture_defs:
-            lines.append(f".field private {json.dumps(field_name)} {descriptor}")
+            lines.append(
+                f".field private {json.dumps(field_name)} {_jvm_descriptor(descriptor)}"
+            )
         lines.append("")
         lines.extend(self._async_task_constructor(task_internal, capture_defs, ctor_params))
         lines.extend(
@@ -974,7 +986,9 @@ class _AsyncMixin(_AsyncIteratorMixin):
         for field_name, descriptor in field_rows:
             lines.append("    aload_0")
             lines.append(f"    {self._load_opcode(descriptor)} {ctor_slot}")
-            lines.append(f"    putfield {task_internal}/{field_name} {descriptor}")
+            lines.append(
+                f"    putfield {task_internal}/{field_name} {_jvm_descriptor(descriptor)}"
+            )
             ctor_slot += 2 if descriptor in {"D", "J"} else 1
         lines.extend(("    return", ".end method", ""))
         return lines

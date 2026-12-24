@@ -116,6 +116,15 @@ Attached facts:
   warnings).
 - `mutated_field_aliases`: attribute names aliased into a local and
   mutated.
+- `list_subscript_stores`: subscript targets storing list locals (used to
+  reject growing a list after storing it in a fixed-array slot).
+- `param_facts`: per-parameter list usage (`ParamListFacts`) used by
+  fixed-point `$grown[T]` parameter promotion in `infer.py`.
+
+`passes/calls.py` also holds `iter_builtin` (lowering `iter(x)` and
+`iter(callable, sentinel)`), and `passes/statements.py` holds
+`chained_assign` (lowering non-constant `a = b = v` inside functions before
+`closures_nested` and `function_facts`).
 
 Typed decisions (`_accepts_list_array` overload checks and `_walk_types`
 type inference) remain in the Jasmin writer, which stores per-body typed
