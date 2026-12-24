@@ -547,6 +547,41 @@ class TextFormatsPassTests(unittest.TestCase):
             ):
                 _ = lower(ast.parse(source))
 
+    def test_const_format_templates_idempotence_order_and_rejections(self) -> None:
+        from Py2APK.compiler_j.passes import processor_names, run_pass2
+
+        names = processor_names()
+        self.assertLess(names.index("const_template"), names.index("format_builtin"))
+
+        src = (
+            'FMT = "x={}"\n'
+            'SPEC = ">5.2f"\n'
+            "def f(n: int, v: float) -> str:\n"
+            '    return FMT.format(n) + format(v, SPEC) + f"{v:{SPEC}}"\n'
+        )
+        once = lower(ast.parse(src))
+        twice = run_pass2(ast.parse(ast.unparse(once)))
+        self.assertEqual(ast.dump(once), ast.dump(twice))
+
+        global_src = (
+            'FMT = "x={}"\n'
+            "def f(n: int) -> str:\n"
+            "    global FMT\n"
+            '    FMT = "y={}"\n'
+            "    return FMT.format(n)\n"
+        )
+        with self.assertRaises(JasminCompilerError):
+            _ = lower(ast.parse(global_src))
+
+        bad_src = (
+            'BAD = "x={"\n'
+            "def f(n: int) -> str:\n"
+            "    return BAD.format(n)\n"
+        )
+        with self.assertRaises(JasminCompilerError) as raised:
+            _ = lower(ast.parse(bad_src))
+        self.assertIn(":3:", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

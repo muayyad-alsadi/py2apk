@@ -155,6 +155,91 @@ class _PlacesMixin(_CompilerBase):
             owner = local.base or ""
         raise self.error(target, f"property {target.attr!r} has no setter")
 
+    def _property_access(
+        self, target: ast.Attribute
+    ) -> tuple[_MethodSignature, _MethodSignature] | None:
+        """Return ``(getter, setter)`` if ``target`` is a ``@property``.
+
+        Raises ``JasminCompilerError`` if ``target`` is a read-only property.
+        """
+        setter = self._property_setter(target)
+        if setter is None:
+            return None
+        seen: set[str] = set()
+        owner = self._owner_of(self._type_of(target.value))
+        while owner and owner not in seen:
+            seen.add(owner)
+            local = self.project.get(owner)
+            if local is None:
+                break
+            if target.attr in local.properties:
+                getter = self._find_method(owner, target.attr, (), static=False)
+                if getter is not None:
+                    return getter, setter
+                break
+            owner = local.base or ""
+        raise self.error(target, f"property {target.attr!r} has no getter")
+
+    def _emit_property_get(
+        self, target: ast.Attribute, getter: _MethodSignature
+    ) -> tuple[str | None, str]:
+        """Evaluate the receiver once, call ``getter``, and return ``(recv, type)``."""
+        if _is_self(target.value):
+            self._load_self()
+            self._invoke(getter, target.attr)
+            return None, getter.result
+        recv_type = self._expression(target.value)
+        recv_local = self._hold_temp(recv_type)
+        self._load_local(recv_local)
+        self._invoke(getter, target.attr)
+        return recv_local, getter.result
+
+    def _coerce_attr_value(
+        self,
+        target: ast.Attribute,
+        field_type: str,
+        descriptor: str,
+        *,
+        kind: str,
+    ) -> str | None:
+        """Coerce the stack value to ``field_type`` and hold wide values."""
+        element = _list_element(descriptor)
+        if element is not None and field_type == _array_descriptor(element):
+            self._emit_to_array(element)
+            descriptor = field_type
+        descriptor = self._widen(descriptor, field_type)
+        if _jvm_descriptor(descriptor) != field_type and not self._compatible(
+            descriptor, field_type
+        ):
+            raise self.error(
+                target, f"{kind} {target.attr!r} expects {field_type}, got {descriptor}"
+            )
+        return self._hold_temp(field_type) if field_type in {"D", "J"} else None
+
+    def _emit_property_set(
+        self,
+        target: ast.Attribute,
+        setter: _MethodSignature,
+        recv_local: str | None,
+        descriptor: str,
+    ) -> None:
+        """Store the value on the stack through ``setter`` using ``recv_local``."""
+        owner, field_type = setter.owner, setter.parameters[0]
+        held = self._coerce_attr_value(
+            target, field_type, descriptor, kind="property"
+        )
+        if recv_local is None:
+            self._load_self()
+        else:
+            self._load_local(recv_local)
+        if held is None:
+            self._instruction("swap")
+        else:
+            self._load_local(held)
+        self._instruction(
+            f"invokevirtual {owner}/$set${target.attr}{setter.descriptor}"
+        )
+
     def _field_place(self, target: ast.Attribute) -> tuple[str, str]:
         """Return the class and the type of the field that ``target`` names."""
         setter = self._property_setter(target)
@@ -177,20 +262,9 @@ class _PlacesMixin(_CompilerBase):
             owner, field_type = setter.owner, setter.parameters[0]
         else:
             owner, field_type = self._field_place(target)
-        element = _list_element(descriptor)
-        if element is not None and field_type == _array_descriptor(element):
-            self._emit_to_array(element)
-            descriptor = field_type
-        descriptor = self._widen(descriptor, field_type)
-        if _jvm_descriptor(descriptor) != field_type and not self._compatible(
-            descriptor, field_type
-        ):
-            kind = "property" if setter is not None else "field"
-            raise self.error(
-                target, f"{kind} {target.attr!r} expects {field_type}, got {descriptor}"
-            )
+        kind = "property" if setter is not None else "field"
+        held = self._coerce_attr_value(target, field_type, descriptor, kind=kind)
         # The value is already on the stack; putfield/invokevirtual need object, value.
-        held = self._hold_temp(field_type) if field_type in {"D", "J"} else None
         if _is_self(target.value):
             self._load_self()
         else:

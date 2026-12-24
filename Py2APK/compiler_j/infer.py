@@ -18,6 +18,7 @@ from Py2APK.compiler_j.generic import (
     _is_empty_container,
     is_constant_value,
 )
+from Py2APK.compiler_j.types import JasminCompilerError
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _GROW_CALLS = frozenset(
@@ -203,6 +204,9 @@ class _Reader:
         return _join(self.type_of(node.body), self.type_of(node.orelse))
 
     def _binop(self, node: ast.BinOp) -> ast.expr | None:
+        container = self._container_binop(node)
+        if container is not None:
+            return container
         left = self.type_of(node.left)
         if left is None:
             return None
@@ -214,6 +218,30 @@ class _Reader:
         if isinstance(node.op, ast.Div):
             return _named("float", node)
         return None if isinstance(node.op, ast.Pow) else _join(left, right)
+
+    def _container_binop(self, node: ast.BinOp) -> ast.expr | None:
+        if isinstance(node.op, ast.BitOr):
+            left = self.type_of(node.left)
+            right = self.type_of(node.right)
+            if _is_empty_dict(node.left) and _dict_parts(right) is not None:
+                return right
+            if _is_empty_dict(node.right) and _dict_parts(left) is not None:
+                return left
+            left_dict = _dict_parts(left)
+            right_dict = _dict_parts(right)
+            if left_dict is not None and right_dict is not None:
+                key = _join(left_dict[0], right_dict[0])
+                if key is None:
+                    return None
+                val = _join_dict_value(left_dict[1], right_dict[1], node)
+                return _subscript("dict", [key, val], node)
+        if isinstance(node.op, ast.BitOr | ast.BitAnd | ast.Sub | ast.BitXor):
+            left_set = _set_parts(self.type_of(node.left))
+            right_set = _set_parts(self.type_of(node.right))
+            if left_set is not None and right_set is not None:
+                item = _join(left_set, right_set)
+                return None if item is None else _subscript("set", [item], node)
+        return None
 
     def _same(self, node: ast.BinOp) -> ast.expr | None:
         left, right = self.type_of(node.left), self.type_of(node.right)
@@ -237,9 +265,20 @@ class _Reader:
         return None if item is None else _subscript("set", [item], node)
 
     def _dict(self, node: ast.Dict) -> ast.expr | None:
-        keys = [None if key is None else self.type_of(key) for key in node.keys]
-        key = _join_all(keys)
-        value = _join_all([self.type_of(item) for item in node.values])
+        key_types: list[ast.expr | None] = []
+        val_types: list[ast.expr | None] = []
+        for key_node, val_node in zip(node.keys, node.values, strict=True):
+            if key_node is None:
+                parts = _dict_parts(self.type_of(val_node))
+                if parts is None:
+                    return None
+                key_types.append(parts[0])
+                val_types.append(parts[1])
+                continue
+            key_types.append(self.type_of(key_node))
+            val_types.append(self.type_of(val_node))
+        key = _join_all(key_types)
+        value = _join_dict_values(val_types, node)
         if key is None or value is None:
             return None
         return _subscript("dict", [key, value], node)
@@ -479,20 +518,102 @@ def _own_nodes(body: list[ast.stmt]) -> Iterator[ast.AST]:
             pending.extend(reversed(list(ast.iter_child_nodes(node))))
 
 
+def _is_empty_dict(node: ast.expr) -> bool:
+    return _is_empty_container(node) and not isinstance(node, ast.List) and (
+        isinstance(node, ast.Dict)
+        or (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "dict"
+        )
+    )
+
+
+def _dict_parts(kind: ast.expr | None) -> tuple[ast.expr, ast.expr] | None:
+    if kind is None:
+        return None
+    parts = _subscript_parts(kind)
+    if parts is None or parts[0] != "dict" or len(parts[1]) != 2:
+        return None
+    return parts[1][0], parts[1][1]
+
+
+def _set_parts(kind: ast.expr | None) -> ast.expr | None:
+    if kind is None:
+        return None
+    parts = _subscript_parts(kind)
+    if parts is None or parts[0] != "set" or len(parts[1]) != 1:
+        return None
+    return parts[1][0]
+
+
+def _join_dict_value(
+    left: ast.expr, right: ast.expr, origin: ast.AST
+) -> ast.expr:
+    joined = _join(left, right)
+    return joined if joined is not None else _named("object", origin)
+
+
+def _join_dict_values(
+    kinds: list[ast.expr | None], origin: ast.AST
+) -> ast.expr | None:
+    if not kinds:
+        return None
+    result = kinds[0]
+    if result is None:
+        return None
+    for kind in kinds[1:]:
+        if kind is None:
+            return None
+        result = _join_dict_value(result, kind, origin)
+    return result
+
+
 def _parameters(node: _Function, known: _Known) -> _Types:
     """Return the parameter types. Write the type of a literal default."""
-    arguments = node.args.posonlyargs + node.args.args
+    reader = _Reader(known, {})
+    positional = node.args.posonlyargs + node.args.args
     defaults = node.args.defaults
     for argument, default in zip(
-        arguments[len(arguments) - len(defaults) :], defaults, strict=True
+        positional[len(positional) - len(defaults) :], defaults, strict=True
     ):
         if argument.annotation is None and not _is_none(default):
-            argument.annotation = _Reader(known, {}).type_of(default)
-    return {
+            argument.annotation = reader.type_of(default)
+    for argument, default in zip(
+        node.args.kwonlyargs, node.args.kw_defaults, strict=True
+    ):
+        if (
+            default is not None
+            and argument.annotation is None
+            and not _is_none(default)
+        ):
+            argument.annotation = reader.type_of(default)
+    types: _Types = {
         argument.arg: argument.annotation
-        for argument in arguments
+        for argument in (*positional, *node.args.kwonlyargs)
         if argument.annotation is not None
     }
+    if node.args.vararg is not None:
+        if node.args.vararg.annotation is None:
+            raise JasminCompilerError(
+                f"parameter '*{node.args.vararg.arg}' requires a type annotation"
+            )
+        types[node.args.vararg.arg] = _subscript(
+            "tuple",
+            [node.args.vararg.annotation, ast.Constant(Ellipsis)],
+            node.args.vararg,
+        )
+    if node.args.kwarg is not None:
+        if node.args.kwarg.annotation is None:
+            raise JasminCompilerError(
+                f"parameter '**{node.args.kwarg.arg}' requires a type annotation"
+            )
+        types[node.args.kwarg.arg] = _subscript(
+            "dict",
+            [_named("str", node.args.kwarg), node.args.kwarg.annotation],
+            node.args.kwarg,
+        )
+    return types
 
 
 def _bind_name(
@@ -860,8 +981,27 @@ def _complete_dataclass(node: ast.ClassDef) -> None:
 
 _ERRORS = frozenset(
     {"Exception", "BaseException", "ValueError", "RuntimeError", "KeyError"}
-    | {"IndexError", "TypeError", "OSError", "AssertionError", "NotImplementedError"}
+    | {
+        "IndexError",
+        "TypeError",
+        "OSError",
+        "AssertionError",
+        "NotImplementedError",
+        "GeneratorExit",
+    }
 )
+
+
+def _super_forward_args(args: ast.arguments) -> str:
+    parts: list[str] = []
+    positional = args.posonlyargs + args.args
+    parts.extend(item.arg for item in positional[1:])
+    if args.vararg is not None:
+        parts.append(f"*{args.vararg.arg}")
+    parts.extend(f"{item.arg}={item.arg}" for item in args.kwonlyargs)
+    if args.kwarg is not None:
+        parts.append(f"**{args.kwarg.arg}")
+    return ", ".join(parts)
 
 
 def _add_constructor(
@@ -885,11 +1025,13 @@ def _add_constructor(
         for item in getattr(classes.get(base), "body", [])
         if isinstance(item, ast.FunctionDef) and item.name == "__init__"
     ]
-    if not found or len(found[0].args.args) < 2:
+    if not found:
         return
-    names = ", ".join(item.arg for item in found[0].args.args[1:])
+    forward = _super_forward_args(found[0].args)
+    if not forward:
+        return
     made = ast.parse(
-        f"def __init__(self) -> None:\n    super().__init__({names})\n"
+        f"def __init__(self) -> None:\n    super().__init__({forward})\n"
     ).body[0]
     if not isinstance(made, ast.FunctionDef):
         return
@@ -899,33 +1041,111 @@ def _add_constructor(
     node.body.append(made)
 
 
+def _iter_scope_nodes(root: ast.AST) -> Iterator[ast.AST]:
+    """Yield AST nodes in ``root`` without entering nested defs or classes."""
+    stack: list[ast.AST] = list(reversed(list(ast.iter_child_nodes(root))))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, _Function | ast.ClassDef):
+            continue
+        yield node
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _alias_pairs(node: ast.AST) -> list[tuple[str, ast.expr]]:
+    """Return ``(local_name, rhs)`` pairs bound by ``node``."""
+    if isinstance(node, ast.Assign):
+        return [
+            (target.id, node.value)
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        ]
+    if (
+        isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.value is not None
+    ):
+        return [(node.target.id, node.value)]
+    if isinstance(node, ast.NamedExpr):
+        return [(node.target.id, node.value)]
+    return []
+
+
+def _scope_attr_aliases(nodes: list[ast.AST]) -> dict[str, set[str]]:
+    """Map local variable names in one scope to aliased attribute names."""
+    aliases: dict[str, set[str]] = {}
+    copy_edges: list[tuple[str, str]] = []
+    for node in nodes:
+        for name, value in _alias_pairs(node):
+            if isinstance(value, ast.Attribute):
+                aliases.setdefault(name, set()).add(value.attr)
+            elif isinstance(value, ast.Name):
+                copy_edges.append((name, value.id))
+    changed = True
+    while changed:
+        changed = False
+        for dst, src in copy_edges:
+            attrs = aliases.get(src)
+            if not attrs:
+                continue
+            target_attrs = aliases.setdefault(dst, set())
+            before = len(target_attrs)
+            target_attrs.update(attrs)
+            if len(target_attrs) > before:
+                changed = True
+    return aliases
+
+
+def _record_grown(
+    place: ast.expr, aliases: dict[str, set[str]], found: set[str]
+) -> None:
+    if isinstance(place, ast.Attribute):
+        found.add(place.attr)
+        return
+    if isinstance(place, ast.Name) and place.id in aliases:
+        found.update(aliases[place.id])
+
+
+def _scan_grown_scope(nodes: list[ast.AST], found: set[str]) -> None:
+    """Record grown attribute names from one scope into ``found``."""
+    aliases = _scope_attr_aliases(nodes)
+    for item in nodes:
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
+            if item.func.attr in _GROW_CALLS:
+                _record_grown(item.func.value, aliases, found)
+            continue
+        if isinstance(item, ast.AugAssign):
+            _record_grown(item.target, aliases, found)
+            continue
+        if isinstance(item, ast.Delete):
+            for target in item.targets:
+                if isinstance(target, ast.Subscript):
+                    _record_grown(target.value, aliases, found)
+            continue
+        if not isinstance(item, ast.Assign | ast.AnnAssign):
+            continue
+        if isinstance(item, ast.Assign):
+            for target in item.targets:
+                if isinstance(target, ast.Subscript) and isinstance(
+                    target.slice, ast.Slice
+                ):
+                    _record_grown(target.value, aliases, found)
+        if item.value is None or not _is_empty_container(item.value):
+            continue
+        first = item.targets[0] if isinstance(item, ast.Assign) else item.target
+        if isinstance(first, ast.Attribute):
+            found.add(first.attr)
+
+
 def _grown_fields(tree: ast.Module) -> set[str]:
     """Return the attribute names that the module uses as a growing list."""
     found: set[str] = set()
-    for item in ast.walk(tree):
-        place: ast.expr | None = None
-        if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
-            place = item.func.value if item.func.attr in _GROW_CALLS else None
-        elif isinstance(item, ast.AugAssign):
-            place = item.target
-        elif isinstance(item, ast.Delete):
-            for target in item.targets:
-                if isinstance(target, ast.Subscript):
-                    place = target.value
-        elif isinstance(item, ast.Assign | ast.AnnAssign):
-            empty = item.value is not None and _is_empty_container(item.value)
-            first = item.targets[0] if isinstance(item, ast.Assign) else item.target
-            if isinstance(item, ast.Assign):
-                for target in item.targets:
-                    if (
-                        isinstance(target, ast.Subscript)
-                        and isinstance(target.slice, ast.Slice)
-                        and isinstance(target.value, ast.Attribute)
-                    ):
-                        found.add(target.value.attr)
-            place = first if empty else None
-        if isinstance(place, ast.Attribute):
-            found.add(place.attr)
+    scopes: list[ast.AST] = [tree]
+    scopes.extend(
+        node for node in ast.walk(tree) if isinstance(node, _Function | ast.ClassDef)
+    )
+    for scope in scopes:
+        _scan_grown_scope(list(_iter_scope_nodes(scope)), found)
     return found
 
 

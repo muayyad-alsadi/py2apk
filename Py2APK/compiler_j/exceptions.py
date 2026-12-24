@@ -115,10 +115,11 @@ class _ExceptionsMixin(_CompilerBase):
             self._instruction(f"{region.start}:", indented=False)
 
     def _run_body(self, body: Callable[[], None]) -> None:
-        defined = set(self.locals)
-        mark = len(self.instructions)
-        body()
-        self._define_born(mark, defined)
+        self._stmt_depth += 1
+        try:
+            body()
+        finally:
+            self._stmt_depth -= 1
 
     def _statements(self, statements: list[ast.stmt]) -> None:
         for index, statement in enumerate(statements, 1):
@@ -137,13 +138,15 @@ class _ExceptionsMixin(_CompilerBase):
             return
         final_label = self._label("finally")
         catchall = self._label("catchall")
-        _ = self._open_region("try", lambda: self._statements(node.finalbody))
+        _ = self._open_region(
+            "try", lambda: self._run_body(lambda: self._statements(node.finalbody))
+        )
         self._run_body(lambda: self._try_except(node))
         self._close_region([("java/lang/Throwable", catchall)])
         self._instruction(f"goto {final_label}")
         self._emit_rethrow(catchall, node.finalbody)
         self._instruction(f"{final_label}:", indented=False)
-        self._statements(node.finalbody)
+        self._run_body(lambda: self._statements(node.finalbody))
 
     def _try_except(self, node: ast.Try) -> None:
         """Emit the body, the handlers, and ``else``, without ``finally``."""
@@ -166,7 +169,7 @@ class _ExceptionsMixin(_CompilerBase):
             self._emit_handler(handler, label, after, types)
         if node.orelse:
             self._instruction(f"{else_label}:", indented=False)
-            self._statements(node.orelse)
+            self._run_body(lambda: self._statements(node.orelse))
         self._instruction(f"{after}:", indented=False)
 
     def _except_types(self, handler: ast.ExceptHandler) -> list[str]:
@@ -200,7 +203,7 @@ class _ExceptionsMixin(_CompilerBase):
         _ = self.locals.pop(caught, None)
         self._keep(caught, descriptor, handler)
         self.handlers.append(caught)
-        self._statements(handler.body)
+        self._run_body(lambda: self._statements(handler.body))
         self.handlers.pop()
         _ = self.locals.pop(caught, None)
         self._instruction(f"goto {resume}")
@@ -210,7 +213,7 @@ class _ExceptionsMixin(_CompilerBase):
         caught = self._cursor_name("exc")
         self._keep(caught, "Ljava/lang/Throwable;", statements[0])
         self.handlers.append(caught)
-        self._statements(statements)
+        self._run_body(lambda: self._statements(statements))
         self.handlers.pop()
         self._load_local(caught)
         _ = self.locals.pop(caught, None)
@@ -278,10 +281,26 @@ class _ExceptionsMixin(_CompilerBase):
             raise self.error(item.context_expr, "__enter__ takes no arguments")
         self._load_local(manager)
         self._instruction(f"invokevirtual {enter.owner}/__enter__{enter.descriptor}")
+        entered_type = enter.result
+        if (
+            item.optional_vars is not None
+            and owner == "contextlib/closing"
+            and isinstance(item.context_expr, ast.Call)
+            and len(item.context_expr.args) == 1
+            and not item.context_expr.keywords
+        ):
+            arg_type = self._type_of(item.context_expr.args[0])
+            if (
+                arg_type != entered_type
+                and arg_type.startswith("L")
+                and self._compatible(arg_type, entered_type)
+            ):
+                self._instruction(f"checkcast {_internal_name(arg_type)}")
+                entered_type = arg_type
         if item.optional_vars is None:
             self._pop_result(enter.result)
         elif isinstance(item.optional_vars, ast.Name):
-            self._keep(item.optional_vars.id, enter.result, item.optional_vars)
+            self._keep(item.optional_vars.id, entered_type, item.optional_vars)
         else:
             raise self.error(item.optional_vars, "with target must be a name")
         leave = self._protocol(owner, "__exit__", item.context_expr)
@@ -346,7 +365,25 @@ class _ExceptionsMixin(_CompilerBase):
     ) -> None:
         self._validate_exit_params(method, "__exit__", node)
         self._load_local(manager)
-        if thrown is None:
+        if method.vararg is not None and method.regular_count == 0:
+            elem = method.vararg[1]
+            elem_internal = elem[1:-1] if elem.startswith("L") else "java/lang/Object"
+            self._instruction("iconst_3")
+            self._instruction(f"anewarray {elem_internal}")
+            if thrown is not None:
+                self._instruction("dup")
+                self._instruction("iconst_0")
+                self._emit_exit_arg0(elem, lambda: self._load_local(thrown), node)
+                self._instruction("aastore")
+                self._instruction("dup")
+                self._instruction("iconst_1")
+                self._load_local(thrown)
+                self._instruction("aastore")
+                self._instruction("dup")
+                self._instruction("iconst_2")
+                self._load_local(thrown)
+                self._instruction("aastore")
+        elif thrown is None:
             for _parameter in method.parameters:
                 self._instruction("aconst_null")
         else:

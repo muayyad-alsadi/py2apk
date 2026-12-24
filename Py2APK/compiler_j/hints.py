@@ -11,7 +11,6 @@ from contextlib import suppress
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.generic import (
-    _OBJECT,
     _grown_list,
     _is_empty_container,
     _map_type,
@@ -95,11 +94,7 @@ class _HintsMixin(_CompilerBase):
                 for target in node.targets:
                     self._note_target(target, node.value, found, fixed)
             elif isinstance(node, ast.AugAssign):
-                value = ast.BinOp(node.target, node.op, node.value)
-                value = ast.copy_location(value, node)
-                if isinstance(node.target, ast.Name):
-                    kind = self._read_type(value)
-                    self._note_type(node.target.id, kind, found, fixed)
+                self._note_aug_assign(node, found, fixed)
             elif isinstance(node, ast.AnnAssign):
                 self._note_annotation(node, found, fixed)
             elif isinstance(node, ast.Return):
@@ -171,6 +166,34 @@ class _HintsMixin(_CompilerBase):
             known = items[index] if items and index < len(items) else one
             self._note_type(place.id, known, found, fixed)
 
+    def _iter_element(self, node: ast.expr) -> str | None:
+        """Return the element type of an iterable expression, or ``None``."""
+        kind = self._read_type(node)
+        if not kind or kind == "null":
+            return None
+        if kind != "[B":
+            element = self._sequence_element(kind)
+            if element is not None:
+                return element
+        try:
+            return self._iterated_type(node)
+        except (JasminCompilerError, ValueError):
+            return None
+
+    def _note_aug_assign(
+        self, node: ast.AugAssign, found: dict[str, str], fixed: set[str]
+    ) -> None:
+        if not isinstance(node.target, ast.Name):
+            return
+        name = node.target.id
+        if isinstance(node.op, ast.Add) and found.get(name) == _EMPTY:
+            element = self._iter_element(node.value)
+            if element is not None:
+                self._note_type(name, _grown_list(element), found, fixed)
+                return
+        value = ast.copy_location(ast.BinOp(node.target, node.op, node.value), node)
+        self._note_type(name, self._read_type(value), found, fixed)
+
     def _note_annotation(
         self, node: ast.AnnAssign, found: dict[str, str], fixed: set[str]
     ) -> None:
@@ -180,7 +203,8 @@ class _HintsMixin(_CompilerBase):
             kind = self._annotation(node.annotation)
         except JasminCompilerError:
             return
-        element = None if kind == "[B" else self._sequence_element(kind)
+        fixed_size = kind == "[B" or _tuple_items(kind) is not None
+        element = None if fixed_size else self._sequence_element(kind)
         if element is not None and node.target.id in self.mutable_lists:
             kind = _grown_list(element)
         self._note_type(node.target.id, kind, found, fixed)
@@ -192,7 +216,8 @@ class _HintsMixin(_CompilerBase):
         if not isinstance(value, ast.Name) or found.get(value.id) != _EMPTY:
             return
         kind = self.method_result
-        element = self._sequence_element(kind)
+        fixed_size = kind == "[B" or _tuple_items(kind) is not None
+        element = None if fixed_size else self._sequence_element(kind)
         if element is not None and value.id in self.mutable_lists:
             kind = _grown_list(element)
         self._note_type(value.id, kind, found, fixed)
@@ -208,14 +233,16 @@ class _HintsMixin(_CompilerBase):
             return
         if owner.id in fixed or found.get(owner.id) != _EMPTY:
             return
+        name = node.func.attr
+        if name == "extend":
+            element = self._iter_element(node.args[-1])
+            if element is not None:
+                self._note_type(owner.id, _grown_list(element), found, fixed)
+            return
         kind = self._read_type(node.args[-1])
         if not kind or kind == "null":
             return
-        name = node.func.attr
         if name in {"append", "insert"}:
             self._note_type(owner.id, _grown_list(kind), found, fixed)
-        elif name == "extend" and self._sequence_element(kind) is not None:
-            element = self._sequence_element(kind) or _OBJECT
-            self._note_type(owner.id, _grown_list(element), found, fixed)
         elif name == "add":
             self._note_type(owner.id, _set_type(kind), found, fixed)

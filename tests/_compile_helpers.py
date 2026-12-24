@@ -449,6 +449,10 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
         ("java/util/LinkedHashMap", "get", "Ljava/lang/Object;", "Ljava/lang/Object;", 0, "invokevirtual"),
         ("java/lang/Throwable", "getMessage", "", string, 0, "invokevirtual"),
+        ("java/lang/Object", "getClass", "", "Ljava/lang/Class;", 0, "invokevirtual"),
+        ("java/lang/Class", "getMethod", f"{string}[Ljava/lang/Class;", "Ljava/lang/reflect/Method;", 0, "invokevirtual"),
+        ("java/lang/reflect/Method", "invoke", "Ljava/lang/Object;[Ljava/lang/Object;", "Ljava/lang/Object;", 0, "invokevirtual"),
+        ("java/lang/reflect/InvocationTargetException", "getCause", "", "Ljava/lang/Throwable;", 0, "invokevirtual"),
         *_format_runtime_rows(),
         ("java/util/concurrent/ExecutorService", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),
     )
@@ -456,6 +460,8 @@ def _alias_catalog(database: Path) -> None:
         "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
         (
             ("java/lang/Exception", "java/lang/Throwable", 0),
+            ("java/lang/reflect/InvocationTargetException", "java/lang/Exception", 0),
+            ("java/lang/reflect/Method", "java/lang/Object", 0),
             ("java/lang/RuntimeException", "java/lang/Exception", 0),
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
             ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),

@@ -10,7 +10,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from Py2APK.compiler_j.types import PercentPart, PercentSpec, _parse_percent_template
+from Py2APK.compiler_j.types import (
+    _STRING,
+    PercentPart,
+    PercentSpec,
+    _constant_annotation_descriptor,
+    _parse_percent_template,
+)
 
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes import Ctx
@@ -143,46 +149,287 @@ def _stmt_binds_direct(stmt: ast.stmt, name: str) -> bool:
     return False
 
 
-def _stmts_bind(stmts: list[ast.stmt], name: str) -> bool:
+def _iter_scope_stmts(stmts: list[ast.stmt]) -> Iterator[ast.stmt]:
     for stmt in stmts:
-        if _stmt_binds_direct(stmt, name):
-            return True
+        yield stmt
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         if isinstance(stmt, (ast.For, ast.AsyncFor, ast.If, ast.While)):
-            if _stmts_bind(stmt.body, name) or _stmts_bind(stmt.orelse, name):
-                return True
+            yield from _iter_scope_stmts(stmt.body)
+            yield from _iter_scope_stmts(stmt.orelse)
         elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-            if _stmts_bind(stmt.body, name):
-                return True
-        elif isinstance(stmt, ast.Try) and (
-            _stmts_bind(stmt.body, name)
-            or _stmts_bind(stmt.orelse, name)
-            or _stmts_bind(stmt.finalbody, name)
-            or any(
-                h.name == name or _stmts_bind(h.body, name) for h in stmt.handlers
-            )
-        ):
+            yield from _iter_scope_stmts(stmt.body)
+        elif isinstance(stmt, ast.Try):
+            yield from _iter_scope_stmts(stmt.body)
+            yield from _iter_scope_stmts(stmt.orelse)
+            yield from _iter_scope_stmts(stmt.finalbody)
+            for handler in stmt.handlers:
+                yield from _iter_scope_stmts(handler.body)
+
+
+def _stmts_bind(stmts: list[ast.stmt], name: str) -> bool:
+    for stmt in _iter_scope_stmts(stmts):
+        if _stmt_binds_direct(stmt, name):
+            return True
+        if isinstance(stmt, ast.Try) and any(h.name == name for h in stmt.handlers):
             return True
     return False
 
 
-def _func_binds(func: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
-    args = func.args
+def _args_bind(args: ast.arguments, name: str) -> bool:
     for param in (*args.posonlyargs, *args.args, *args.kwonlyargs):
         if param.arg == name:
             return True
     if args.vararg is not None and args.vararg.arg == name:
         return True
-    if args.kwarg is not None and args.kwarg.arg == name:
-        return True
-    return _stmts_bind(func.body, name)
+    return args.kwarg is not None and args.kwarg.arg == name
+
+
+def _func_binds(func: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+    return _args_bind(func.args, name) or _stmts_bind(func.body, name)
 
 
 def _is_shadowed(name: str, ctx: Ctx) -> bool:
     if ctx.module is not None and _stmts_bind(ctx.module.body, name):
         return True
     return any(_func_binds(func, name) for func in ctx.func_stack)
+
+
+# --- Module-constant format template and spec resolution ---
+
+_COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _stmts_declare_global(stmts: list[ast.stmt], name: str) -> bool:
+    return any(
+        isinstance(stmt, ast.Global) and name in stmt.names
+        for stmt in _iter_scope_stmts(stmts)
+    )
+
+
+def _comp_binds(
+    comp: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    field_name: str,
+    child_entry: tuple[ast.AST, str] | None,
+    name: str,
+) -> bool:
+    if field_name != "generators":
+        return any(_target_binds(gen.target, name) for gen in comp.generators)
+    if child_entry is None or not isinstance(child_entry[0], ast.comprehension):
+        return False
+    cur_gen, gen_field = child_entry
+    for gen in comp.generators:
+        if gen is cur_gen:
+            if gen_field in {"iter", "target"}:
+                return False
+            return _target_binds(gen.target, name)
+        if _target_binds(gen.target, name):
+            return True
+    return False
+
+
+def _is_const_shadowed(name: str, ctx: Ctx) -> bool:
+    parents = ctx.parents
+    if not parents:
+        for func in reversed(ctx.func_stack):
+            if _stmts_declare_global(func.body, name):
+                return False
+            if _func_binds(func, name):
+                return True
+        return False
+    for idx in range(len(parents) - 1, -1, -1):
+        owner, field_name = parents[idx]
+        if isinstance(owner, ast.Lambda):
+            if field_name == "body" and _args_bind(owner.args, name):
+                return True
+        elif isinstance(owner, _COMP_NODES):
+            child = parents[idx + 1] if idx + 1 < len(parents) else None
+            if _comp_binds(owner, field_name, child, name):
+                return True
+        elif isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if field_name != "body":
+                continue
+            if _stmts_declare_global(owner.body, name):
+                return False
+            if _func_binds(owner, name):
+                return True
+    return False
+
+
+def _is_mutable_str_global(name: str, ctx: Ctx) -> bool:
+    if name not in ctx.global_names or ctx.module is None:
+        return False
+    for stmt in ctx.module.body:
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == name
+        ):
+            return _constant_annotation_descriptor(stmt.annotation) == _STRING or (
+                isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            )
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and stmt.targets[0].id == name
+        ):
+            return isinstance(stmt.value, ast.Constant) and isinstance(
+                stmt.value.value, str
+            )
+    return False
+
+
+def _resolve_const_str(node: ast.expr, ctx: Ctx) -> str | None:
+    if not isinstance(node, ast.Name):
+        return None
+    if node.id not in ctx.str_constants:
+        return None
+    if _is_const_shadowed(node.id, ctx):
+        return None
+    return ctx.str_constants[node.id]
+
+
+def _is_mutable_str_global_ref(node: ast.expr, ctx: Ctx) -> bool:
+    if not isinstance(node, ast.Name):
+        return False
+    if not _is_mutable_str_global(node.id, ctx):
+        return False
+    return not _is_const_shadowed(node.id, ctx)
+
+
+def _const_at(value: str, origin: ast.AST) -> ast.Constant:
+    return ast.copy_location(ast.Constant(value), origin)
+
+
+def _template_name_expr(node: ast.AST, ctx: Ctx) -> ast.Name | None:
+    if isinstance(node, ast.Call):
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"format", "format_map"}
+            and isinstance(node.func.value, ast.Name)
+        ):
+            return node.func.value
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "format"
+            and len(node.args) == 2
+            and not node.keywords
+            and isinstance(node.args[1], ast.Name)
+            and not _is_shadowed("format", ctx)
+        ):
+            return node.args[1]
+        return None
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Mod)
+        and isinstance(node.left, ast.Name)
+    ):
+        return node.left
+    return None
+
+
+def _has_const_spec_piece(spec: ast.JoinedStr, ctx: Ctx) -> bool:
+    for piece in spec.values:
+        if not (
+            isinstance(piece, ast.FormattedValue)
+            and piece.conversion == -1
+            and piece.format_spec is None
+            and isinstance(piece.value, ast.Name)
+        ):
+            continue
+        if (
+            _resolve_const_str(piece.value, ctx) is not None
+            or _is_mutable_str_global_ref(piece.value, ctx)
+        ):
+            return True
+    return False
+
+
+def _resolve_or_reject_global(name_node: ast.Name, ctx: Ctx) -> ast.Constant | None:
+    value = _resolve_const_str(name_node, ctx)
+    if value is not None:
+        return _const_at(value, name_node)
+    if _is_mutable_str_global_ref(name_node, ctx):
+        ctx.error(
+            name_node,
+            f"format template {name_node.id!r} is a mutable global; "
+            "use a module constant",
+        )
+    return None
+
+
+# --- Processor 0: module-constant format templates and specs ---
+
+
+def is_const_template(node: ast.AST, ctx: Ctx) -> bool:
+    if not ctx.str_constants and not ctx.global_names:
+        return False
+    if isinstance(node, ast.FormattedValue):
+        return isinstance(node.format_spec, ast.JoinedStr) and _has_const_spec_piece(
+            node.format_spec, ctx
+        )
+    target = _template_name_expr(node, ctx)
+    if target is None:
+        return False
+    return (
+        _resolve_const_str(target, ctx) is not None
+        or _is_mutable_str_global_ref(target, ctx)
+    )
+
+
+def lower_const_template(node: ast.AST, ctx: Ctx) -> ast.AST:
+    if isinstance(node, ast.FormattedValue) and isinstance(
+        node.format_spec, ast.JoinedStr
+    ):
+        new_values: list[ast.expr] = []
+        for piece in node.format_spec.values:
+            if (
+                isinstance(piece, ast.FormattedValue)
+                and piece.conversion == -1
+                and piece.format_spec is None
+                and isinstance(piece.value, ast.Name)
+            ):
+                folded = _resolve_or_reject_global(piece.value, ctx)
+                if folded is not None:
+                    new_values.append(folded)
+                    continue
+            new_values.append(piece)
+        node.format_spec.values = new_values
+        return node
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"format", "format_map"}
+        and isinstance(node.func.value, ast.Name)
+    ):
+        folded = _resolve_or_reject_global(node.func.value, ctx)
+        if folded is not None:
+            node.func.value = folded
+        return node
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "format"
+        and len(node.args) == 2
+        and not node.keywords
+        and isinstance(node.args[1], ast.Name)
+    ):
+        folded = _resolve_or_reject_global(node.args[1], ctx)
+        if folded is not None:
+            node.args[1] = folded
+        return node
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Mod)
+        and isinstance(node.left, ast.Name)
+    ):
+        folded = _resolve_or_reject_global(node.left, ctx)
+        if folded is not None:
+            node.left = folded
+        return node
+    return node
 
 
 # --- Processor 1: format(x) and format(x, literal_spec) ---

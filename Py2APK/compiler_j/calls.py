@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 from collections.abc import Iterator
+from dataclasses import dataclass
 from itertools import chain
 from typing import Any, ClassVar
 
@@ -14,8 +15,14 @@ from Py2APK.compiler_j.generators import (
     _NULLCONTEXT,
     _SUPPRESS,
 )
-from Py2APK.compiler_j.generic import _OBJECT, _is_empty_container, _items_of
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    _is_empty_container,
+    _items_of,
+    _tuple_items,
+)
 from Py2APK.compiler_j.types import (
+    _ARRAY_STORE,
     _BOX_METHODS,
     _JSON_DUMPS,
     _JSON_OBJECT,
@@ -25,10 +32,12 @@ from Py2APK.compiler_j.types import (
     _STRING_ARRAY,
     _SUPER_INIT_PLACEMENT,
     _UNBOXED,
+    _WIDEN,
     BUILTIN_CLASSES,
     JasminCompilerError,
     LocalType,
     _converts_box,
+    _DefaultField,
     _descriptor,
     _ExcArg,
     _fits_int,
@@ -52,24 +61,63 @@ from Py2APK.compiler_j.types import (
 )
 
 
+def _is_empty_tuple(node: ast.expr) -> bool:
+    return isinstance(node, ast.Tuple) and not node.elts
+
+
+def _has_starred(node: ast.Call) -> bool:
+    return any(type(item) is ast.Starred for item in node.args)
+
+
+def _has_default(signature: _MethodSignature, name: str) -> bool:
+    return name in signature.parameter_defaults or name in signature.default_fields
+
+
+@dataclass(frozen=True)
+class _BoundCall:
+    regular: tuple[ast.expr | _DefaultField, ...]
+    varargs: tuple[ast.expr, ...] | None
+    kwargs: tuple[tuple[str | None, ast.expr], ...] | None
+    needs_eval_order: bool
+
+
+def _defaults_cover(signature: _MethodSignature, start: int, stop: int) -> bool:
+    if start >= stop:
+        return True
+    if len(signature.parameter_names) < stop:
+        return False
+    return all(
+        _has_default(signature, name)
+        for name in signature.parameter_names[start:stop]
+    )
+
+
 def _positional_compatible(
     compiler: _CompilerBase,
     signature: _MethodSignature,
     arguments: tuple[str, ...],
 ) -> bool:
-    if len(arguments) > len(signature.parameters):
+    pos_count = signature.positional_count
+    if len(arguments) > pos_count and signature.vararg is None:
         return False
-    if len(arguments) < len(signature.parameters):
-        if not signature.parameter_defaults:
-            return False
-        omitted = signature.parameter_names[len(arguments) :]
-        if len(omitted) != len(signature.parameters) - len(arguments):
-            return False
-        if not all(name in signature.parameter_defaults for name in omitted):
-            return False
-    return all(
+    direct = min(len(arguments), pos_count)
+    if not all(
         compiler._argument_compatible(actual, wanted)
-        for actual, wanted in zip(arguments, signature.parameters, strict=False)
+        for actual, wanted in zip(
+            arguments[:direct], signature.parameters[:direct], strict=True
+        )
+    ):
+        return False
+    if not _defaults_cover(signature, direct, pos_count):
+        return False
+    if not _defaults_cover(signature, pos_count, signature.regular_count):
+        return False
+    if signature.vararg is None or len(arguments) <= pos_count:
+        return True
+    elem = signature.vararg[1]
+    return all(
+        compiler._argument_compatible(actual, elem)
+        for actual in arguments[pos_count:]
     )
 
 
@@ -88,7 +136,7 @@ def _needs_boxing(parameters: tuple[str, ...], arguments: tuple[str, ...]) -> bo
     return any(
         _converts_box(actual, wanted)
         or (wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS)
-        for actual, wanted in zip(arguments, parameters, strict=True)
+        for actual, wanted in zip(arguments, parameters, strict=False)
     )
 
 
@@ -146,18 +194,31 @@ def _all_types(compiler: _CompilerBase, node: ast.Call) -> tuple[str, ...]:
     return (*compiler._argument_types(node), *named)
 
 
+def _is_plain_fixed(signature: _MethodSignature) -> bool:
+    return (
+        signature.vararg is None
+        and signature.kwarg is None
+        and signature.kwonly_count == 0
+    )
+
+
 def _best_signature(
     candidates: list[_MethodSignature],
     arguments: tuple[str, ...],
     compiler: _CompilerBase,
 ) -> _MethodSignature | None:
-    exact = [item for item in candidates if item.parameters == arguments]
+    exact = [
+        item
+        for item in candidates
+        if _is_plain_fixed(item) and item.parameters == arguments
+    ]
     if len(exact) == 1:
         return exact[0]
     compatible = [
         item
         for item in candidates
-        if len(item.parameters) == len(arguments)
+        if _is_plain_fixed(item)
+        and len(item.parameters) == len(arguments)
         and all(
             compiler._argument_compatible(actual, wanted)
             for actual, wanted in zip(arguments, item.parameters, strict=True)
@@ -170,8 +231,7 @@ def _best_signature(
     defaulted = [
         item
         for item in candidates
-        if len(item.parameters) > len(arguments)
-        and _positional_compatible(compiler, item, arguments)
+        if _positional_compatible(compiler, item, arguments)
     ]
     if len(defaulted) == 1:
         return defaulted[0]
@@ -180,58 +240,171 @@ def _best_signature(
     return None
 
 
-_FAILURE_RANK = {"collision": 4, "unknown": 3, "missing": 2, "nameless": 1, "arity": 0}
+_FAILURE_RANK = {
+    "duplicate": 6,
+    "posonly": 5,
+    "collision": 4,
+    "unknown": 3,
+    "unpacked_kw": 3,
+    "starred": 3,
+    "starred_pos": 3,
+    "missing": 2,
+    "nameless": 1,
+    "arity": 0,
+}
 
 
-def _keyword_problem(node: ast.Call) -> str | None:
+def _keyword_problem(node: ast.Call, *, allow_unpack: bool = False) -> str | None:
     seen: set[str] = set()
     for keyword in node.keywords:
         if keyword.arg is None:
-            return "unpacked keyword arguments are unsupported"
+            if not allow_unpack:
+                return "unpacked keyword arguments are unsupported"
+            continue
         if keyword.arg in seen:
             return f"duplicate keyword argument {keyword.arg!r}"
         seen.add(keyword.arg)
     return None
 
 
-def _order_arguments(
-    positional: list[ast.expr],
-    keywords: list[ast.keyword],
-    names: tuple[str, ...],
-    defaults: dict[str, ast.Constant] | None = None,
-) -> tuple[ast.expr, ...] | str:
-    if not names or all(not name for name in names):
-        return "nameless"
-    if len(positional) > len(names):
+def _jvm_eval_ids(
+    slots: list[ast.expr | _DefaultField],
+    varargs: list[ast.expr] | None,
+    kwargs: list[tuple[str | None, ast.expr]] | None,
+    source_set: set[int],
+) -> list[int]:
+    ids: list[int] = [
+        id(slot) for slot in slots if isinstance(slot, ast.expr) and id(slot) in source_set
+    ]
+    if varargs is not None:
+        ids.extend(
+            id(item.value) if isinstance(item, ast.Starred) else id(item)
+            for item in varargs
+        )
+    if kwargs is not None:
+        ids.extend(id(value) for _key, value in kwargs)
+    return ids
+
+
+def _bind_positional_args(
+    args: list[ast.expr],
+    signature: _MethodSignature,
+    slots: list[ast.expr | _DefaultField | None],
+) -> list[ast.expr] | str:
+    pos_count = signature.positional_count
+    vararg_items: list[ast.expr] = []
+    pos_idx = 0
+    for arg in args:
+        if isinstance(arg, ast.Starred):
+            if signature.vararg is None:
+                return "starred"
+            if pos_idx < pos_count:
+                return "starred_pos"
+            vararg_items.append(arg)
+            continue
+        if pos_idx < pos_count:
+            slots[pos_idx] = arg
+            pos_idx += 1
+            continue
+        if signature.vararg is not None:
+            vararg_items.append(arg)
+            continue
         return "arity"
-    slots: list[ast.expr | None] = list(positional)
-    slots.extend([None] * (len(names) - len(positional)))
+    return vararg_items
+
+
+def _bind_keyword_args(
+    keywords: list[ast.keyword],
+    signature: _MethodSignature,
+    names: tuple[str, ...],
+    slots: list[ast.expr | _DefaultField | None],
+) -> list[tuple[str | None, ast.expr]] | str:
+    posonly_count = signature.posonly_count
+    kwarg_items: list[tuple[str | None, ast.expr]] = []
+    seen_kw: set[str] = set()
     for keyword in keywords:
         name = keyword.arg
-        if name is None or name not in names:
-            return f"unknown:{name}"
-        index = names.index(name)
-        if slots[index] is not None:
-            return f"collision:{name}"
-        slots[index] = keyword.value
-    return _resolve_ordered_slots(names, slots, defaults)
-
-
-def _resolve_ordered_slots(
-    names: tuple[str, ...],
-    slots: list[ast.expr | None],
-    defaults: dict[str, ast.Constant] | None,
-) -> tuple[ast.expr, ...] | str:
-    ordered: list[ast.expr] = []
-    for name, slot in zip(names, slots, strict=True):
-        if slot is not None:
-            ordered.append(slot)
+        if name is None:
+            if signature.kwarg is None:
+                return "unpacked_kw"
+            kwarg_items.append((None, keyword.value))
             continue
-        if defaults is not None and name in defaults:
-            ordered.append(defaults[name])
+        if name in seen_kw:
+            return f"duplicate:{name}"
+        seen_kw.add(name)
+        if name in names[posonly_count:]:
+            idx = names.index(name, posonly_count)
+            if slots[idx] is not None:
+                return f"collision:{name}"
+            slots[idx] = keyword.value
+            continue
+        if name in names[:posonly_count]:
+            if signature.kwarg is not None:
+                kwarg_items.append((name, keyword.value))
+                continue
+            return f"posonly:{name}"
+        if signature.kwarg is not None:
+            kwarg_items.append((name, keyword.value))
+            continue
+        return f"unknown:{name}"
+    return kwarg_items
+
+
+def _resolve_bound_slots(
+    slots: list[ast.expr | _DefaultField | None],
+    names: tuple[str, ...],
+    signature: _MethodSignature,
+) -> list[ast.expr | _DefaultField] | str:
+    resolved: list[ast.expr | _DefaultField] = []
+    for idx, slot in enumerate(slots):
+        if slot is not None:
+            resolved.append(slot)
+            continue
+        name = names[idx] if idx < len(names) else ""
+        if name in signature.parameter_defaults:
+            resolved.append(signature.parameter_defaults[name])
+            continue
+        if name in signature.default_fields:
+            resolved.append(signature.default_fields[name])
             continue
         return "nameless" if not name else f"missing:{name}"
-    return tuple(ordered)
+    return resolved
+
+
+def _bind_call(call: ast.Call, signature: _MethodSignature) -> _BoundCall | str:
+    reg_count = signature.regular_count
+    names = signature.parameter_names[:reg_count]
+    if (
+        call.keywords
+        and reg_count > 0
+        and (not names or all(not name for name in names))
+        and signature.kwarg is None
+    ):
+        return "nameless"
+    slots: list[ast.expr | _DefaultField | None] = [None] * reg_count
+    vararg_items = _bind_positional_args(call.args, signature, slots)
+    if isinstance(vararg_items, str):
+        return vararg_items
+    kwarg_items = _bind_keyword_args(call.keywords, signature, names, slots)
+    if isinstance(kwarg_items, str):
+        return kwarg_items
+    resolved = _resolve_bound_slots(slots, names, signature)
+    if isinstance(resolved, str):
+        return resolved
+    varargs_opt = vararg_items if signature.vararg is not None else None
+    kwargs_opt = kwarg_items if signature.kwarg is not None else None
+    source_exprs = [
+        arg.value if isinstance(arg, ast.Starred) else arg for arg in call.args
+    ] + [kw.value for kw in call.keywords]
+    source_ids = [id(expr) for expr in source_exprs]
+    jvm_ids = _jvm_eval_ids(resolved, varargs_opt, kwargs_opt, set(source_ids))
+    has_dynamic = any(not isinstance(expr, ast.Constant) for expr in source_exprs)
+    return _BoundCall(
+        regular=tuple(resolved),
+        varargs=tuple(varargs_opt) if varargs_opt is not None else None,
+        kwargs=tuple(kwargs_opt) if kwargs_opt is not None else None,
+        needs_eval_order=has_dynamic and source_ids != jvm_ids,
+    )
 
 
 def _failure_message(code: str) -> str:
@@ -239,7 +412,17 @@ def _failure_message(code: str) -> str:
         return "keyword arguments need parameter names"
     if code == "arity":
         return "keyword arguments do not match this method"
+    if code == "unpacked_kw":
+        return "unpacked keyword arguments are unsupported"
+    if code == "starred":
+        return "starred arguments are unsupported for this call"
+    if code == "starred_pos":
+        return "cannot unpack starred arguments across positional parameters"
     kind, _, detail = code.partition(":")
+    if kind == "duplicate":
+        return f"duplicate keyword argument {detail!r}"
+    if kind == "posonly":
+        return f"positional-only argument {detail!r} passed as keyword"
     if kind == "unknown":
         return f"unknown keyword argument {detail!r}"
     if kind == "collision":
@@ -290,7 +473,12 @@ def _direct_catalog_constructor(
         failure = compiler._keyword_failures
         compiler._keyword_call = previous_call
         compiler._keyword_failures = previous_failures
-    if found is None and failure and call is not None and call.keywords:
+    if (
+        found is None
+        and failure
+        and call is not None
+        and (call.keywords or _has_starred(call))
+    ):
         raise compiler.error(call, _failure_message(failure[0]))
     if found is not None:
         _reject_newer_api(compiler, node, "<init>", found)
@@ -358,36 +546,18 @@ def _guard_builtin_keywords(compiler: _CompilerBase, node: ast.Call) -> None:
         raise compiler.error(node, problem)
 
 
-def _ordered_exprs(
-    compiler: _CompilerBase, node: ast.Call, signature: _MethodSignature
-) -> tuple[ast.expr, ...]:
-    return _ordered_named(
-        compiler,
-        node,
-        signature.parameter_names,
-        signature.parameter_defaults or None,
-    )
-
-
-def _ordered_named(
+def _note_kwonly_missing(
     compiler: _CompilerBase,
-    node: ast.Call,
-    names: tuple[str, ...],
-    defaults: dict[str, ast.Constant] | None = None,
-) -> tuple[ast.expr, ...]:
-    if not node.keywords and not defaults:
-        return tuple(node.args)
-    if not node.keywords and len(node.args) > len(names):
-        raise compiler.error(
-            node, f"expected {len(names)} arguments, got {len(node.args)}"
-        )
-    problem = _keyword_problem(node)
-    if problem is not None:
-        raise compiler.error(node, problem)
-    ordered = _order_arguments(node.args, node.keywords, names, defaults)
-    if isinstance(ordered, str):
-        raise compiler.error(node, _failure_message(ordered))
-    return ordered
+    candidates: list[_MethodSignature],
+    arguments: tuple[str, ...],
+    call: ast.Call,
+) -> None:
+    for sig in candidates:
+        if sig.kwonly_count == 0 or len(arguments) > sig.positional_count:
+            continue
+        bound = _bind_call(call, sig)
+        if isinstance(bound, str) and bound.startswith("missing:"):
+            _note_failure(compiler._keyword_failures, bound)
 
 
 def _select_signature(
@@ -396,14 +566,82 @@ def _select_signature(
     arguments: tuple[str, ...],
 ) -> _MethodSignature | None:
     call = compiler._keyword_call
-    if call is None or not call.keywords:
-        return _best_signature(candidates, arguments, compiler)
-    problem = _keyword_problem(call)
+    if call is None or (not call.keywords and not _has_starred(call)):
+        found = _best_signature(candidates, arguments, compiler)
+        if found is None and call is not None:
+            _note_kwonly_missing(compiler, candidates, arguments, call)
+        return found
+    problem = _keyword_problem(call, allow_unpack=True)
     if problem is not None:
         raise compiler.error(call, problem)
     if not candidates:
         return None
     return _select_keywords(compiler, candidates, arguments, call)
+
+
+def _varargs_compatible(
+    compiler: _CompilerBase,
+    varargs: tuple[ast.expr, ...],
+    elem_desc: str,
+) -> bool:
+    for item in varargs:
+        if isinstance(item, ast.Starred):
+            if _is_empty_container(item.value) or _is_empty_tuple(item.value):
+                continue
+            seq_desc = compiler._type_of(item.value)
+            fixed = _tuple_items(seq_desc)
+            if fixed is not None:
+                if not all(
+                    compiler._argument_compatible(t, elem_desc) for t in fixed
+                ):
+                    return False
+                continue
+            src_elem = compiler._sequence_element(seq_desc)
+            if src_elem is None or not compiler._argument_compatible(
+                src_elem, elem_desc
+            ):
+                return False
+            continue
+        actual = (
+            "null"
+            if _is_empty_container(item) or _is_empty_tuple(item)
+            else compiler._argument_type(item)
+        )
+        if not compiler._argument_compatible(actual, elem_desc):
+            return False
+    return True
+
+
+def _kwargs_compatible(
+    compiler: _CompilerBase,
+    kwargs: tuple[tuple[str | None, ast.expr], ...],
+    val_desc: str,
+) -> bool:
+    for key_name, val_expr in kwargs:
+        if key_name is None:
+            if _is_empty_container(val_expr):
+                continue
+            dict_desc = compiler._type_of(val_expr)
+            if not (
+                compiler._is_map(dict_desc)
+                or dict_desc in {"Ljava/util/LinkedHashMap;", "Ljava/util/Map;"}
+            ):
+                return False
+            items = _items_of(dict_desc)
+            if len(items) == 2 and (
+                not compiler._argument_compatible(items[0], _STRING)
+                or not compiler._argument_compatible(items[1], val_desc)
+            ):
+                return False
+            continue
+        actual = (
+            "null"
+            if _is_empty_container(val_expr) or _is_empty_tuple(val_expr)
+            else compiler._argument_type(val_expr)
+        )
+        if not compiler._argument_compatible(actual, val_desc):
+            return False
+    return True
 
 
 def _select_keywords(
@@ -414,17 +652,25 @@ def _select_keywords(
 ) -> _MethodSignature | None:
     matches: list[tuple[_MethodSignature, tuple[str, ...]]] = []
     for signature in candidates:
-        ordered = _order_arguments(
-            call.args,
-            call.keywords,
-            signature.parameter_names,
-            signature.parameter_defaults or None,
-        )
-        if isinstance(ordered, str):
-            _note_failure(compiler._keyword_failures, ordered)
+        bound = _bind_call(call, signature)
+        if isinstance(bound, str):
+            _note_failure(compiler._keyword_failures, bound)
             continue
-        types = _bound_types(compiler, call, positional_types, ordered)
-        if not _types_match(compiler, signature.parameters, types):
+        types = _bound_types(compiler, call, positional_types, bound.regular)
+        reg_params = signature.parameters[: signature.regular_count]
+        if not _types_match(compiler, reg_params, types):
+            continue
+        if (
+            signature.vararg is not None
+            and bound.varargs is not None
+            and not _varargs_compatible(compiler, bound.varargs, signature.vararg[1])
+        ):
+            continue
+        if (
+            signature.kwarg is not None
+            and bound.kwargs is not None
+            and not _kwargs_compatible(compiler, bound.kwargs, signature.kwarg[1])
+        ):
             continue
         matches.append((signature, types))
     if not matches:
@@ -439,10 +685,13 @@ def _bound_types(
     compiler: _CompilerBase,
     call: ast.Call,
     positional_types: tuple[str, ...],
-    ordered: tuple[ast.expr, ...],
+    ordered: tuple[ast.expr | _DefaultField, ...],
 ) -> tuple[str, ...]:
     types: list[str] = []
     for expr in ordered:
+        if isinstance(expr, _DefaultField):
+            types.append(expr.descriptor)
+            continue
         matched = False
         for index, argument in enumerate(call.args):
             if argument is expr and index < len(positional_types):
@@ -451,7 +700,11 @@ def _bound_types(
                 break
         if matched:
             continue
-        types.append("null" if _is_empty_container(expr) else compiler._type_of(expr))
+        types.append(
+            "null"
+            if _is_empty_container(expr) or _is_empty_tuple(expr)
+            else compiler._type_of(expr)
+        )
     return tuple(types)
 
 
@@ -934,22 +1187,27 @@ class _CallsMixin(_CompilerBase):
         name = node.func.id
         if name == "anext":
             return self._emit_anext_call(node)
-        _guard_builtin_keywords(self, node)
+        problem = _keyword_problem(node, allow_unpack=True)
+        if problem is not None:
+            raise self.error(node, problem)
         if name == "cast":
+            _guard_builtin_keywords(self, node)
             return self._emit_cast(node)
         types = self._argument_types(node)
         if name in _PARSE_METHODS:
+            _guard_builtin_keywords(self, node)
             return self._emit_parse_builtin(node, name, types)
         bound = self._static_binding(name, types, node)
-        if node.keywords and bound is None and name != "print":
-            raise self.error(node, "keyword arguments are unsupported")
         if bound is not None:
             owner, method, signature = bound
-            self._emit_arguments(
-                node, signature.parameters, _ordered_exprs(self, node, signature)
-            )
+            _emit_call_arguments(self, node, signature)
             self._instruction(f"invokestatic {owner}/{method}{signature.descriptor}")
             return signature.result
+        _guard_builtin_keywords(self, node)
+        if node.keywords and name != "print":
+            raise self.error(node, "keyword arguments are unsupported")
+        if _has_starred(node) and name != "print":
+            raise self.error(node, "starred arguments are unsupported for this call")
         return _emit_builtin_op(self, node, name, types)
 
     def _emit_parse_builtin(
@@ -1264,7 +1522,8 @@ class _CallsMixin(_CompilerBase):
         return found[0]
 
     def _call(self, node: ast.Call) -> str:
-        node = self._spread(node, emit=True)
+        if not _has_vararg_target(self, node):
+            node = self._spread(node, emit=True)
         if self._names_imported(node.func, _SUPPRESS):
             _reject_unsupported_keywords(self, node)
             raise self.error(node, "suppress is only supported in with")
@@ -1285,9 +1544,7 @@ class _CallsMixin(_CompilerBase):
             owner = self._resolve_type_name(node.func.value)
             if owner == "java/lang/Math":
                 java_name, signature = self._math_call_signature(node, owner)
-                self._emit_arguments(
-                    node, signature.parameters, _ordered_exprs(self, node, signature)
-                )
+                _emit_call_arguments(self, node, signature)
                 self._instruction(
                     f"invokestatic {signature.owner}/{java_name}{signature.descriptor}"
                 )
@@ -1300,9 +1557,7 @@ class _CallsMixin(_CompilerBase):
                 call=node,
             )
             if signature is not None:
-                self._emit_arguments(
-                    node, signature.parameters, _ordered_exprs(self, node, signature)
-                )
+                _emit_call_arguments(self, node, signature)
                 self._instruction(
                     f"invokestatic {signature.owner}/{node.func.attr}{signature.descriptor}"
                 )
@@ -1333,6 +1588,9 @@ class _CallsMixin(_CompilerBase):
         self, node: ast.Call, receiver_type: str, attr: str
     ) -> str:
         owner = _internal_name(receiver_type)
+        control = _emit_generator_control(self, node, owner, attr)
+        if control is not None:
+            return control
         method_name = _java_method_name(owner, attr)
         arguments = self._argument_types(node)
         signature = self._find_method(
@@ -1349,9 +1607,7 @@ class _CallsMixin(_CompilerBase):
             )
         if method_name in _ASYNC_PROTOCOLS:
             self._check_async_protocol(node, method_name, signature)
-        self._emit_arguments(
-            node, signature.parameters, _ordered_exprs(self, node, signature)
-        )
+        _emit_call_arguments(self, node, signature)
         declaring = signature.owner or owner
         instruction = (
             f"{signature.opcode} {declaring}/{method_name}{signature.descriptor}"
@@ -1374,17 +1630,17 @@ class _CallsMixin(_CompilerBase):
         parameters = signature.parameters
         self._instruction(f"new {owner}")
         self._instruction("dup")
-        self._emit_arguments(
-            node,
-            parameters,
-            _ordered_exprs(self, node, signature),
-        )
+        _emit_call_arguments(self, node, signature)
         self._instruction(f"invokespecial {owner}/<init>({''.join(parameters)})V")
         return _descriptor(owner)
 
     def _argument_types(self, node: ast.Call) -> tuple[str, ...]:
         return tuple(
-            "null" if _is_empty_container(argument) else self._argument_type(argument)
+            "null"
+            if _is_empty_container(argument) or _is_empty_tuple(argument)
+            else "*"
+            if isinstance(argument, ast.Starred)
+            else self._argument_type(argument)
             for argument in node.args
         )
 
@@ -1433,7 +1689,8 @@ class _CallsMixin(_CompilerBase):
         return found[0]
 
     def _type_of_call(self, node: ast.Call) -> str | None:
-        node = self._spread(node, emit=False)
+        if not _has_vararg_target(self, node):
+            node = self._spread(node, emit=False)
         if self._names_imported(node.func, _JSON_DUMPS):
             _ = self._json_dumps_plan(node)
             return _STRING
@@ -1482,6 +1739,27 @@ class _CallsMixin(_CompilerBase):
         if not receiver.startswith("L"):
             return None
         owner = _internal_name(receiver)
+        if (
+            func.attr == "close"
+            and owner == "java/util/Iterator"
+            and not node.args
+            and not node.keywords
+        ):
+            return "V"
+        if (
+            func.attr == "throw"
+            and owner in self.generator_elements
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            return self.generator_elements[owner]
+        if (
+            func.attr == "aclose"
+            and owner in self.async_generator_elements
+            and not node.args
+            and not node.keywords
+        ):
+            return _PROMISE_DESCRIPTOR
         method_name = _java_method_name(owner, func.attr)
         arguments = self._argument_types(node)
         signature = self._find_method(
@@ -1672,7 +1950,16 @@ class _CallsMixin(_CompilerBase):
             failure = self._keyword_failures
             self._keyword_call = previous_call
             self._keyword_failures = previous_failures
-        if found is None and failure and call is not None and call.keywords:
+        if (
+            found is None
+            and failure
+            and call is not None
+            and (
+                call.keywords
+                or _has_starred(call)
+                or failure[0].startswith("missing:")
+            )
+        ):
             raise self.error(call, _failure_message(failure[0]))
         if found is not None and call is not None:
             _reject_newer_api(self, call, name, found)
@@ -1701,12 +1988,12 @@ class _CallsMixin(_CompilerBase):
         waits, because a base class can have a better overload.
         """
         call = self._keyword_call
-        positional = call is None or not call.keywords
+        positional = call is None or (not call.keywords and not _has_starred(call))
         known: list[_MethodSignature] = []
         for level in self._method_levels(owner, name, arguments, static, set()):
             if positional:
                 for item in level:
-                    if item.parameters == arguments:
+                    if _is_plain_fixed(item) and item.parameters == arguments:
                         return item
             known.extend(level)
         found = _select_signature(self, known, arguments)
@@ -1724,7 +2011,8 @@ class _CallsMixin(_CompilerBase):
         fits = [
             item
             for item in {(item.parameters, item.result): item for item in known}.values()
-            if len(item.parameters) == len(arguments)
+            if _is_plain_fixed(item)
+            and len(item.parameters) == len(arguments)
             and all(
                 actual == untyped or self._argument_compatible(actual, wanted)
                 for actual, wanted in zip(arguments, item.parameters, strict=True)
@@ -1857,6 +2145,8 @@ class _CallsMixin(_CompilerBase):
                 wanted, lambda: self._expression(argument.value), argument
             )
             return
+        if _emit_empty_tuple(self, argument, wanted):
+            return
         if isinstance(argument, ast.Lambda) and _is_function_type(wanted):
             _ = self._emit_function_lambda(argument, wanted)
             return
@@ -1880,6 +2170,346 @@ class _CallsMixin(_CompilerBase):
             raise self.error(
                 argument, f"argument has type {actual}, expected {wanted}"
             )
+
+
+def _emit_empty_tuple(
+    compiler: _CallsMixin, argument: ast.expr, wanted: str
+) -> bool:
+    if not _is_empty_tuple(argument):
+        return False
+    if wanted.startswith("["):
+        element = compiler._sequence_element(wanted) or wanted[1:]
+        compiler._emit_int(0)
+        compiler._emit_blank_array(element)
+        return True
+    if wanted == _OBJECT:
+        compiler._emit_int(0)
+        compiler._emit_blank_array(_OBJECT)
+        return True
+    return False
+
+
+def _emit_generator_control(
+    compiler: _CallsMixin, node: ast.Call, owner: str, attr: str
+) -> str | None:
+    has_args = bool(node.args or node.keywords)
+    if attr == "close" and owner == "java/util/Iterator":
+        if has_args:
+            raise compiler.error(node, "close() takes no arguments")
+        compiler._instruction("invokestatic py2apk/close_iterator(Ljava/lang/Object;)V")
+        return "V"
+    if attr == "throw" and owner in compiler.generator_elements:
+        if node.keywords or len(node.args) != 1:
+            raise compiler.error(node, "throw() takes one exception argument")
+        compiler._emit_expected_argument(node.args[0], "Ljava/lang/Throwable;")
+        yield_type = compiler.generator_elements[owner]
+        compiler._instruction(
+            f"invokevirtual {owner}/py_throw(Ljava/lang/Throwable;){_jvm_descriptor(yield_type)}"
+        )
+        return yield_type
+    if attr == "aclose" and owner in compiler.async_generator_elements:
+        if has_args:
+            raise compiler.error(node, "aclose() takes no arguments")
+        compiler._instruction(f"invokevirtual {owner}/aclose(){_PROMISE_DESCRIPTOR}")
+        return _PROMISE_DESCRIPTOR
+    return None
+
+
+def _has_vararg_target(compiler: _CallsMixin, node: ast.Call) -> bool:
+    """Return whether ``node`` has ``*args`` and targets a vararg callable."""
+    if not _has_starred(node):
+        return False
+    if isinstance(node.func, ast.Name):
+        return _name_has_vararg(compiler, node.func)
+    if isinstance(node.func, ast.Attribute):
+        return _attr_has_vararg(compiler, node.func)
+    return False
+
+
+def _name_has_vararg(compiler: _CallsMixin, func: ast.Name) -> bool:
+    if compiler._is_type_reference(func):
+        ctor = _project_constructor(
+            compiler.project, compiler._resolve_type_name(func)
+        )
+        return ctor is not None and ctor.vararg is not None
+    name = func.id
+    if name in compiler.methods and compiler.methods[name].vararg is not None:
+        return True
+    if "/" in compiler.class_internal:
+        module_type = compiler.project.get(compiler.class_internal.rsplit("/", 1)[0])
+        if (
+            module_type is not None
+            and name in module_type.methods
+            and module_type.methods[name].vararg is not None
+        ):
+            return True
+    imported = compiler.imported_functions.get(name)
+    if imported is None:
+        return False
+    local = compiler.project.get(imported[0])
+    return (
+        local is not None
+        and imported[1] in local.methods
+        and local.methods[imported[1]].vararg is not None
+    )
+
+
+def _levels_have_vararg(
+    compiler: _CallsMixin, owner: str, attr: str, *, static: bool
+) -> bool:
+    return any(
+        sig.vararg is not None
+        for level in compiler._method_levels(owner, attr, (), static, set())
+        for sig in level
+    )
+
+
+def _attr_has_vararg(compiler: _CallsMixin, func: ast.Attribute) -> bool:
+    if compiler._is_type_reference(func.value):
+        owner = compiler._resolve_type_name(func.value)
+        if _levels_have_vararg(compiler, owner, func.attr, static=True):
+            return True
+        ctor = _project_constructor(
+            compiler.project, compiler._resolve_type_name(func)
+        )
+        return ctor is not None and ctor.vararg is not None
+    if compiler._is_super_call(func.value):
+        if func.attr == "__init__":
+            ctor = _project_constructor(compiler.project, compiler.super_internal)
+            return ctor is not None and ctor.vararg is not None
+        return _levels_have_vararg(
+            compiler, compiler.super_internal, func.attr, static=False
+        )
+    receiver = compiler._preview_type(func.value)
+    if receiver is None or not receiver.startswith("L"):
+        return False
+    owner = _internal_name(receiver)
+    attr = _java_method_name(owner, func.attr)
+    return _levels_have_vararg(
+        compiler, owner, attr, static=False
+    ) or _levels_have_vararg(compiler, owner, attr, static=True)
+
+
+def _emit_call_arguments(
+    compiler: _CallsMixin, node: ast.Call, signature: _MethodSignature
+) -> None:
+    if (
+        not node.keywords
+        and not _has_starred(node)
+        and signature.vararg is None
+        and signature.kwarg is None
+        and len(node.args) == len(signature.parameters)
+    ):
+        compiler._emit_arguments(node, signature.parameters)
+        return
+    problem = _keyword_problem(node, allow_unpack=True)
+    if problem is not None:
+        raise compiler.error(node, problem)
+    bound = _bind_call(node, signature)
+    if isinstance(bound, str):
+        if (
+            bound == "arity"
+            and not node.keywords
+            and not _has_starred(node)
+            and signature.vararg is None
+        ):
+            raise compiler.error(
+                node,
+                f"expected {len(signature.parameters)} arguments, got {len(node.args)}",
+            )
+        raise compiler.error(node, _failure_message(bound))
+    held = (
+        _hold_source_arguments(compiler, node, signature, bound)
+        if bound.needs_eval_order
+        else {}
+    )
+    reg_params = signature.parameters[: signature.regular_count]
+    for slot, wanted in zip(bound.regular, reg_params, strict=True):
+        if isinstance(slot, _DefaultField):
+            compiler._instruction(
+                f"getstatic {slot.owner}/{slot.field_name} {_jvm_descriptor(slot.descriptor)}"
+            )
+            if wanted == _OBJECT and slot.descriptor in _BOX_METHODS:
+                compiler._box(slot.descriptor)
+            continue
+        if id(slot) in held:
+            compiler._load_local(held[id(slot)][0])
+            continue
+        compiler._emit_expected_argument(slot, wanted)
+    if signature.vararg is not None and bound.varargs is not None:
+        _emit_varargs(compiler, signature.vararg[1], bound.varargs, held)
+    if signature.kwarg is not None and bound.kwargs is not None:
+        _emit_kwargs(compiler, signature.kwarg[1], bound.kwargs, held)
+
+
+def _hold_source_arguments(
+    compiler: _CallsMixin,
+    node: ast.Call,
+    signature: _MethodSignature,
+    bound: _BoundCall,
+) -> dict[int, tuple[str, str]]:
+    """Evaluate call arguments left-to-right into temporaries before reordering."""
+    wanted_by_id: dict[int, str] = {}
+    reg_params = signature.parameters[: signature.regular_count]
+    for slot, wanted in zip(bound.regular, reg_params, strict=True):
+        if isinstance(slot, ast.expr):
+            wanted_by_id[id(slot)] = wanted
+    if signature.vararg is not None and bound.varargs is not None:
+        for item in bound.varargs:
+            if not isinstance(item, ast.Starred):
+                wanted_by_id[id(item)] = signature.vararg[1]
+    if signature.kwarg is not None and bound.kwargs is not None:
+        for key_name, val in bound.kwargs:
+            if key_name is not None:
+                wanted_by_id[id(val)] = signature.kwarg[1]
+    held: dict[int, tuple[str, str]] = {}
+    for arg in node.args:
+        if isinstance(arg, ast.Starred):
+            val = arg.value
+            if _is_empty_container(val) or _is_empty_tuple(val):
+                continue
+            desc = compiler._expression(val)
+            held[id(val)] = (compiler._hold_temp(desc), desc)
+            continue
+        wanted = wanted_by_id[id(arg)]
+        compiler._emit_expected_argument(arg, wanted)
+        held[id(arg)] = (compiler._hold_temp(wanted), wanted)
+    for kw in node.keywords:
+        if kw.arg is None:
+            val = kw.value
+            if _is_empty_container(val):
+                continue
+            desc = compiler._expression(val)
+            held[id(val)] = (compiler._hold_temp(desc), desc)
+            continue
+        wanted = wanted_by_id[id(kw.value)]
+        compiler._emit_expected_argument(kw.value, wanted)
+        held[id(kw.value)] = (compiler._hold_temp(wanted), wanted)
+    return held
+
+
+def _emit_varargs(
+    compiler: _CallsMixin,
+    elem_desc: str,
+    varargs: tuple[ast.expr, ...],
+    held: dict[int, tuple[str, str]],
+) -> None:
+    if not varargs:
+        compiler._emit_int(0)
+        compiler._emit_blank_array(elem_desc)
+        return
+    if not any(isinstance(item, ast.Starred) for item in varargs):
+        compiler._emit_int(len(varargs))
+        compiler._emit_blank_array(elem_desc)
+        store = _ARRAY_STORE.get(elem_desc, "aastore")
+        for idx, item in enumerate(varargs):
+            compiler._instruction("dup")
+            compiler._emit_int(idx)
+            if id(item) in held:
+                compiler._load_local(held[id(item)][0])
+            else:
+                compiler._emit_expected_argument(item, elem_desc)
+            compiler._instruction(store)
+        return
+    compiler._instruction("new java/util/ArrayList")
+    compiler._instruction("dup")
+    compiler._instruction("invokespecial java/util/ArrayList/<init>()V")
+    buf = compiler._hold_temp("Ljava/util/ArrayList;")
+    for item in varargs:
+        if isinstance(item, ast.Starred):
+            _emit_starred_into_list(compiler, item, elem_desc, buf, held)
+            continue
+        compiler._load_local(buf)
+        if id(item) in held:
+            compiler._load_local(held[id(item)][0])
+        else:
+            compiler._emit_expected_argument(item, elem_desc)
+        if elem_desc in _BOX_METHODS:
+            compiler._box(elem_desc)
+        compiler._instruction(
+            "invokevirtual java/util/ArrayList/add(Ljava/lang/Object;)Z"
+        )
+        compiler._instruction("pop")
+    compiler._load_local(buf)
+    compiler._emit_to_array(elem_desc)
+
+
+def _emit_starred_into_list(
+    compiler: _CallsMixin,
+    item: ast.Starred,
+    elem_desc: str,
+    buf: str,
+    held: dict[int, tuple[str, str]],
+) -> None:
+    seq_expr = item.value
+    if _is_empty_container(seq_expr) or _is_empty_tuple(seq_expr):
+        return
+    if id(seq_expr) in held:
+        seq_name, seq_desc = held[id(seq_expr)]
+    else:
+        seq_desc = compiler._expression(seq_expr)
+        seq_name = compiler._hold_temp(seq_desc)
+    fixed = _tuple_items(seq_desc)
+    src_elem = _OBJECT if fixed is not None else compiler._sequence_element(seq_desc)
+    if src_elem is None:
+        raise compiler.error(item, f"cannot unpack {seq_desc} into *args")
+
+    def copy_at(index: str) -> None:
+        compiler._load_local(buf)
+        compiler._emit_element(seq_name, seq_desc, index, src_elem)
+        if src_elem == _OBJECT and elem_desc != _OBJECT:
+            _ = compiler._from_object(elem_desc)
+            if elem_desc in _BOX_METHODS:
+                compiler._box(elem_desc)
+        elif (src_elem, elem_desc) in _WIDEN:
+            _ = compiler._widen(src_elem, elem_desc)
+            if elem_desc in _BOX_METHODS:
+                compiler._box(elem_desc)
+        elif src_elem in _BOX_METHODS:
+            compiler._box(src_elem)
+        compiler._instruction(
+            "invokevirtual java/util/ArrayList/add(Ljava/lang/Object;)Z"
+        )
+        compiler._instruction("pop")
+
+    compiler._each_index(seq_name, seq_desc, copy_at)
+
+
+def _emit_kwargs(
+    compiler: _CallsMixin,
+    val_desc: str,
+    kwargs: tuple[tuple[str | None, ast.expr], ...],
+    held: dict[int, tuple[str, str]],
+) -> None:
+    compiler._instruction("new java/util/LinkedHashMap")
+    compiler._instruction("dup")
+    compiler._instruction("invokespecial java/util/LinkedHashMap/<init>()V")
+    for key_name, val_expr in kwargs:
+        if key_name is None:
+            if _is_empty_container(val_expr):
+                continue
+            compiler._instruction("dup")
+            if id(val_expr) in held:
+                compiler._load_local(held[id(val_expr)][0])
+            else:
+                _ = compiler._expression(val_expr)
+            compiler._instruction(
+                "invokevirtual java/util/LinkedHashMap/putAll(Ljava/util/Map;)V"
+            )
+            continue
+        compiler._instruction("dup")
+        compiler._instruction(f"ldc {json.dumps(key_name)}")
+        if id(val_expr) in held:
+            compiler._load_local(held[id(val_expr)][0])
+        else:
+            compiler._emit_expected_argument(val_expr, val_desc)
+        if val_desc in _BOX_METHODS:
+            compiler._box(val_desc)
+        compiler._instruction(
+            "invokevirtual java/util/LinkedHashMap/put"
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+        )
+        compiler._instruction("pop")
 
 
 def _super_bridge(
@@ -1925,9 +2555,8 @@ def _lower_super_init(compiler: _CallsMixin, node: ast.Call) -> str:
         raise compiler.error(
             node, f"unknown super constructor {compiler.super_internal}"
         )
-    ordered = _ordered_exprs(compiler, node, signature)
     compiler._instruction("aload_0")
-    compiler._emit_arguments(node, signature.parameters, ordered)
+    _emit_call_arguments(compiler, node, signature)
     compiler._instruction(
         f"invokespecial {compiler.super_internal}/<init>{signature.descriptor}"
     )
@@ -1952,18 +2581,14 @@ def _lower_super_call(
         )
     if compiler.lambda_body:
         compiler._load_local("self")
-        compiler._emit_arguments(
-            node, signature.parameters, _ordered_exprs(compiler, node, signature)
-        )
+        _emit_call_arguments(compiler, node, signature)
         bridge = _super_bridge(compiler, name, signature)
         compiler._instruction(
             f"invokevirtual {compiler.class_internal}/{bridge}{signature.descriptor}"
         )
     else:
         compiler._instruction("aload_0")
-        compiler._emit_arguments(
-            node, signature.parameters, _ordered_exprs(compiler, node, signature)
-        )
+        _emit_call_arguments(compiler, node, signature)
         compiler._instruction(
             f"invokespecial {signature.owner or compiler.super_internal}/{name}{signature.descriptor}"
         )
@@ -1996,6 +2621,8 @@ def _dispatch_named_call(
         return None
     if node.keywords:
         raise compiler.error(node, "keyword arguments are unsupported")
+    if _has_starred(node):
+        raise compiler.error(node, "starred arguments are unsupported on function values")
     if emit:
         return _emit_local_function_call(compiler, node, found)
     return found[2]

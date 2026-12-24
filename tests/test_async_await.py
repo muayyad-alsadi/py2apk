@@ -323,17 +323,6 @@ _ASYNC_WITH_REJECTED_CASES = {
         "        pass\n",
         "use with",
     ),
-    "async_with_star_exit": (
-        "class Gate:\n"
-        "    async def __aenter__(self) -> int:\n"
-        "        return 1\n"
-        "    async def __aexit__(self, *args: object) -> bool:\n"
-        "        return False\n\n"
-        "async def f() -> None:\n"
-        "    async with Gate():\n"
-        "        pass\n",
-        "async with requires async def __aexit__",
-    ),
     "async_with_outside_async": (
         "class Gate:\n"
         "    async def __aenter__(self) -> int:\n"

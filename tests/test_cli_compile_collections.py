@@ -429,3 +429,55 @@ class SliceValueTests(unittest.TestCase):
             finally:
                 catalog.close()
             self.assertIn("invokevirtual Box/$set$v(I)V", out.read_text())
+
+    def test_list_iadd_and_dict_merge_bytecode_and_rejections(self) -> None:
+        iadd_j = _compiled_class(
+            "def f() -> list[int]:\n"
+            "    a = [1]\n"
+            "    a += [2]\n"
+            "    a *= 2\n"
+            "    return a\n",
+            "Host",
+            collections=True,
+        )
+        self.assertIn("invokevirtual java/util/ArrayList/addAll", iadd_j)
+        self.assertIn("invokestatic py2apk/list_irepeat(Ljava/util/ArrayList;I)V", iadd_j)
+
+        tuple_j = _compiled_class(
+            "def f() -> int:\n"
+            "    t = (1, 2)\n"
+            "    t += (3,)\n"
+            "    return len(t)\n",
+            "Host",
+            collections=True,
+        )
+        self.assertNotIn("ArrayList/addAll", tuple_j)
+
+        dict_j = _compiled_class(
+            "def f(d: dict[str, int]) -> None:\n"
+            "    d |= {'a': 1}\n",
+            "Host",
+            collections=True,
+        )
+        self.assertIn("invokeinterface java/util/Map/putAll(Ljava/util/Map;)V 2", dict_j)
+
+        rejected = {
+            "dict_and": ("def f(a: dict[str, int], b: dict[str, int]) -> None:\n    _ = a & b\n", "merge operator"),
+            "dict_sub": ("def f(a: dict[str, int], b: dict[str, int]) -> None:\n    _ = a - b\n", "merge operator"),
+            "dict_xor": ("def f(a: dict[str, int], b: dict[str, int]) -> None:\n    _ = a ^ b\n", "merge operator"),
+            "dict_or_int": ("def f(a: dict[str, int]) -> None:\n    _ = a | 3\n", "needs two dicts"),
+            "int_or_dict": ("def f(a: dict[str, int]) -> None:\n    _ = 3 | a\n", "needs two dicts"),
+            "mixed_keys": ("def f(a: dict[str, int], b: dict[int, int]) -> None:\n    _ = a | b\n", "one key type"),
+            "readonly_prop": (
+                "class C:\n"
+                "    _d: dict[str, int]\n"
+                "    def __init__(self) -> None:\n        self._d = {'a': 1}\n"
+                "    @property\n"
+                "    def d(self) -> dict[str, int]:\n        return self._d\n"
+                "def f(c: C) -> None:\n    c.d |= {'b': 2}\n",
+                "has no setter",
+            ),
+        }
+        for label, (src, needle) in rejected.items():
+            with self.subTest(case=label), self.assertRaisesRegex(JasminCompilerError, needle):
+                _ = _compiled_class(src, "Host", collections=True)

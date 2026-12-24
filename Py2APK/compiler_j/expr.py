@@ -339,7 +339,7 @@ class _ExprMixin(_CompilerBase):
             raise self.error(node, "yield expressions are unsupported")
         if not isinstance(node, ast.BinOp):
             raise self.error(node, f"unsupported expression {type(node).__name__}")
-        left = self._number_type(node.left)
+        left = self._operand_type(node.left)
         if isinstance(node.op, ast.Mod):
             if left == _STRING:
                 return _emit_percent_format(self, node)
@@ -498,7 +498,7 @@ class _ExprMixin(_CompilerBase):
             self._instruction(f"checkcast {result[1:-1]}")
 
     def _type_of_binop(self, node: ast.BinOp) -> str:
-        left = self._number_type(node.left)
+        left = self._operand_type(node.left)
         if isinstance(node.op, ast.Mod):
             if left == _STRING:
                 _ = _validate_percent_format(self, node)

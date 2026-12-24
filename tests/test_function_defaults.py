@@ -169,9 +169,6 @@ _WRAPPER_CASES: dict[str, tuple[str, tuple[str, ...]]] = {
 
 
 _REJECTION_CASES: dict[str, str] = {
-    "non_literal_binop": "def f(x: int = 1 + 2) -> int:\n    return x\n",
-    "name_default": "X: int = 1\ndef f(x: int = X) -> int:\n    return x\n",
-    "call_default": "def g() -> int:\n    return 1\ndef f(x: int = g()) -> int:\n    return x\n",
     "mutable_list_default": "def f(x: list[int] = []) -> int:\n    return 0\n",
     "container_tuple_default": "def f(x: int = (1, 2)) -> int:\n    return x\n",
     "bytes_default": "def f(x: bytes = b'hi') -> int:\n    return 0\n",
@@ -194,10 +191,27 @@ _REJECTION_CASES: dict[str, str] = {
         "    def m(self = 1) -> None:\n"
         "        return\n"
     ),
-    "kwonly_param": "def f(*, x: int = 1) -> int:\n    return x\n",
-    "posonly_param": "def f(x: int = 1, /) -> int:\n    return x\n",
-    "vararg_param": "def f(*args: int) -> int:\n    return 0\n",
-    "kwarg_param": "def f(**kwargs: int) -> int:\n    return 0\n",
+    "unannotated_vararg": "def f(*args) -> int:\n    return 0\n",
+    "unannotated_kwarg": "def f(**kwargs) -> int:\n    return 0\n",
+    "missing_required_kwonly": (
+        "def f(a: int = 1, *, b: int) -> int:\n    return a + b\n"
+        "def run() -> int:\n    return f()\n"
+    ),
+    "posonly_passed_as_keyword": (
+        "def f(a: int, /, b: int) -> int:\n    return a + b\n"
+        "def run() -> int:\n    return f(a=1, b=2)\n"
+    ),
+    "starred_function_value": (
+        "from typing import Callable\n"
+        "def f(a: int, b: int) -> int:\n    return a + b\n"
+        "def run(xs: list[int]) -> int:\n"
+        "    fn: Callable[[int, int], int] = f\n"
+        "    return fn(*xs)\n"
+    ),
+    "double_star_without_kwarg": (
+        "def f(a: int) -> int:\n    return a\n"
+        "def run(d: dict[str, int]) -> int:\n    return f(**d)\n"
+    ),
     "missing_required_positional": (
         "def f(a: int, b: int = 2) -> int:\n"
         "    return a + b\n\n"
@@ -254,9 +268,6 @@ _REJECTION_CASES: dict[str, str] = {
 
 
 _REJECTION_MESSAGES: dict[str, str] = {
-    "non_literal_binop": "default for parameter 'x': default parameter value must be a literal constant",
-    "name_default": "default for parameter 'x': default parameter value must be a literal constant",
-    "call_default": "default for parameter 'x': default parameter value must be a literal constant",
     "mutable_list_default": "default for parameter 'x': unsupported default parameter type [I",
     "container_tuple_default": "default for parameter 'x': default parameter value must be a literal constant",
     "bytes_default": "default for parameter 'x': unsupported default parameter type [B",
@@ -271,10 +282,12 @@ _REJECTION_MESSAGES: dict[str, str] = {
     "int_as_str_default": "default for parameter 'x': default value for str parameter must be a str literal",
     "float_as_int_default": "default for parameter 'x': default literal does not match parameter type I",
     "default_on_self": "Host.py:2: default value on 'self' is unsupported",
-    "kwonly_param": "only positional function parameters are supported",
-    "posonly_param": "only positional function parameters are supported",
-    "vararg_param": "only positional function parameters are supported",
-    "kwarg_param": "only positional function parameters are supported",
+    "unannotated_vararg": "requires a type annotation",
+    "unannotated_kwarg": "requires a type annotation",
+    "missing_required_kwonly": "missing argument for parameter 'b'",
+    "posonly_passed_as_keyword": "positional-only argument 'a' passed as keyword",
+    "starred_function_value": "cannot tell how many arguments the star gives",
+    "double_star_without_kwarg": "unpacked keyword arguments are unsupported",
     # The arity texts match calls to functions that have no defaults.
     "missing_required_positional": "Host.py:5: unsupported builtin f",
     "missing_required_keyword": "missing argument for parameter 'a'",
@@ -612,6 +625,32 @@ class FunctionDefaultsJvmRoundTripTests(unittest.TestCase):
                     text=True,
                 )
             return _run_verified_class(java_bin, classes, "Main").stdout.splitlines()
+
+    def test_cross_module_call_forms_both_orders(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, _javac_bin, java_bin = tools
+        callee = (
+            "LIMIT = 10\n"
+            "def total(*nums: int, scale: int = LIMIT) -> int:\n"
+            "    acc = 0\n"
+            "    for n in nums:\n"
+            "        acc += n\n"
+            "    return acc * scale\n"
+        )
+        main = (
+            "from Callee import total\n"
+            "def main(args: list[str]) -> None:\n"
+            "    print(total(1, 2, 3))\n"
+            "    print(total(2, 3, scale=4))\n"
+        )
+        for files in (
+            {"Callee.py": callee, "Main.py": main},
+            {"Main.py": main, "Callee.py": callee},
+        ):
+            out = self._run_project(files, jasmin_jar, java_bin)
+            self.assertEqual(out, ["60", "20"])
 
 
 if __name__ == "__main__":

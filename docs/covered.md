@@ -171,8 +171,39 @@ compiles too. `a, b = b, a + b` evaluates the right side first.
 `|`, `&`, `^`, `~`, `<<`, and `>>` compile on `int`.
 
 `+=`, `-=`, `*=`, `/=`, `//=`, and `%=` compile on a local, a field, and an
-item. `a += b` follows the rules of `a = a + b`, and `+=` also joins two
-`str`. `items[next_index()] += 1` evaluates the index one time.
+item. Growable `list` targets (`a += b`, `a *= n`, fields, subscripts, and
+`nonlocal`/`global` lists) mutate in place so aliases see the change; tuples,
+`bytes`, `str`, numbers, and `list[T]` array parameters rebind as before.
+`d1 | d2` merges two dicts into a new `LinkedHashMap` (including `{}` and
+runtime `object | object` values), and `d1 |= d2` mutates dicts in place via
+`Map.putAll` (with `@property` setter store-back). `items[next_index()] += 1`
+evaluates the receiver and index one time.
+
+Locals first assigned inside `try`, `with`, `except`, `else`, `finally`,
+`if`, or loop bodies are initialized once at method entry so loop-carried
+locals keep their values across passes and pass JVM verification. The
+compiler emits a warning when a conditionally born local may be read before
+assignment.
+
+Functions, methods, constructors, `@staticmethod`, `async def`, generators,
+and nested `def` support `*args` (as `tuple[T, ...]`), `**kwargs` (as
+`dict[str, T]` preserving call order), keyword-only parameters (`*`),
+positional-only parameters (`/`), folded constant defaults (`LIMIT`,
+`60 * 60`, `(1, 2)`), and non-literal module values and call defaults
+evaluated once in `<clinit>`. Call arguments evaluate left-to-right in
+source order.
+
+Module-level immutable string constants work as templates and format specs in
+`FMT.format(...)`, `FMT.format_map(...)`, `PCT % ...`, `format(x, SPEC)`,
+and `f"{x:{SPEC}}"`.
+
+Sync generators implement `java.lang.AutoCloseable` and support `close()`,
+`throw(exc)`, `except GeneratorExit`, `contextlib.closing`, `yield from`
+close propagation, and automatic close of temporary generators on early exit
+from `for`. Async generators support `await agen.aclose()`,
+`contextlib.aclosing`, and automatic close of temporary async generators on
+early exit from `async for`. `KeyError` is separate from `StopIteration` so
+it propagates out of generator loops.
 
 `X | None` is a type when `X` is a class, a `str`, a list, or a dict. It is
 the same Java type as `X`, because each Java reference can be null. It also
@@ -1172,7 +1203,8 @@ suppresses the error. `__aenter__` and `__aexit__` must be `async def`
 methods, and `__aexit__` takes the three exception arguments. Multiple
 items nest from left to right. The lowering is a `try`/`except`/`finally`
 form, so `async with` also works with `yield` in an async generator.
-`asynccontextmanager` and `aclosing` remain rejected.
+`contextlib.aclosing` works with `async with`. `asynccontextmanager` remains
+rejected.
 
 ### asyncio
 
@@ -1257,8 +1289,7 @@ definitions and calls `__anext__` directly without calling `__aiter__`
 on each step. Keyword arguments, `AsyncIterable[T]` annotations, and
 non-async iterators are rejected. `async for` over arrays, lists,
 strings, synchronous generators, or objects without a usable async
-iterator is rejected. `asynccontextmanager` and `aclosing` remain
-rejected.
+iterator is rejected. `asynccontextmanager` remains rejected.
 
 ## Function values
 

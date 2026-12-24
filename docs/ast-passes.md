@@ -8,8 +8,10 @@ Jasmin writer runs.
 | 1 | `infer_types` | Infers types, writes annotations into the tree, and collects module `global` names (`get_global_names`). |
 | 2 | `run_pass2` | Runs one children-first walk over the tree, applies registered processors, and appends queued top-level items. |
 
-`lower` in `Py2APK/compiler_j/passes/__init__.py` runs Pass 1 and then
-Pass 2. `compile_py2j` calls `lower`.
+`lower` in `Py2APK/compiler_j/passes/__init__.py` runs
+`normalize_signatures` (`Py2APK/compiler_j/passes/call_forms.py`), Pass 1,
+and then Pass 2. `compile_py2j` calls `lower`. `_read_tree` in the
+indexer also calls `normalize_signatures` before `infer_types`.
 
 ## How a processor works
 
@@ -39,9 +41,11 @@ register_processor("chained_in", is_chained_in, lower_chained_in)
   hoisted functions, box classes, and imports to be added to the module
   after the walk; every added top-level function and class method has
   `collect_function_facts` run on it.
-- `ctx.box_classes`, `ctx.global_names`, and `ctx.global_boxes`: shared
-  box-class cache (one single-field box class per type) and module-level
-  mutable global table populated from Pass 1.
+- `ctx.box_classes`, `ctx.global_names`, `ctx.global_boxes`, and
+  `ctx.str_constants`: shared box-class cache (one single-field box class
+  per type), module-level mutable global table populated from Pass 1, and
+  immutable module-level string constants populated once in `run_pass2`
+  for `const_template` (registered before `format_builtin`).
 - `ctx.error(node, msg)`: raises `JasminCompilerError` with the source
   path, user line number, and processor name.
 
@@ -107,6 +111,11 @@ Attached facts:
   untyped list assignment and usage facts read by `_classify_lists`.
 - `unclear_names`: locals assigned `None`, an empty container, or
   multiple values, read by `_hint_locals`.
+- `maybe_unassigned`: sorted `(name, lineno)` pairs for conditionally born
+  locals that may be read before assignment (used to emit compile-time
+  warnings).
+- `mutated_field_aliases`: attribute names aliased into a local and
+  mutated.
 
 Typed decisions (`_accepts_list_array` overload checks and `_walk_types`
 type inference) remain in the Jasmin writer, which stores per-body typed

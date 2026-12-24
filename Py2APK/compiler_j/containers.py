@@ -28,6 +28,7 @@ from Py2APK.compiler_j.types import (
     _LINKED_HASH_MAP,
     _STRING,
     _STRING_ARRAY,
+    JasminCompilerError,
     _internal_name,
     _list_element,
     _literal_int,
@@ -36,6 +37,17 @@ from Py2APK.compiler_j.types import (
 
 _MAP = "java/util/Map"
 _LIST = "Ljava/util/ArrayList;"
+
+
+def _is_empty_kind(node: ast.expr, literal: type[ast.expr], name: str) -> bool:
+    """Return whether ``node`` is an empty ``literal`` or ``name()``."""
+    if not _is_empty_container(node):
+        return False
+    return isinstance(node, literal) or (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == name
+    )
 
 
 @dataclass(frozen=True)
@@ -254,9 +266,33 @@ class _ContainersMixin(_CompilerBase):
         found = methods.get((func.attr, len(arguments)))
         if found is None or keywords:
             return None
-        one = func.attr == "split" and len(arguments) == 1
-        if one and self._literal_str(arguments[0]):
+        if func.attr == "split" and len(arguments) == 1 and self._literal_str(arguments[0]):
             return None  # ``calls.py`` has a shorter form for a literal.
+        return self._finish_container_call(
+            func.attr, methods, found, value, receiver, arguments, emit=emit
+        )
+
+    def _finish_container_call(
+        self,
+        name: str,
+        methods: dict[tuple[str, int], _Method],
+        found: _Method,
+        value: ast.expr,
+        receiver: str,
+        arguments: list[ast.expr],
+        *,
+        emit: bool,
+    ) -> str:
+        if (
+            name == "extend"
+            and _LIST_METHODS is methods
+            and len(arguments) == 1
+            and _is_empty_kind(arguments[0], ast.List, "list")
+        ):
+            if emit and not isinstance(value, ast.Name):
+                _ = self._expression(value)
+                self._instruction("pop")
+            return "V"
         result = self._container_result(found, receiver, arguments)
         if emit:
             _ = self._expression(value)
@@ -368,6 +404,11 @@ class _ContainersMixin(_CompilerBase):
 
     def _emit_collection(self, node: ast.expr, receiver: str) -> None:
         """Push a Java collection with the items of ``node``."""
+        if _is_empty_container(node):
+            self._instruction(
+                "invokestatic java/util/Collections/emptyList()Ljava/util/List;"
+            )
+            return
         kind = self._type_of(node)
         ready = _list_element(kind) is not None or kind == _HASH_SET
         value = node if ready else _listed(node)
@@ -631,9 +672,10 @@ class _ContainersMixin(_CompilerBase):
     def _container_binop(
         self, node: ast.BinOp, left: str, right: str, *, emit: bool
     ) -> str | None:
-        """Lower ``+`` and ``*`` on lists, and the set operators."""
-        if isinstance(node.op, ast.Mult):
-            return self._repeated(node, left, right, emit=emit)
+        """Lower ``+`` and ``*`` on lists, dict ``|``, and the set operators."""
+        special = self._special_container_binop(node, left, right, emit=emit)
+        if special is not None:
+            return special
         if left == right == "[B" and isinstance(node.op, ast.Add):
             if emit:
                 _ = self._expression(node.left)
@@ -672,6 +714,107 @@ class _ContainersMixin(_CompilerBase):
             if other != element and not _is_empty_container(node.left):
                 raise self.error(node, f"cannot add {right} to {left}")
         return result
+
+    def _special_container_binop(
+        self, node: ast.BinOp, left: str, right: str, *, emit: bool
+    ) -> str | None:
+        """Handle repetition, untyped ``object | object``, and dict operators."""
+        if isinstance(node.op, ast.Mult):
+            repeated = self._repeated(node, left, right, emit=emit)
+            if repeated is not None:
+                return repeated
+        if isinstance(node.op, ast.BitOr) and left == _OBJECT and right == _OBJECT:
+            if emit:
+                self._emit_as(node.left, _OBJECT)
+                self._emit_as(node.right, _OBJECT)
+                self._instruction('ldc "|"')
+                self._instruction(
+                    _helper("operate", _OBJECT + _OBJECT + _STRING, _OBJECT)
+                )
+            return _OBJECT
+        if (
+            self._is_map(left)
+            or self._is_map(right)
+            or _is_empty_kind(node.left, ast.Dict, "dict")
+            or _is_empty_kind(node.right, ast.Dict, "dict")
+        ):
+            return self._dict_binop(node, left, right, emit=emit)
+        return None
+
+    def _dict_binop(
+        self, node: ast.BinOp, left: str, right: str, *, emit: bool
+    ) -> str:
+        """Lower ``d1 | d2`` and reject other operators or non-dict operands."""
+        if not isinstance(node.op, ast.BitOr):
+            raise self.error(node, "a dict only supports the | merge operator")
+        left_empty = _is_empty_kind(node.left, ast.Dict, "dict")
+        right_empty = _is_empty_kind(node.right, ast.Dict, "dict")
+        left_map = self._is_map(left)
+        right_map = self._is_map(right)
+        if not (left_map or left_empty) or not (right_map or right_empty):
+            raise self.error(
+                node, f"cannot merge {left} and {right}; | on dict needs two dicts"
+            )
+        if left_empty and right_empty:
+            raise self.error(
+                node,
+                "an empty dict has no key or value type; write its type, "
+                "as in `items: dict[str, int] = {}`",
+            )
+        operands: list[ast.expr] = []
+        types: list[str] = []
+        if not left_empty:
+            operands.append(node.left)
+            types.append(left)
+        if not right_empty:
+            operands.append(node.right)
+            types.append(right)
+        if all(kind == _LINKED_HASH_MAP for kind in types):
+            merged = ast.copy_location(
+                ast.Dict([None] * len(operands), operands), node
+            )
+            return self._expression(merged) if emit else self._type_of(merged)
+        return self._merge_maps(node, operands, types, emit=emit)
+
+    def _merge_maps(
+        self,
+        node: ast.BinOp,
+        operands: list[ast.expr],
+        types: list[str],
+        *,
+        emit: bool,
+    ) -> str:
+        """Merge one or two ``java.util.Map`` operands into a new ``LinkedHashMap``."""
+        key_type, value_type = _map_items(types[0])
+        for kind in types[1:]:
+            other_key, other_value = _map_items(kind)
+            key_type = self._join_map_type(node, key_type, other_key, is_key=True)
+            value_type = self._join_map_type(
+                node, value_type, other_value, is_key=False
+            )
+        if emit:
+            self._instruction("new java/util/LinkedHashMap")
+            self._instruction("dup")
+            self._instruction("invokespecial java/util/LinkedHashMap/<init>()V")
+            for operand in operands:
+                self._instruction("dup")
+                _ = self._expression(operand)
+                self._instruction(
+                    "invokevirtual java/util/LinkedHashMap/putAll(Ljava/util/Map;)V"
+                )
+        return _map_type(key_type, value_type)
+
+    def _join_map_type(
+        self, node: ast.AST, known: str, current: str, *, is_key: bool
+    ) -> str:
+        if known == current:
+            return current
+        try:
+            return self._common_type(node, known, current)
+        except JasminCompilerError:
+            if is_key:
+                raise self.error(node, "a dict needs one key type") from None
+            return _OBJECT
 
     def _emit_as_list(self, node: ast.expr, wanted: str) -> None:
         if _is_empty_container(node) or _list_element(self._type_of(node)) is not None:
@@ -745,13 +888,18 @@ class _ContainersMixin(_CompilerBase):
         self._load_local(iterator)
         self._instruction(f"invokeinterface java/util/Iterator/next(){_OBJECT} 1")
         self._restore(element)
-        self._store_for_target(node, node.target, element)
-        self.loops.append((test, after))
-        self._statements(node.body)
-        self.loops.pop()
+        with self._nested_scope():
+            self._store_for_target(node, node.target, element)
+            self.loops.append((test, after))
+            try:
+                self._statements(node.body)
+            finally:
+                self.loops.pop()
         self._instruction(f"goto {test}")
         self._instruction(f"{end}:", indented=False)
-        self._statements(node.orelse)
+        if node.orelse:
+            with self._nested_scope():
+                self._statements(node.orelse)
         if node.orelse:
             self._instruction(f"{after}:", indented=False)
 

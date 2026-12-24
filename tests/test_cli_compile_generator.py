@@ -337,7 +337,8 @@ def _assert_generator_bytecode_invariants(
             following = after_switch[idx + 1 : idx + 4]
             for instr in following:
                 test.assertFalse(
-                    instr.startswith("getfield "),
+                    instr.startswith("getfield ")
+                    and not instr.endswith("/$inject Ljava/lang/Throwable;"),
                     f"unexpected reload at resume label {line}: {instr}",
                 )
 
@@ -380,7 +381,7 @@ class Host:
             gen, r'\.field private "e\$\d+" Ljava/lang/IllegalArgumentException;'
         )
         self.assertRegex(
-            gen, r'\.field private "e\$\d+" Ljava/util/NoSuchElementException;'
+            gen, r'\.field private "e\$\d+" Lpy2apk/KeyError;'
         )
         self.assertRegex(
             gen,
@@ -635,7 +636,13 @@ def main(args: list[str]) -> None:
             j_dir.mkdir()
             for name, text in outputs.items():
                 _ = (j_dir / name).write_text(text, encoding="utf-8")
-            j_files = [str(p) for p in sorted(j_dir.glob("*.j"))]
+            from Py2APK.stdlib_cache import ensure_stdlib_jasmin
+
+            stdlib_j = ensure_stdlib_jasmin()
+            j_files = [str(p) for p in sorted(j_dir.glob("*.j"))] + [
+                str(stdlib_j / "GeneratorExit.j"),
+                str(stdlib_j / "GeneratorClosed.j"),
+            ]
             _ = subprocess.run(  # noqa: S603
                 [java, "-jar", str(jasmin), "-d", str(classes), *j_files],
                 check=True,

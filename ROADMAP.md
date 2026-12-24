@@ -52,7 +52,7 @@ possible optimizer for that Smali, not part of the current pipeline.
 
 * A Smali backend, and any ReDex pass over that Smali.
 * Resource shrinking. R8 removes code only.
-* Python `asynccontextmanager` and `aclosing` are not implemented yet.
+* Python `asynccontextmanager` is not implemented yet.
 * The rest of `asyncio`. It has `run`, `gather`, `create_task`, `sleep`,
   `open_connection`, `Lock`, `Semaphore`, and `BoundedSemaphore`. These
   parts are missing:

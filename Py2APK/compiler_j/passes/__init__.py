@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import NoReturn
 
 from Py2APK.compiler_j.infer import clear_global_names, get_global_names, infer_types
-from Py2APK.compiler_j.types import JasminCompilerError
+from Py2APK.compiler_j.passes.call_forms import normalize_signatures
+from Py2APK.compiler_j.types import (
+    _STRING,
+    JasminCompilerError,
+    _constant_annotation_descriptor,
+    _module_constant_literal,
+)
 
 _STMT_LIST_FIELDS = frozenset({"body", "orelse", "finalbody"})
 
@@ -45,6 +51,7 @@ class Ctx:
     box_classes: dict[str, str] = field(default_factory=dict)
     global_names: frozenset[str] = frozenset()
     global_boxes: dict[str, str] = field(default_factory=dict)
+    str_constants: dict[str, str] = field(default_factory=dict)
     _added_top_level: list[ast.stmt] = field(default_factory=list)
     _added_imports: list[tuple[str, str]] = field(default_factory=list)
 
@@ -296,6 +303,27 @@ def _flush_added(tree: ast.Module, ctx: Ctx, *, run_facts: bool) -> None:
                     _facts.collect_function_facts(member, ctx)
 
 
+def _collect_str_constants(
+    tree: ast.Module, global_names: frozenset[str]
+) -> dict[str, str]:
+    """Collect module-level ``str`` constant literals, excluding mutable globals."""
+    constants: dict[str, str] = {}
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.AnnAssign) or stmt.value is None:
+            continue
+        if not isinstance(stmt.target, ast.Name):
+            continue
+        name = stmt.target.id
+        if name in global_names:
+            continue
+        if _constant_annotation_descriptor(stmt.annotation) != _STRING:
+            continue
+        literal = _module_constant_literal(stmt.value, _STRING)
+        if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
+            constants[name] = literal.value
+    return constants
+
+
 def run_pass2(
     tree: ast.Module,
     *,
@@ -306,7 +334,12 @@ def run_pass2(
     skip = _DISABLED | set(disabled)
     active = tuple(proc for proc in _PROCESSORS if proc.name not in skip)
     global_names = get_global_names(tree)
-    ctx = Ctx(source=source, module=tree, global_names=global_names)
+    ctx = Ctx(
+        source=source,
+        module=tree,
+        global_names=global_names,
+        str_constants=_collect_str_constants(tree, global_names),
+    )
     if global_names and "global_decl" not in skip and "global_refs" not in skip:
         _closures.prepare_globals(tree, ctx)
     _visit_node(tree, active, ctx, in_stmt_list=False)
@@ -323,7 +356,8 @@ def lower(
     disabled: Collection[str] = (),
 ) -> ast.Module:
     """Run pass 1 (``infer_types``) and pass 2 (registered processors)."""
-    typed = infer_types(tree)
+    normalized = normalize_signatures(tree)
+    typed = infer_types(normalized)
     return run_pass2(typed, source=source, disabled=disabled)
 
 
@@ -361,6 +395,11 @@ register_processor(
 register_processor("chained_in", _sugar.is_chained_in, _sugar.lower_chained_in)
 register_processor("map_multi", _sugar.is_map_multi, _sugar.lower_map_multi)
 register_processor("filter_none", _sugar.is_filter_none, _sugar.lower_filter_none)
+register_processor(
+    "const_template",
+    _text_formats.is_const_template,
+    _text_formats.lower_const_template,
+)
 register_processor(
     "format_builtin",
     _text_formats.is_format_builtin,

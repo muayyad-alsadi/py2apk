@@ -291,3 +291,40 @@ class CompileCommandTests(unittest.TestCase):
             self.assertTrue((jasmin_package / "Missing.j").is_file())
             self.assertEqual(equal_output.read_text(), "; current\n")
             self.assertEqual(older_output.read_text(), "; current\n")
+
+    def test_incremental_compile_invalidates_callers_on_signature_change(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            src = root / "src"
+            src.mkdir()
+            _ = (root / "AndroidManifest.xml").write_text(
+                "<manifest />", encoding="utf-8"
+            )
+            _alias_catalog(root / "jars.db")
+            callee = src / "Callee.py"
+            caller = src / "Caller.py"
+            _ = callee.write_text(
+                "def add(a: int, b: int = 1) -> int:\n    return a + b\n",
+                encoding="utf-8",
+            )
+            _ = caller.write_text(
+                "from Callee import add\n\ndef run() -> int:\n    return add(5)\n",
+                encoding="utf-8",
+            )
+            status, _out, err = self.run_compiler(root)
+            self.assertEqual(status, 0, err)
+            caller_j = root / ".py2apk" / "j" / "Caller.j"
+            self.assertIn("iconst_1", caller_j.read_text(encoding="utf-8"))
+
+            os.utime(caller, (1_700_000_000, 1_700_000_000))
+            _ = callee.write_text(
+                "def add(a: int, b: int = 2) -> int:\n    return a + b\n",
+                encoding="utf-8",
+            )
+            os.utime(callee, (1_800_000_000, 1_800_000_000))
+            status, out, err = self.run_compiler(root)
+            self.assertEqual(status, 0, err)
+            self.assertIn("compiled: 2", out)
+            self.assertIn("iconst_2", caller_j.read_text(encoding="utf-8"))

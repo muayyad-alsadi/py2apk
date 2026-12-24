@@ -73,6 +73,9 @@ def is_yield_from(node: ast.AST, ctx: Ctx) -> bool:
     return isinstance(node.value, ast.YieldFrom)
 
 
+_YIELD_FROM_ATTR = "_py2apk_yield_from"
+
+
 def lower_yield_from(node: ast.AST, ctx: Ctx) -> ast.AST:
     _ = ctx
     if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.YieldFrom):
@@ -80,7 +83,9 @@ def lower_yield_from(node: ast.AST, ctx: Ctx) -> ast.AST:
     # Each loop has a name of its own, because the item types can differ.
     name = f"_yielded{node.lineno}_{node.col_offset}"
     item = ast.Expr(ast.Yield(ast.Name(name, ast.Load())))
-    return ast.For(ast.Name(name, ast.Store()), node.value.value, [item], [])
+    loop = ast.For(ast.Name(name, ast.Store()), node.value.value, [item], [])
+    setattr(loop, _YIELD_FROM_ATTR, True)
+    return loop
 
 
 def is_math_constant(node: ast.AST, ctx: Ctx) -> bool:

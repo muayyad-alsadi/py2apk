@@ -159,6 +159,7 @@ _CONTAINER_CLASSES = (
     ("java/util/Collection", "java/lang/Object", 1),
     ("java/util/HashSet", "java/lang/Object", 0),
     ("java/util/LinkedHashMap", "java/lang/Object", 0),
+    ("java/util/LinkedHashSet", "java/util/HashSet", 0),
     ("java/util/List", "java/lang/Object", 1),
     ("java/util/Map", "java/lang/Object", 1),
     ("java/util/Set", "java/lang/Object", 1),
@@ -168,6 +169,7 @@ _CONTAINER_INTERFACES = (
     ("java/util/ArrayList", "java/util/List"),
     ("java/util/HashSet", "java/util/Set"),
     ("java/util/LinkedHashMap", "java/util/Map"),
+    ("java/util/LinkedHashSet", "java/util/Set"),
     ("java/util/List", "java/util/Collection"),
     ("java/util/Set", "java/util/Collection"),
 )
@@ -187,6 +189,12 @@ def _rows(
         found.append((owner, name, params, result, static, opcode))
     return tuple(found)
 
+
+_REFLECT_METHODS = (
+    *_rows("java/lang/Class", "invokevirtual", f"getMethod({_STRING}[Ljava/lang/Class;)Ljava/lang/reflect/Method;"),
+    *_rows("java/lang/reflect/Method", "invokevirtual", f"invoke({_ANY}[{_ANY}){_ANY}"),
+    *_rows("java/lang/reflect/InvocationTargetException", "invokevirtual", "getCause()Ljava/lang/Throwable;"),
+)
 
 _CONTAINER_METHODS = (
     *_rows("java/util/Arrays", "invokestatic", f"copyOfRange([BII)[B copyOfRange([{_ANY}II)[{_ANY}"),
@@ -236,11 +244,13 @@ _CONTAINER_METHODS = (
     *_rows(
         "java/util/Map",
         "invokeinterface",
-        f"get({_ANY}){_ANY} put({_ANY}{_ANY}){_ANY} containsKey({_ANY})Z "
-        f"remove({_ANY}){_ANY} keySet()Ljava/util/Set; size()I",
+        f"get({_ANY}){_ANY} put({_ANY}{_ANY}){_ANY} putAll(Ljava/util/Map;)V "
+        f"containsKey({_ANY})Z remove({_ANY}){_ANY} keySet()Ljava/util/Set; size()I",
     ),
     *_rows("java/util/LinkedHashMap", "invokespecial", "<init>()V <init>(Ljava/util/Map;)V"),
-    *_rows("java/util/LinkedHashMap", "invokevirtual", f"put({_ANY}{_ANY}){_ANY}"),
+    *_rows("java/util/LinkedHashMap", "invokevirtual", f"put({_ANY}{_ANY}){_ANY} putAll(Ljava/util/Map;)V"),
+    *_rows("java/util/LinkedHashSet", "invokespecial", f"<init>()V <init>({_COLLECTION})V"),
+    *_rows("java/util/LinkedHashSet", "invokevirtual", f"addAll({_COLLECTION})Z"),
     *_rows("java/util/HashSet", "invokespecial", "<init>()V"),
     *_rows("java/util/HashSet", "invokevirtual", f"add({_ANY})Z size()I"),
 )
@@ -314,7 +324,11 @@ _NETWORK_METHODS = (
 
 _RUNTIME_CLASSES = (
     ("java/lang/Object", None, 0),
+    ("java/lang/AutoCloseable", "java/lang/Object", 1),
+    ("java/lang/System", "java/lang/Object", 0),
     ("java/lang/Throwable", "java/lang/Object", 0),
+    ("java/lang/reflect/Method", "java/lang/Object", 0),
+    ("java/lang/reflect/InvocationTargetException", "java/lang/Exception", 0),
     ("java/lang/Exception", "java/lang/Throwable", 0),
     ("java/lang/RuntimeException", "java/lang/Exception", 0),
     ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
@@ -348,6 +362,7 @@ _RUNTIME_CLASSES = (
     ("java/util/zip/InflaterInputStream", "java/io/FilterInputStream", 0),
     ("java/util/zip/GZIPInputStream", "java/util/zip/InflaterInputStream", 0),
     ("java/io/FilterOutputStream", "java/io/OutputStream", 0),
+    ("java/io/PrintStream", "java/io/FilterOutputStream", 0),
     ("java/util/zip/DeflaterOutputStream", "java/io/FilterOutputStream", 0),
     ("java/util/zip/GZIPOutputStream", "java/util/zip/DeflaterOutputStream", 0),
     ("java/lang/Thread", "java/lang/Object", 0),
@@ -377,6 +392,7 @@ _ROUNDING_MODE = "Ljava/math/RoundingMode;"
 
 _RUNTIME_FIELDS = (
     ("java/lang/Byte", "TYPE", "Ljava/lang/Class;", 1),
+    ("java/lang/System", "err", "Ljava/io/PrintStream;", 1),
     ("java/util/Locale", "ROOT", _LOCALE, 1),
     ("java/math/RoundingMode", "HALF_EVEN", _ROUNDING_MODE, 1),
     *_RUNTIME_REGEX_FIELDS,
@@ -483,6 +499,8 @@ _RUNTIME_METHODS = (
     ("java/lang/Integer", "valueOf", "I", "Ljava/lang/Integer;", 1, "invokestatic"),
     ("java/lang/Math", "abs", "I", "I", 1, "invokestatic"),
     ("java/lang/System", "currentTimeMillis", "", "J", 1, "invokestatic"),
+    ("java/io/PrintStream", "println", "Ljava/lang/Object;", "V", 0, "invokevirtual"),
+    ("java/io/PrintStream", "println", _STRING, "V", 0, "invokevirtual"),
     ("java/lang/Thread", "sleep", "J", "V", 1, "invokestatic"),
     ("java/util/ArrayList", "<init>", "", "V", 0, "invokespecial"),
     ("java/util/ArrayList", "add", "Ljava/lang/Object;", "Z", 0, "invokevirtual"),
@@ -538,6 +556,7 @@ _RUNTIME_METHODS = (
     *_RUNTIME_EXTRA_METHODS,
     *_RUNTIME_REGEX_METHODS,
     *_CONTAINER_METHODS,
+    *_REFLECT_METHODS,
     *_NETWORK_METHODS,
     ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),
     ("java/util/concurrent/Executor", "execute", "Ljava/lang/Runnable;", "V", 0, "invokeinterface"),

@@ -1145,22 +1145,6 @@ class ModuleConstantsTests(unittest.TestCase):
     def test_module_constant_rejections(self) -> None:
         cases: tuple[tuple[str, dict[str, str], str], ...] = (
             (
-                "non_literal_call",
-                {
-                    "bad.py": (
-                        "def make() -> int:\n"
-                        "    return 2\n\n"
-                        "AF_INET: int = make()\n"
-                    )
-                },
-                "unsupported module statement",
-            ),
-            (
-                "non_literal_binop",
-                {"bad.py": "AF_INET: int = 1 + 1\n"},
-                "unsupported module statement",
-            ),
-            (
                 "bool_as_int",
                 {"bad.py": "AF_INET: int = True\n"},
                 "unsupported module statement",

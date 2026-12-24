@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import ast
 import json
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -307,6 +307,15 @@ class _CompilerCore:
         self.regions: list[_Region] = []
         self._born_inits: list[str] = []
         self._born_slots: set[int] = set()
+        self._stmt_depth: int = 0
+
+    @contextmanager
+    def _nested_scope(self) -> Generator[None, None, None]:
+        self._stmt_depth += 1
+        try:
+            yield
+        finally:
+            self._stmt_depth -= 1
 
     def _leaving(self, depth: int) -> AbstractContextManager[None]:
         raise NotImplementedError(depth)
@@ -499,7 +508,10 @@ class _CompilerCore:
             return True
         if wanted == "Ljava/lang/Object;" and actual.startswith(("L", "[")):
             return True
-        if wanted == "Ljava/util/Iterator;" and self._is_generator_type(actual):
+        if wanted in {
+            "Ljava/util/Iterator;",
+            "Ljava/lang/AutoCloseable;",
+        } and self._is_generator_type(actual):
             return True
         if not (actual.startswith("L") and wanted.startswith("L")):
             return False
@@ -541,6 +553,14 @@ class _CompilerCore:
     def _validate_exit_params(
         self, method: _MethodSignature, name: str, node: ast.AST
     ) -> None:
+        if method.vararg is not None and method.regular_count == 0:
+            if self._exit_param_kind(method.vararg[1]) is None:
+                raise self.error(
+                    node,
+                    f"{name} parameters must be object, type[BaseException] | None "
+                    "(BaseException | None), or BaseException",
+                )
+            return
         if len(method.parameters) != 3:
             raise self.error(node, f"{name} must take three arguments")
         first = self._exit_param_kind(method.parameters[0])
@@ -1125,9 +1145,6 @@ class _CompilerCore:
 
     def _condition_jump_false(self, node: ast.expr, label: str) -> None:
         raise NotImplementedError((node, label))
-
-    def _define_born(self, mark: int, defined: set[str]) -> None:
-        raise NotImplementedError((mark, defined))
 
     def _emit_arguments(self, node: ast.Call, expected: tuple[str, ...]) -> None:
         raise NotImplementedError((node, expected))

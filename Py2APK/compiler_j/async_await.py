@@ -10,6 +10,10 @@ from typing import Any, ClassVar
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
 from Py2APK.compiler_j.generic import _items_of
+from Py2APK.compiler_j.passes.call_forms import (
+    all_parameters,
+    regular_parameters,
+)
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERABLE_DESCRIPTOR,
     _ASYNC_ITERATOR_DESCRIPTOR,
@@ -259,6 +263,11 @@ class _AsyncIteratorMixin(_CompilerBase):
         return None
 
     def _promises_for_owner(self, owner: str, name: str) -> str | None:
+        if owner in self.async_generator_elements:
+            if name == "aclose":
+                return "V"
+            if name == "__anext__":
+                return self.async_generator_elements[owner]
         if owner == self.class_internal:
             found = self.promises.get(name)
             if found is not None:
@@ -717,7 +726,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         capture_defs: list[tuple[str, str, str]] = []
         if not is_static:
             capture_defs.append(("$self", "self", _descriptor(self.class_internal)))
-        arguments = node.args.args if is_static else node.args.args[1:]
+        arguments = all_parameters(node.args, has_self=not is_static)
         for argument, descriptor in zip(arguments, signature.parameters, strict=True):
             capture_defs.append((argument.arg, argument.arg, descriptor))
         return capture_defs
@@ -748,6 +757,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
             self.loops,
             self.handlers,
             self.regions,
+            self._stmt_depth,
             self.method_result,
             self.in_async,
             self.discard_expression,
@@ -779,6 +789,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 self.loops,
                 self.handlers,
                 self.regions,
+                self._stmt_depth,
                 self.method_result,
                 self.in_async,
                 self.discard_expression,
@@ -866,6 +877,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.regions = []
         self._born_inits = []
         self._born_slots = set()
+        self._stmt_depth = 0
         self.method_result = element
         self.in_async = True
         self.discard_expression = False
@@ -883,8 +895,8 @@ class _AsyncMixin(_AsyncIteratorMixin):
             slot += 2 if descriptor in {"D", "J"} else 1
         self.next_local = slot
         self.lambda_body = "self" in self.locals
-        arguments = node.args.args if is_static else node.args.args[1:]
-        self._note_parameter_annotations(arguments)
+        regular, _, _ = regular_parameters(node.args, has_self=not is_static)
+        self._note_parameter_annotations(regular)
         self._classify_lists(node)
         for field_name, local_name, descriptor in capture_defs:
             self._instruction("aload_0")

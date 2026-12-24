@@ -215,8 +215,8 @@ the element type. `anext(it)` and `anext(it, default)` work in and
 outside async definitions; `anext` calls `__anext__` directly and does
 not call `__aiter__` on each step. `async with` compiles for classes
 with an async `__aenter__` and `__aexit__`; `asynccontextmanager` and
-`aclosing` stay rejected. `__aexit__(self, *args)` stays rejected until
-`call-forms`, and there is no traceback object. Awaiting a raw or unknown
+stays rejected (`aclosing` and `__aexit__(self, *args)` are supported), and
+there is no traceback object.
 `Promise`, awaiting a plain `Callable` value, `async def __init__`,
 decorated async definitions, nested async definitions, `yield from` in
 an async generator, `-> None` with `yield`, and a return value from an
@@ -331,5 +331,25 @@ to JSON. `heapq`, `difflib`, `argparse`, and
 - Two yields, or a yield inside a loop, under `@contextmanager`.
 - `suppress` given a value that is not a type name, and `ExceptionGroup`.
 - `closing` on a value that is not `AutoCloseable`.
-- `ExitStack`, `chdir`, `redirect_stdout`, `redirect_stderr`,
-  `asynccontextmanager`, and `aclosing`.
+- `ExitStack`, `chdir`, `redirect_stdout`, `redirect_stderr`, and
+  `asynccontextmanager`.
+
+## Additional known limits
+
+- Reading a conditionally born local before any assignment reads the JVM
+  default (`0`/`None`) instead of raising `UnboundLocalError`; the compiler
+  emits a compile-time warning.
+- `list[T]` parameters compile as fixed arrays and rebind on `+=`/`*=` until
+  `list-param-alias` lands; `a += (len(a) for ...)` reading a list while
+  growing is unsupported.
+- `dict |= [("a", 1)]` (iterable-of-pairs RHS), unannotated `a = {}; a |= {...}`,
+  and custom `__or__`/`__ior__` on user classes are unsupported. Mixing
+  `int` and `float` values in `d1 | d2` widens to `float`.
+- `gen.send(val)`, GC-time finalization of unclosed named generators,
+  cross-thread `close()`, and early-exit cleanup for `islice(gen(), 1)` or
+  `any(... for x in gen())` are unsupported.
+- `f(*items)` into a fixed-arity function with omitted required parameters,
+  `f(**options)` without `**kwargs`, Java varargs, and `lambda` with
+  `*args`/`**kwargs`/defaults are unsupported.
+- Cross-module constant format templates, class/local constant templates,
+  and runtime dynamic format specs are unsupported.

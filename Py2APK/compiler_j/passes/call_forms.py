@@ -1,0 +1,318 @@
+"""Lightweight signature normalization and constant-folding helpers.
+
+Runs before ``infer_types`` in both ``_read_tree`` and ``lower`` so the
+indexer and the compiler observe the same folded default expressions without
+running Pass 2 during indexing.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Mapping
+
+_UNFOLDABLE = object()
+_MAX_FOLD_SHIFT = 64
+_MAX_FOLD_REPEAT = 10_000
+
+
+def _mutated_module_names(tree: ast.Module) -> set[str]:
+    """Return module-level names assigned more than once or declared ``global``."""
+    assigned: set[str] = set()
+    mutated: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.value is None:
+                continue
+            name = stmt.target.id
+            if name in assigned:
+                mutated.add(name)
+            assigned.add(name)
+            continue
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if target.id in assigned:
+                    mutated.add(target.id)
+                assigned.add(target.id)
+            continue
+        if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+            mutated.add(stmt.target.id)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            mutated.update(node.names)
+    return mutated
+
+
+def _eval_unary(op: ast.unaryop, value: object) -> object:
+    if isinstance(op, ast.Not):
+        if isinstance(value, bool | int | float | str | bytes) or value is None:
+            return not value
+        return _UNFOLDABLE
+    if isinstance(value, bool):
+        return _UNFOLDABLE
+    if isinstance(op, ast.USub) and isinstance(value, int | float):
+        return -value
+    if isinstance(op, ast.UAdd) and isinstance(value, int | float):
+        return +value
+    if isinstance(op, ast.Invert) and isinstance(value, int):
+        return ~value
+    return _UNFOLDABLE
+
+
+def _eval_int_binop(op: ast.operator, left: int, right: int) -> object:
+    if isinstance(op, ast.LShift):
+        return left << right if 0 <= right <= _MAX_FOLD_SHIFT else _UNFOLDABLE
+    if isinstance(op, ast.RShift):
+        return left >> right if 0 <= right <= _MAX_FOLD_SHIFT else _UNFOLDABLE
+    if isinstance(op, ast.BitOr):
+        return left | right
+    if isinstance(op, ast.BitXor):
+        return left ^ right
+    if isinstance(op, ast.BitAnd):
+        return left & right
+    return _UNFOLDABLE
+
+
+def _eval_num_binop(
+    op: ast.operator, left: int | float, right: int | float
+) -> object:
+    if isinstance(op, ast.Sub):
+        return left - right
+    if isinstance(op, ast.Div):
+        return left / right if right != 0 else _UNFOLDABLE
+    if isinstance(op, ast.FloorDiv):
+        return left // right if right != 0 else _UNFOLDABLE
+    if isinstance(op, ast.Mod):
+        return left % right if right != 0 else _UNFOLDABLE
+    if isinstance(op, ast.Pow):
+        if isinstance(right, int) and 0 <= right <= _MAX_FOLD_SHIFT:
+            return left**right
+        return _UNFOLDABLE
+    if isinstance(left, int) and isinstance(right, int):
+        return _eval_int_binop(op, left, right)
+    return _UNFOLDABLE
+
+
+def _eval_binop(op: ast.operator, left: object, right: object) -> object:
+    if isinstance(left, bool) or isinstance(right, bool):
+        return _UNFOLDABLE
+    if isinstance(op, ast.Add):
+        if isinstance(left, int | float) and isinstance(right, int | float):
+            return left + right
+        if isinstance(left, str) and isinstance(right, str):
+            return left + right
+        return _UNFOLDABLE
+    if isinstance(op, ast.Mult):
+        if isinstance(left, int | float) and isinstance(right, int | float):
+            return left * right
+        if isinstance(left, str) and isinstance(right, int):
+            return left * right if 0 <= right <= _MAX_FOLD_REPEAT else _UNFOLDABLE
+        if isinstance(left, int) and isinstance(right, str):
+            return left * right if 0 <= left <= _MAX_FOLD_REPEAT else _UNFOLDABLE
+        return _UNFOLDABLE
+    if isinstance(left, int | float) and isinstance(right, int | float):
+        return _eval_num_binop(op, left, right)
+    return _UNFOLDABLE
+
+
+def _eval_constant(
+    expr: ast.expr, constants: Mapping[str, object] | None = None
+) -> object:
+    if isinstance(expr, ast.Constant):
+        if (
+            isinstance(expr.value, bool | int | float | str | bytes)
+            or expr.value is None
+        ):
+            return expr.value
+        return _UNFOLDABLE
+    if isinstance(expr, ast.Name):
+        if constants is not None and expr.id in constants:
+            return constants[expr.id]
+        return _UNFOLDABLE
+    if isinstance(expr, ast.UnaryOp):
+        operand = _eval_constant(expr.operand, constants)
+        if operand is _UNFOLDABLE:
+            return _UNFOLDABLE
+        return _eval_unary(expr.op, operand)
+    if isinstance(expr, ast.BinOp):
+        left = _eval_constant(expr.left, constants)
+        if left is _UNFOLDABLE:
+            return _UNFOLDABLE
+        right = _eval_constant(expr.right, constants)
+        if right is _UNFOLDABLE:
+            return _UNFOLDABLE
+        return _eval_binop(expr.op, left, right)
+    if isinstance(expr, ast.Tuple):
+        items: list[object] = []
+        for elt in expr.elts:
+            folded = _eval_constant(elt, constants)
+            if folded is _UNFOLDABLE:
+                return _UNFOLDABLE
+            items.append(folded)
+        return tuple(items)
+    return _UNFOLDABLE
+
+
+def _value_to_ast(value: object, origin: ast.AST) -> ast.expr | None:
+    if isinstance(value, bool | int | float | str | bytes) or value is None:
+        return ast.copy_location(ast.Constant(value), origin)
+    if isinstance(value, tuple):
+        elts: list[ast.expr] = []
+        for item in value:
+            node = _value_to_ast(item, origin)
+            if node is None:
+                return None
+            elts.append(node)
+        return ast.copy_location(ast.Tuple(elts=elts, ctx=ast.Load()), origin)
+    return None
+
+
+def fold_constant_expr(
+    expr: ast.expr, constants: Mapping[str, object] | None = None
+) -> ast.expr | None:
+    """Fold ``expr`` to a constant or tuple of constants, or return ``None``."""
+    value = _eval_constant(expr, constants)
+    if value is _UNFOLDABLE:
+        return None
+    return _value_to_ast(value, expr)
+
+
+def collect_module_constants(tree: ast.Module) -> dict[str, object]:
+    """Return module-level constant bindings from ``tree`` in source order."""
+    mutated = _mutated_module_names(tree)
+    constants: dict[str, object] = {}
+    for stmt in tree.body:
+        name: str | None = None
+        value_expr: ast.expr | None = None
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            name = stmt.target.id
+            value_expr = stmt.value
+        elif (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name = stmt.targets[0].id
+            value_expr = stmt.value
+        if name is None or value_expr is None or name in mutated:
+            continue
+        evaluated = _eval_constant(value_expr, constants)
+        if evaluated is _UNFOLDABLE or evaluated is None:
+            continue
+        constants[name] = evaluated
+    return constants
+
+
+def regular_parameters(
+    args: ast.arguments, *, has_self: bool = False
+) -> tuple[list[ast.arg], int, int]:
+    """Return ``(regular_args, posonly_count, kwonly_count)`` in JVM order.
+
+    Regular parameters are ordered ``posonly + args + kwonly``, excluding the
+    leading ``self`` parameter when ``has_self`` is true.
+    """
+    posonly = list(args.posonlyargs)
+    normal = list(args.args)
+    if has_self:
+        if posonly:
+            posonly = posonly[1:]
+        elif normal:
+            normal = normal[1:]
+    kwonly = list(args.kwonlyargs)
+    return posonly + normal + kwonly, len(posonly), len(kwonly)
+
+
+def all_parameters(
+    args: ast.arguments, *, has_self: bool = False
+) -> list[ast.arg]:
+    """Return all JVM-visible parameters in canonical order.
+
+    Order: ``posonly + args + kwonly + [vararg] + [kwarg]``, excluding the
+    leading ``self`` parameter when ``has_self`` is true.
+    """
+    ordered, _, _ = regular_parameters(args, has_self=has_self)
+    if args.vararg is not None:
+        ordered.append(args.vararg)
+    if args.kwarg is not None:
+        ordered.append(args.kwarg)
+    return ordered
+
+
+def parameter_default_pairs(
+    args: ast.arguments, *, has_self: bool = False
+) -> tuple[list[tuple[ast.arg, ast.expr]], ast.expr | None]:
+    """Return ``(pairs, self_default)`` for positional and keyword-only defaults.
+
+    ``pairs`` maps each parameter with a default (excluding ``self``) to its
+    default AST expression. If ``has_self`` is true and a default lands on the
+    leading parameter, ``self_default`` is that default expression.
+    """
+    positional = args.posonlyargs + args.args
+    raw_defaults = args.defaults
+    count = min(len(positional), len(raw_defaults))
+    start = len(positional) - count
+    if has_self and count > 0 and start == 0:
+        return [], raw_defaults[-count]
+    pairs: list[tuple[ast.arg, ast.expr]] = []
+    if count > 0:
+        for argument, expr in zip(
+            positional[start:], raw_defaults[-count:], strict=True
+        ):
+            pairs.append((argument, expr))
+    for argument, expr in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+        if expr is not None:
+            pairs.append((argument, expr))
+    return pairs, None
+
+
+def vararg_annotation(arg: ast.arg) -> ast.expr:
+    """Return ``tuple[T, ...]`` for an annotated ``*args: T`` parameter."""
+    if arg.annotation is None:
+        raise ValueError(f"vararg {arg.arg!r} has no annotation")
+    inner = ast.Tuple(
+        elts=[arg.annotation, ast.Constant(Ellipsis)], ctx=ast.Load()
+    )
+    made = ast.Subscript(ast.Name("tuple", ast.Load()), inner, ast.Load())
+    return ast.fix_missing_locations(ast.copy_location(made, arg))
+
+
+def kwarg_annotation(arg: ast.arg) -> ast.expr:
+    """Return ``dict[str, T]`` for an annotated ``**kwargs: T`` parameter."""
+    if arg.annotation is None:
+        raise ValueError(f"kwarg {arg.arg!r} has no annotation")
+    inner = ast.Tuple(
+        elts=[ast.Name("str", ast.Load()), arg.annotation], ctx=ast.Load()
+    )
+    made = ast.Subscript(ast.Name("dict", ast.Load()), inner, ast.Load())
+    return ast.fix_missing_locations(ast.copy_location(made, arg))
+
+
+def _fold_function_defaults(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    constants: Mapping[str, object],
+) -> None:
+    for index, expr in enumerate(node.args.defaults):
+        folded = fold_constant_expr(expr, constants)
+        if folded is not None:
+            node.args.defaults[index] = folded
+    for index, expr in enumerate(node.args.kw_defaults):
+        if expr is None:
+            continue
+        folded = fold_constant_expr(expr, constants)
+        if folded is not None:
+            node.args.kw_defaults[index] = folded
+
+
+def normalize_signatures(tree: ast.Module) -> ast.Module:
+    """Normalize function signatures in ``tree`` before type inference.
+
+    Folds constant default expressions (module constant names, constant
+    arithmetic, and literal tuples) in place. Idempotent and safe to run in
+    ``_read_tree`` without Pass 2.
+    """
+    constants = collect_module_constants(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            _fold_function_defaults(node, constants)
+    return tree

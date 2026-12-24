@@ -264,6 +264,18 @@ class _LambdasMixin(_CompilerBase):
             methods,
         )
 
+    def _lambda_body_locals(
+        self,
+        parameters: tuple[tuple[str, str], ...],
+        captures: list[tuple[str, str]],
+    ) -> tuple[dict[str, tuple[int, str]], int]:
+        body_locals: dict[str, tuple[int, str]] = {}
+        slot = 1
+        for name, descriptor in (*parameters, *captures):
+            body_locals[name] = (slot, descriptor)
+            slot += 2 if descriptor in {"D", "J"} else 1
+        return body_locals, slot
+
     def _compile_lambda_body(
         self,
         node: ast.Lambda,
@@ -273,14 +285,7 @@ class _LambdasMixin(_CompilerBase):
         captures: list[tuple[str, str]],
         mismatch: str,
     ) -> tuple[list[str], int]:
-        body_locals: dict[str, tuple[int, str]] = {}
-        slot = 1
-        for name, descriptor in parameters:
-            body_locals[name] = (slot, descriptor)
-            slot += 2 if descriptor in {"D", "J"} else 1
-        for name, descriptor in captures:
-            body_locals[name] = (slot, descriptor)
-            slot += 2 if descriptor in {"D", "J"} else 1
+        body_locals, slot = self._lambda_body_locals(parameters, captures)
         saved = (
             self.instructions,
             self.locals,
@@ -289,12 +294,18 @@ class _LambdasMixin(_CompilerBase):
             self.list_elements,
             self.in_async,
             self.promise_elements,
+            self._stmt_depth,
+            self._born_inits,
+            self._born_slots,
         )
         self.instructions = []
         self.locals = body_locals
         self.next_local = slot
         self.lambda_body = True
         self.in_async = False
+        self._stmt_depth = 0
+        self._born_inits = []
+        self._born_slots = set()
         self.promise_elements = {
             name: self.promise_elements[name]
             for name, _descriptor in captures
@@ -309,7 +320,7 @@ class _LambdasMixin(_CompilerBase):
             self._load_captures(internal, captures, body_locals)
             produced = self._expression_as(node.body, result)
             self._finish_lambda_result(node, produced, result, mismatch)
-            body = list(self.instructions)
+            body = [*self._born_inits, *self.instructions]
             limit = self.next_local
         finally:
             (
@@ -320,6 +331,9 @@ class _LambdasMixin(_CompilerBase):
                 self.list_elements,
                 self.in_async,
                 self.promise_elements,
+                self._stmt_depth,
+                self._born_inits,
+                self._born_slots,
             ) = saved
         return body, limit
 

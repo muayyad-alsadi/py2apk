@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -14,6 +15,7 @@ from Py2APK.compiler_j.generic import (
     _container_type,
     _is_empty_container,
     _items_of,
+    _tuple_items,
     _Typed,
     is_constant_value,
 )
@@ -30,6 +32,21 @@ class JasminCompilerError(Exception):
 
 
 @dataclass(frozen=True)
+class _DefaultField:
+    """A non-literal parameter default stored in a ``<clinit>`` static field."""
+
+    owner: str
+    field_name: str
+    descriptor: str
+    expr: ast.expr
+
+
+def _default_field_name(owner_func: str, param_name: str) -> str:
+    """Return the synthetic static field name for a non-literal default."""
+    return f"$def${owner_func}${param_name}"
+
+
+@dataclass(frozen=True)
 class _MethodSignature:
     parameters: tuple[str, ...]
     result: str
@@ -37,10 +54,29 @@ class _MethodSignature:
     owner: str = ""
     parameter_names: tuple[str, ...] = ()
     parameter_defaults: dict[str, ast.Constant] = field(default_factory=dict)
+    posonly_count: int = 0
+    kwonly_count: int = 0
+    vararg: tuple[str, str] | None = None
+    kwarg: tuple[str, str] | None = None
+    default_fields: dict[str, _DefaultField] = field(default_factory=dict)
 
     @property
     def descriptor(self) -> str:
         return f"({''.join(self.parameters)}){self.result}"
+
+    @property
+    def regular_count(self) -> int:
+        return len(self.parameters) - int(self.vararg is not None) - int(
+            self.kwarg is not None
+        )
+
+    @property
+    def positional_count(self) -> int:
+        return self.regular_count - self.kwonly_count
+
+    @property
+    def kwonly_names(self) -> tuple[str, ...]:
+        return self.parameter_names[self.positional_count : self.regular_count]
 
 
 @dataclass
@@ -55,6 +91,13 @@ class LocalType:
     static_fields: dict[str, str] = field(default_factory=dict)
     constructor_names: tuple[str, ...] = ()
     constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
+    constructor_posonly_count: int = 0
+    constructor_kwonly_count: int = 0
+    constructor_vararg: tuple[str, str] | None = None
+    constructor_kwarg: tuple[str, str] | None = None
+    constructor_default_fields: dict[str, _DefaultField] = field(
+        default_factory=dict
+    )
     is_dataclass: bool = False
     promises: dict[str, str] = field(default_factory=dict)
     # Synthetic ``Class$agen$N`` internal name -> yielded JVM element type.
@@ -214,44 +257,185 @@ def _dataclass_default_message(name: str) -> str:
     return f"dataclass default for {name!r} must be a matching literal"
 
 
-def _parameter_default_map(
+def _unwrap_annotation(annotation: ast.expr | None) -> ast.expr | None:
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            annotation = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return None
+    optional = _optional_member(annotation)
+    return optional if optional is not None else annotation
+
+
+def _tuple_annotation_arity(annotation: ast.expr | None) -> int | None:
+    """Return fixed tuple arity, ``-1`` for variadic/bare ``tuple``, or ``None``."""
+    unwrapped = _unwrap_annotation(annotation)
+    if isinstance(unwrapped, ast.Name) and unwrapped.id == "tuple":
+        return -1
+    if not isinstance(unwrapped, ast.Subscript) or not isinstance(
+        unwrapped.value, ast.Name
+    ):
+        return None
+    if unwrapped.value.id != "tuple":
+        return None
+    inner = (
+        unwrapped.slice.elts
+        if isinstance(unwrapped.slice, ast.Tuple)
+        else [unwrapped.slice]
+    )
+    if (
+        len(inner) == 2
+        and isinstance(inner[1], ast.Constant)
+        and inner[1].value is Ellipsis
+    ):
+        return -1
+    return len(inner)
+
+
+def _tuple_default_literal(
+    value: ast.Tuple,
+    annotation: ast.expr | None,
+    descriptor: str,
+) -> tuple[ast.Constant | None, str | None]:
+    arity = _tuple_annotation_arity(annotation)
+    if arity is None:
+        return None, "default parameter value must be a literal constant"
+    if arity >= 0 and len(value.elts) != arity:
+        return (
+            None,
+            f"tuple default length {len(value.elts)} does not match {arity}",
+        )
+    fixed_items = _tuple_items(descriptor)
+    if fixed_items is not None:
+        if len(value.elts) != len(fixed_items):
+            return (
+                None,
+                f"tuple default length {len(value.elts)} does not match {len(fixed_items)}",
+            )
+        elem_descriptors = fixed_items
+    elif descriptor.startswith("["):
+        elem_descriptors = (descriptor[1:],) * len(value.elts)
+    else:
+        return None, f"unsupported default parameter type {descriptor}"
+    matched_elts: list[ast.expr] = []
+    for elt, elem_desc in zip(value.elts, elem_descriptors, strict=True):
+        constant, reason = _default_literal(elt, _unboxed(elem_desc))
+        if constant is None:
+            return None, reason
+        matched_elts.append(constant)
+    built = ast.copy_location(
+        ast.Tuple(elts=matched_elts, ctx=ast.Load()), value
+    )
+    return cast("ast.Constant", built), None
+
+
+def _is_mutable_literal(expr: ast.expr) -> bool:
+    return isinstance(expr, ast.List | ast.Dict | ast.Set)
+
+
+def _is_literal_node(expr: ast.expr) -> bool:
+    if isinstance(expr, ast.Constant | ast.Tuple):
+        return True
+    return (
+        isinstance(expr, ast.UnaryOp)
+        and isinstance(expr.op, ast.USub | ast.UAdd)
+        and isinstance(expr.operand, ast.Constant)
+    )
+
+
+def _parameter_defaults(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
     descriptors: dict[str, str],
     *,
     has_self: bool,
-) -> dict[str, ast.Constant]:
-    """Return the checked trailing defaults of ``function`` by parameter name.
+    owner: str = "",
+    constants: Mapping[str, object] | None = None,
+    allow_non_literal: bool = False,
+) -> tuple[dict[str, ast.Constant], dict[str, _DefaultField]]:
+    """Return ``(literal_defaults, default_fields)`` keyed by parameter name.
 
-    ``descriptors`` maps each annotated parameter name to its JVM descriptor.
-    Defaults of positional-only parameters are left to the caller's check.
-    Raise ``_DefaultValueError`` for a default the compiler cannot record.
+    Handles positional-only, positional, and keyword-only parameters, folds
+    constant expressions and module constants, accepts literal tuples for
+    tuple-typed parameters, and optionally records non-literal defaults as
+    ``_DefaultField`` entries for ``<clinit>`` emission.
     """
-    arguments = function.args.args
-    raw_defaults = function.args.defaults
-    count = min(len(arguments), len(raw_defaults))
-    if count == 0:
-        return {}
-    start = len(arguments) - count
-    if has_self and start == 0:
+    from Py2APK.compiler_j.passes.call_forms import (
+        fold_constant_expr,
+        parameter_default_pairs,
+    )
+
+    pairs, self_default = parameter_default_pairs(
+        function.args, has_self=has_self
+    )
+    if self_default is not None:
         raise _DefaultValueError(
-            raw_defaults[-count], "default value on 'self' is unsupported"
+            self_default, "default value on 'self' is unsupported"
         )
+    if not pairs:
+        return {}, {}
     defaults: dict[str, ast.Constant] = {}
-    for argument, expr in zip(
-        arguments[start:], raw_defaults[-count:], strict=True
-    ):
+    default_fields: dict[str, _DefaultField] = {}
+    for argument, expr in pairs:
         descriptor = descriptors.get(argument.arg)
         if descriptor is None:
             continue
-        if _is_none(expr) and _optional_member(argument.annotation) is not None:
-            defaults[argument.arg] = ast.copy_location(ast.Constant(None), expr)
+        folded = fold_constant_expr(expr, constants)
+        candidate = folded if folded is not None else expr
+        if _is_none(candidate) and _optional_member(argument.annotation) is not None:
+            defaults[argument.arg] = ast.copy_location(
+                ast.Constant(None), candidate
+            )
             continue
-        constant, reason = _default_literal(expr, _unboxed(descriptor))
+        if isinstance(candidate, ast.Tuple):
+            matched, reason = _tuple_default_literal(
+                candidate, argument.annotation, descriptor
+            )
+            if matched is None:
+                raise _DefaultValueError(
+                    expr, f"default for parameter {argument.arg!r}: {reason}"
+                )
+            defaults[argument.arg] = matched
+            continue
+        if (
+            allow_non_literal
+            and not _is_mutable_literal(candidate)
+            and not _is_literal_node(candidate)
+        ):
+            default_fields[argument.arg] = _DefaultField(
+                owner=owner,
+                field_name=_default_field_name(function.name, argument.arg),
+                descriptor=descriptor,
+                expr=candidate,
+            )
+            continue
+        constant, reason = _default_literal(candidate, _unboxed(descriptor))
         if constant is None:
             raise _DefaultValueError(
                 expr, f"default for parameter {argument.arg!r}: {reason}"
             )
         defaults[argument.arg] = constant
+    return defaults, default_fields
+
+
+def _parameter_default_map(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    descriptors: dict[str, str],
+    *,
+    has_self: bool,
+    constants: Mapping[str, object] | None = None,
+) -> dict[str, ast.Constant]:
+    """Return the checked defaults of ``function`` by parameter name.
+
+    ``descriptors`` maps each annotated parameter name to its JVM descriptor.
+    Raise ``_DefaultValueError`` for a default the compiler cannot record.
+    """
+    defaults, _fields = _parameter_defaults(
+        function,
+        descriptors,
+        has_self=has_self,
+        constants=constants,
+        allow_non_literal=False,
+    )
     return defaults
 
 
@@ -272,10 +456,24 @@ def _project_constructor(
         owner,
         local.constructor_names,
         dict(local.constructor_defaults),
+        posonly_count=local.constructor_posonly_count,
+        kwonly_count=local.constructor_kwonly_count,
+        vararg=local.constructor_vararg,
+        kwarg=local.constructor_kwarg,
+        default_fields=dict(local.constructor_default_fields),
     )
 
 
-def _module_constant_literal(value: ast.expr, descriptor: str) -> ast.expr | None:
+def _module_constant_literal(
+    value: ast.expr,
+    descriptor: str,
+    constants: Mapping[str, object] | None = None,
+) -> ast.expr | None:
+    from Py2APK.compiler_j.passes.call_forms import fold_constant_expr
+
+    folded = fold_constant_expr(value, constants)
+    if folded is not None:
+        value = folded
     if descriptor not in _MODULE_CONSTANT_TYPES:
         return value if is_constant_value(value) else None
     if descriptor == "[B":
@@ -1096,7 +1294,7 @@ BUILTIN_CLASSES = {
     "Exception": "java/lang/Exception",
     "ValueError": "java/lang/IllegalArgumentException",
     "RuntimeError": "java/lang/RuntimeException",
-    "KeyError": "java/util/NoSuchElementException",
+    "KeyError": "py2apk/KeyError",
     "IndexError": "java/lang/IndexOutOfBoundsException",
     "TypeError": "java/lang/ClassCastException",
     "ZeroDivisionError": "java/lang/ArithmeticException",
@@ -1106,6 +1304,7 @@ BUILTIN_CLASSES = {
     "FileNotFoundError": "java/io/FileNotFoundException",
     "AttributeError": "java/lang/NullPointerException",
     "StopIteration": "java/util/NoSuchElementException",
+    "GeneratorExit": "py2apk/GeneratorExit",
     "UnicodeDecodeError": "java/nio/charset/CharacterCodingException",
     "ConnectionError": "java/net/SocketException",
     "TimeoutError": "java/net/SocketTimeoutException",

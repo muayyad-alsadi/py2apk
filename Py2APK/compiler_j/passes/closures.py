@@ -17,6 +17,8 @@ from Py2APK.compiler_j.infer import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from Py2APK.compiler_j.passes import Ctx
 
 _FUSED_GENEXPR_FUNCS = frozenset({"sorted", "sum", "any", "all", "min", "max"})
@@ -972,6 +974,19 @@ def _box_attr(box_name: str, mode: ast.expr_context) -> ast.Attribute:
     return ast.Attribute(ast.Name(box_name, ast.Load()), "v", mode)
 
 
+def _rewrite_store_target(
+    target: ast.expr, rewrite_expr: Callable[[ast.expr], ast.expr]
+) -> ast.expr:
+    if isinstance(target, ast.Subscript):
+        target.value = rewrite_expr(target.value)
+        target.slice = rewrite_expr(target.slice)
+        return target
+    if isinstance(target, ast.Attribute):
+        target.value = rewrite_expr(target.value)
+        return target
+    return target
+
+
 def _rewrite_target_with_held(
     target: ast.expr,
     boxed_map: dict[str, str],
@@ -1131,16 +1146,6 @@ class _ClosureRewriter:
                 )
         return expr
 
-    def _rewrite_store_target(self, target: ast.expr) -> ast.expr:
-        if isinstance(target, ast.Subscript):
-            target.value = self.rewrite_expr(target.value)
-            target.slice = self.rewrite_expr(target.slice)
-            return target
-        if isinstance(target, ast.Attribute):
-            target.value = self.rewrite_expr(target.value)
-            return target
-        return target
-
     def rewrite_stmts(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
         out: list[ast.stmt] = []
         for stmt in stmts:
@@ -1174,7 +1179,7 @@ class _ClosureRewriter:
                 new_targets.append(rewritten_t)
                 extra.extend(added)
             else:
-                new_targets.append(self._rewrite_store_target(target))
+                new_targets.append(_rewrite_store_target(target, self.rewrite_expr))
         stmt.targets = new_targets
         return [stmt, *extra]
 
@@ -1260,12 +1265,12 @@ class _ClosureRewriter:
             if isinstance(stmt.target, ast.Name) and stmt.target.id in self.boxed_names:
                 box_name = self.boxed_names[stmt.target.id]
                 return [
-                    ast.Assign(
-                        [_box_attr(box_name, ast.Store())],
-                        ast.BinOp(_box_attr(box_name, ast.Load()), stmt.op, rhs),
+                    ast.copy_location(
+                        ast.AugAssign(_box_attr(box_name, ast.Store()), stmt.op, rhs),
+                        stmt,
                     )
                 ]
-            self._rewrite_store_target(stmt.target)
+            _rewrite_store_target(stmt.target, self.rewrite_expr)
             stmt.value = rhs
             return [stmt]
         if isinstance(stmt, ast.Delete):
@@ -1812,12 +1817,7 @@ class _GlobalRewriter:
                     new_targets.append(rewritten_t)
                     extra.extend(added)
                 else:
-                    if isinstance(target, ast.Subscript):
-                        target.value = self.rewrite_expr(target.value)
-                        target.slice = self.rewrite_expr(target.slice)
-                    elif isinstance(target, ast.Attribute):
-                        target.value = self.rewrite_expr(target.value)
-                    new_targets.append(target)
+                    new_targets.append(_rewrite_store_target(target, self.rewrite_expr))
             stmt.targets = new_targets
             return [stmt, *extra]
         if isinstance(stmt, ast.AugAssign):
@@ -1825,11 +1825,12 @@ class _GlobalRewriter:
             if isinstance(stmt.target, ast.Name) and stmt.target.id in self.active:
                 box_name = self.active[stmt.target.id]
                 return [
-                    ast.Assign(
-                        [_glob_sub(box_name, ast.Store())],
-                        ast.BinOp(_glob_sub(box_name, ast.Load()), stmt.op, rhs),
+                    ast.copy_location(
+                        ast.AugAssign(_glob_sub(box_name, ast.Store()), stmt.op, rhs),
+                        stmt,
                     )
                 ]
+            _rewrite_store_target(stmt.target, self.rewrite_expr)
             stmt.value = rhs
             return [stmt]
         for field_name, val in ast.iter_fields(stmt):

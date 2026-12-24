@@ -14,8 +14,18 @@ from Py2APK.compiler_j.generators import (
     _is_contextmanager_def,
     _iterator_slice,
 )
-from Py2APK.compiler_j.generic import _container_type, _Typed
+from Py2APK.compiler_j.generic import (
+    _array_of,
+    _container_type,
+    _map_type,
+    _Typed,
+)
 from Py2APK.compiler_j.infer import InferredField, infer_types, method_kind
+from Py2APK.compiler_j.passes.call_forms import (
+    collect_module_constants,
+    normalize_signatures,
+    regular_parameters,
+)
 from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
@@ -32,6 +42,7 @@ from Py2APK.compiler_j.types import (
     _callable_parts,
     _constant_annotation_descriptor,
     _dataclass_default_message,
+    _DefaultField,
     _DefaultValueError,
     _descriptor,
     _field_default,
@@ -44,7 +55,7 @@ from Py2APK.compiler_j.types import (
     _optional_descriptor,
     _optional_member,
     _package_for,
-    _parameter_default_map,
+    _parameter_defaults,
     _promise_type,
     _unboxed,
     _yielded_type,
@@ -91,6 +102,7 @@ def _index_located_source(source: Path, found: dict[str, LocalType]) -> None:
 
 def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
     constants: dict[str, str] = {}
+    folded_constants = collect_module_constants(tree)
     for statement in tree.body:
         if not isinstance(statement, ast.AnnAssign) or statement.value is None:
             continue
@@ -99,7 +111,12 @@ def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
         descriptor = _constant_annotation_descriptor(statement.annotation)
         if descriptor is None:
             continue
-        if _module_constant_literal(statement.value, descriptor) is None:
+        if (
+            _module_constant_literal(
+                statement.value, descriptor, folded_constants
+            )
+            is None
+        ):
             continue
         if statement.target.id in constants:
             raise JasminCompilerError(
@@ -111,7 +128,8 @@ def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
 
 def _read_tree(source: Path) -> ast.Module:
     text = source.read_text(encoding="utf-8")
-    return infer_types(ast.parse(text, filename=str(source)))
+    tree = ast.parse(text, filename=str(source))
+    return infer_types(normalize_signatures(tree))
 
 
 def _index_source(source: Path, found: dict[str, LocalType]) -> None:
@@ -192,6 +210,69 @@ def _module_reexports(tree: ast.Module) -> dict[str, str]:
     return reexports
 
 
+@dataclass(frozen=True)
+class _CallableParams:
+    parameters: tuple[str, ...]
+    names: tuple[str, ...]
+    defaults: dict[str, ast.Constant]
+    default_fields: dict[str, _DefaultField]
+    posonly_count: int = 0
+    kwonly_count: int = 0
+    vararg: tuple[str, str] | None = None
+    kwarg: tuple[str, str] | None = None
+
+
+def _index_callable_params(
+    item: ast.FunctionDef | ast.AsyncFunctionDef,
+    imports: dict[str, str],
+    internal: str,
+    class_name: str,
+    *,
+    has_self: bool,
+) -> _CallableParams:
+    regular, posonly_count, kwonly_count = regular_parameters(
+        item.args, has_self=has_self
+    )
+    reg_params, reg_names = _annotated_parameters(
+        regular, imports, internal, class_name
+    )
+    params = list(reg_params)
+    names = list(reg_names)
+    vararg: tuple[str, str] | None = None
+    if item.args.vararg is not None and item.args.vararg.annotation is not None:
+        elem = _type_from_expr(
+            item.args.vararg.annotation, imports, internal, class_name
+        )
+        vararg = (item.args.vararg.arg, elem)
+        params.append(_array_of(elem))
+        names.append(item.args.vararg.arg)
+    kwarg: tuple[str, str] | None = None
+    if item.args.kwarg is not None and item.args.kwarg.annotation is not None:
+        val = _type_from_expr(
+            item.args.kwarg.annotation, imports, internal, class_name
+        )
+        kwarg = (item.args.kwarg.arg, val)
+        params.append(_map_type(_STRING, val))
+        names.append(item.args.kwarg.arg)
+    defaults, default_fields = _parameter_defaults(
+        item,
+        dict(zip(reg_names, reg_params, strict=True)),
+        has_self=has_self,
+        owner=internal,
+        allow_non_literal=True,
+    )
+    return _CallableParams(
+        parameters=tuple(params),
+        names=tuple(names),
+        defaults=defaults,
+        default_fields=default_fields,
+        posonly_count=posonly_count,
+        kwonly_count=kwonly_count,
+        vararg=vararg,
+        kwarg=kwarg,
+    )
+
+
 def _index_functions(
     functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
     internal: str,
@@ -224,36 +305,29 @@ def _index_function_type(
     context_serial = 0
     class_name = internal.rsplit("/", 1)[-1]
     for item in functions:
-        parameters, parameter_names = _annotated_parameters(
-            item.args.args, imports, internal, class_name
-        )
-        parameter_defaults = _parameter_default_map(
-            item, dict(zip(parameter_names, parameters, strict=True)), has_self=False
+        cparams = _index_callable_params(
+            item, imports, internal, class_name, has_self=False
         )
         if isinstance(item, ast.AsyncFunctionDef):
             if _has_yield(item):
                 methods[item.name], async_serial = _indexed_async_generator(
                     item,
-                    parameters,
-                    parameter_names,
+                    cparams,
                     imports,
                     internal,
                     class_name,
                     async_generators,
                     async_serial,
                     opcode="invokestatic",
-                    parameter_defaults=parameter_defaults,
                 )
             else:
                 methods[item.name], promises[item.name] = _async_member_signature(
                     item,
-                    parameters,
-                    parameter_names,
+                    cparams,
                     imports,
                     internal,
                     class_name,
                     opcode="invokestatic",
-                    parameter_defaults=parameter_defaults,
                 )
             continue
         result = _callable_result(item, imports, internal, class_name)
@@ -265,26 +339,22 @@ def _index_function_type(
         if _is_contextmanager_def(item, imports):
             context_serial += 1
             synthetic = f"{internal}$cm${context_serial}"
-            methods[item.name] = _MethodSignature(
-                parameters,
+            methods[item.name] = _indexed_signature(
+                cparams,
                 _descriptor(synthetic),
+                internal,
                 opcode="invokestatic",
-                owner=internal,
-                parameter_names=parameter_names,
-                parameter_defaults=dict(parameter_defaults),
             )
             found[synthetic] = _context_manager_type(synthetic, result)
             continue
         result, serial = _indexed_generator(
             item, result, generators, internal, serial
         )
-        methods[item.name] = _MethodSignature(
-            parameters,
+        methods[item.name] = _indexed_signature(
+            cparams,
             result,
+            internal,
             opcode="invokestatic",
-            owner=internal,
-            parameter_names=parameter_names,
-            parameter_defaults=dict(parameter_defaults),
         )
     return LocalType(
         internal,
@@ -320,11 +390,46 @@ class _ClassIndex:
     constructor: tuple[str, ...] = ()
     constructor_names: tuple[str, ...] = ()
     constructor_defaults: dict[str, ast.Constant] = field(default_factory=dict)
+    constructor_posonly_count: int = 0
+    constructor_kwonly_count: int = 0
+    constructor_vararg: tuple[str, str] | None = None
+    constructor_kwarg: tuple[str, str] | None = None
+    constructor_default_fields: dict[str, _DefaultField] = field(
+        default_factory=dict
+    )
     dc_params: list[str] = field(default_factory=list)
     dc_names: list[str] = field(default_factory=list)
     serial: int = 0
     async_serial: int = 0
     context_serial: int = 0
+
+
+def _local_type_from_class_index(
+    state: _ClassIndex, base: str | None
+) -> LocalType:
+    return LocalType(
+        state.internal,
+        base,
+        state.constructor,
+        state.methods,
+        state.generators,
+        state.fields,
+        state.static_fields,
+        constructor_names=state.constructor_names,
+        constructor_defaults=state.constructor_defaults,
+        constructor_posonly_count=state.constructor_posonly_count,
+        constructor_kwonly_count=state.constructor_kwonly_count,
+        constructor_vararg=state.constructor_vararg,
+        constructor_kwarg=state.constructor_kwarg,
+        constructor_default_fields=state.constructor_default_fields,
+        is_dataclass=state.is_dataclass,
+        promises=state.promises,
+        async_generators=state.async_generators,
+        async_iter_returns=state.async_iter_returns,
+        properties=state.properties,
+        setters=state.setters,
+        inferred=state.inferred,
+    )
 
 
 def _index_class(
@@ -361,24 +466,7 @@ def _index_class(
             owner=internal,
             parameter_names=("text",),
         )
-    found[internal] = LocalType(
-        internal,
-        base,
-        state.constructor,
-        state.methods,
-        state.generators,
-        state.fields,
-        state.static_fields,
-        constructor_names=state.constructor_names,
-        constructor_defaults=state.constructor_defaults,
-        is_dataclass=state.is_dataclass,
-        promises=state.promises,
-        async_generators=state.async_generators,
-        async_iter_returns=state.async_iter_returns,
-        properties=state.properties,
-        setters=state.setters,
-        inferred=state.inferred,
-    )
+    found[internal] = _local_type_from_class_index(state, base)
 
 
 def _index_class_value(state: _ClassIndex, item: ast.AnnAssign) -> None:
@@ -416,58 +504,44 @@ def _index_class_member(state: _ClassIndex, item: ast.AST) -> None:
         state.properties.add(item.name)
     elif kind == "setter":
         state.setters.add(item.name)
-    parameters, parameter_names = _annotated_parameters(
-        item.args.args[0 if static else 1 :],
+    cparams = _index_callable_params(
+        item,
         state.imports,
         state.internal,
         state.class_name,
-    )
-    parameter_defaults = _parameter_default_map(
-        item,
-        dict(zip(parameter_names, parameters, strict=True)),
         has_self=not static,
     )
     if isinstance(item, ast.AsyncFunctionDef):
-        _index_class_async(
-            state, item, parameters, parameter_names, parameter_defaults
-        )
+        _index_class_async(state, item, cparams)
         return
-    _index_class_function(
-        state, item, parameters, parameter_names, parameter_defaults
-    )
+    _index_class_function(state, item, cparams)
 
 
 def _index_class_async(
     state: _ClassIndex,
     item: ast.AsyncFunctionDef,
-    parameters: tuple[str, ...],
-    parameter_names: tuple[str, ...],
-    parameter_defaults: dict[str, ast.Constant],
+    cparams: _CallableParams,
 ) -> None:
     if item.name == "__init__":
         return
     if _has_yield(item):
         signature, state.async_serial = _indexed_async_generator(
             item,
-            parameters,
-            parameter_names,
+            cparams,
             state.imports,
             state.internal,
             state.class_name,
             state.async_generators,
             state.async_serial,
-            parameter_defaults=parameter_defaults,
         )
         state.methods[item.name] = signature
         return
     signature, element = _async_member_signature(
         item,
-        parameters,
-        parameter_names,
+        cparams,
         state.imports,
         state.internal,
         state.class_name,
-        parameter_defaults=parameter_defaults,
     )
     state.methods[item.name] = signature
     state.promises[item.name] = element
@@ -476,15 +550,18 @@ def _index_class_async(
 def _index_class_function(
     state: _ClassIndex,
     item: ast.FunctionDef,
-    parameters: tuple[str, ...],
-    parameter_names: tuple[str, ...],
-    parameter_defaults: dict[str, ast.Constant],
+    cparams: _CallableParams,
 ) -> None:
     result = _callable_result(item, state.imports, state.internal, state.class_name)
     if item.name == "__init__":
-        state.constructor = parameters
-        state.constructor_names = parameter_names
-        state.constructor_defaults = dict(parameter_defaults)
+        state.constructor = cparams.parameters
+        state.constructor_names = cparams.names
+        state.constructor_defaults = dict(cparams.defaults)
+        state.constructor_posonly_count = cparams.posonly_count
+        state.constructor_kwonly_count = cparams.kwonly_count
+        state.constructor_vararg = cparams.vararg
+        state.constructor_kwarg = cparams.kwarg
+        state.constructor_default_fields = dict(cparams.default_fields)
         return
     sliced = _async_iterator_slice(item.returns, state.imports)
     if sliced is not None:
@@ -494,12 +571,8 @@ def _index_class_function(
     if _is_contextmanager_def(item, state.imports):
         state.context_serial += 1
         synthetic = f"{state.internal}$cm${state.context_serial}"
-        state.methods[item.name] = _MethodSignature(
-            parameters,
-            _descriptor(synthetic),
-            owner=state.internal,
-            parameter_names=parameter_names,
-            parameter_defaults=dict(parameter_defaults),
+        state.methods[item.name] = _indexed_signature(
+            cparams, _descriptor(synthetic), state.internal
         )
         state.found[synthetic] = _context_manager_type(synthetic, result)
         return
@@ -509,54 +582,48 @@ def _index_class_function(
     kind = method_kind(item)
     static = kind == "staticmethod"
     key = f"$set${item.name}" if kind == "setter" else item.name
-    state.methods[key] = _MethodSignature(
-        parameters,
+    state.methods[key] = _indexed_signature(
+        cparams,
         result,
-        "invokestatic" if static else "invokevirtual",
-        owner=state.internal,
-        parameter_names=parameter_names,
-        parameter_defaults=dict(parameter_defaults),
+        state.internal,
+        opcode="invokestatic" if static else "invokevirtual",
     )
 
 
 def _indexed_signature(
-    parameters: tuple[str, ...],
+    cparams: _CallableParams,
     result: str,
     owner: str,
-    parameter_names: tuple[str, ...],
-    parameter_defaults: dict[str, ast.Constant] | None,
     *,
     opcode: str = "invokevirtual",
 ) -> _MethodSignature:
     return _MethodSignature(
-        parameters,
+        cparams.parameters,
         result,
         opcode=opcode,
         owner=owner,
-        parameter_names=parameter_names,
-        parameter_defaults=dict(parameter_defaults or {}),
+        parameter_names=cparams.names,
+        parameter_defaults=dict(cparams.defaults),
+        posonly_count=cparams.posonly_count,
+        kwonly_count=cparams.kwonly_count,
+        vararg=cparams.vararg,
+        kwarg=cparams.kwarg,
+        default_fields=dict(cparams.default_fields),
     )
 
 
 def _async_member_signature(
     item: ast.AsyncFunctionDef,
-    parameters: tuple[str, ...],
-    parameter_names: tuple[str, ...],
+    cparams: _CallableParams,
     imports: dict[str, str],
     internal: str,
     class_name: str,
     *,
     opcode: str = "invokevirtual",
-    parameter_defaults: dict[str, ast.Constant] | None = None,
 ) -> tuple[_MethodSignature, str]:
     element = _callable_result(item, imports, internal, class_name)
     signature = _indexed_signature(
-        parameters,
-        _promise_type(element),
-        internal,
-        parameter_names,
-        parameter_defaults,
-        opcode=opcode,
+        cparams, _promise_type(element), internal, opcode=opcode
     )
     return signature, element
 
@@ -576,8 +643,7 @@ def _async_generator_element(
 
 def _indexed_async_generator(
     item: ast.AsyncFunctionDef,
-    parameters: tuple[str, ...],
-    parameter_names: tuple[str, ...],
+    cparams: _CallableParams,
     imports: dict[str, str],
     internal: str,
     class_name: str,
@@ -585,19 +651,13 @@ def _indexed_async_generator(
     serial: int,
     *,
     opcode: str = "invokevirtual",
-    parameter_defaults: dict[str, ast.Constant] | None = None,
 ) -> tuple[_MethodSignature, int]:
     element = _async_generator_element(item, imports, internal, class_name)
     serial += 1
     synthetic = f"{internal}$agen${serial}"
     async_generators[synthetic] = element
     signature = _indexed_signature(
-        parameters,
-        _descriptor(synthetic),
-        internal,
-        parameter_names,
-        parameter_defaults,
-        opcode=opcode,
+        cparams, _descriptor(synthetic), internal, opcode=opcode
     )
     return signature, serial
 

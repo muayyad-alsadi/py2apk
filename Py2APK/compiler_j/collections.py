@@ -62,6 +62,150 @@ def _slice_step_is_one(bounds: ast.Slice) -> bool:
     return _literal_int(bounds.step) == 1
 
 
+def _is_tuple_annotation(annotation: ast.expr | None) -> bool:
+    """Return whether ``annotation`` names a tuple type."""
+    if annotation is None:
+        return False
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            parsed = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return False
+        return _is_tuple_annotation(parsed)
+    if isinstance(annotation, ast.Name):
+        return annotation.id == "tuple"
+    if isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name):
+        if annotation.value.id == "tuple":
+            return True
+        if annotation.value.id == "Optional":
+            return _is_tuple_annotation(annotation.slice)
+        return False
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return _is_tuple_annotation(annotation.left) or _is_tuple_annotation(
+            annotation.right
+        )
+    return False
+
+
+def _module_tuple_info(
+    tree: ast.Module,
+) -> tuple[set[str], set[str], set[str]]:
+    """Return ``(tuple_funcs, tuple_methods, tuple_fields)`` declared in ``tree``."""
+    tuple_funcs: set[str] = set()
+    tuple_methods: set[str] = set()
+    other_methods: set[str] = set()
+    tuple_fields: set[str] = set()
+    other_fields: set[str] = set()
+    for item in tree.body:
+        if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
+            if _is_tuple_annotation(item.returns):
+                tuple_funcs.add(item.name)
+            continue
+        if not isinstance(item, ast.ClassDef):
+            continue
+        for member in item.body:
+            if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef):
+                if _is_tuple_annotation(member.returns):
+                    tuple_methods.add(member.name)
+                else:
+                    other_methods.add(member.name)
+            elif isinstance(member, ast.AnnAssign) and isinstance(
+                member.target, ast.Name
+            ):
+                if _is_tuple_annotation(member.annotation):
+                    tuple_fields.add(member.target.id)
+                else:
+                    other_fields.add(member.target.id)
+    return (
+        tuple_funcs,
+        tuple_methods - other_methods,
+        tuple_fields - other_fields,
+    )
+
+
+def _is_tuple_expr(
+    expr: ast.expr,
+    tuple_names: set[str],
+    tuple_funcs: set[str],
+    tuple_methods: set[str],
+    tuple_fields: set[str],
+) -> bool:
+    """Return whether ``expr`` produces a tuple value."""
+    if isinstance(expr, ast.Tuple):
+        return True
+    if isinstance(expr, ast.Name):
+        return expr.id in tuple_names
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Name):
+            return expr.func.id == "tuple" or expr.func.id in tuple_funcs
+        if isinstance(expr.func, ast.Attribute):
+            return expr.func.attr in tuple_methods
+        return False
+    if isinstance(expr, ast.Attribute):
+        return expr.attr in tuple_fields
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add | ast.Mult):
+        return _is_tuple_expr(
+            expr.left, tuple_names, tuple_funcs, tuple_methods, tuple_fields
+        ) or _is_tuple_expr(
+            expr.right, tuple_names, tuple_funcs, tuple_methods, tuple_fields
+        )
+    if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
+        return _is_tuple_expr(
+            expr.value, tuple_names, tuple_funcs, tuple_methods, tuple_fields
+        )
+    if isinstance(expr, ast.IfExp):
+        return _is_tuple_expr(
+            expr.body, tuple_names, tuple_funcs, tuple_methods, tuple_fields
+        ) and _is_tuple_expr(
+            expr.orelse, tuple_names, tuple_funcs, tuple_methods, tuple_fields
+        )
+    return False
+
+
+def _note_tuple_target(
+    target: ast.expr,
+    value: ast.expr,
+    tuples: set[str],
+    tuple_funcs: set[str],
+    tuple_methods: set[str],
+    tuple_fields: set[str],
+) -> None:
+    if isinstance(target, ast.Name):
+        if _is_tuple_expr(value, tuples, tuple_funcs, tuple_methods, tuple_fields):
+            tuples.add(target.id)
+        return
+    if not isinstance(target, ast.Tuple | ast.List) or not isinstance(value, ast.Tuple):
+        return
+    if len(target.elts) != len(value.elts) or any(
+        isinstance(place, ast.Starred) for place in target.elts
+    ):
+        return
+    for place, item in zip(target.elts, value.elts, strict=True):
+        _note_tuple_target(
+            place, item, tuples, tuple_funcs, tuple_methods, tuple_fields
+        )
+
+
+def _own_nodes_and_nested_tuples(
+    statements: list[ast.stmt],
+) -> tuple[list[ast.AST], set[str]]:
+    """Return nodes in ``statements`` (skipping nested bodies) and nested tuple defs."""
+    found: list[ast.AST] = []
+    nested_tuple_funcs: set[str] = set()
+    stack: list[ast.AST] = list(reversed(statements))
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef):
+            if _is_tuple_annotation(current.returns):
+                nested_tuple_funcs.add(current.name)
+            continue
+        if isinstance(current, ast.ClassDef):
+            continue
+        found.append(current)
+        stack.extend(reversed(list(ast.iter_child_nodes(current))))
+    return found, nested_tuple_funcs
+
+
 class _CollectionsMixin(_CompilerBase):
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Subscript: "_subscript_load",
@@ -834,10 +978,71 @@ class _CollectionsMixin(_CompilerBase):
                 ):
                     mutable.add(root)
                     changed = True
+        body = node.body if statements is None else statements
+        tuples = self._tuple_locals(node, body)
         self.mutable_lists = {
-            name for name in origins if _list_origin(name, origins) in mutable
+            name
+            for name in origins
+            if _list_origin(name, origins) in mutable
+            and name not in tuples
+            and _list_origin(name, origins) not in tuples
         }
         self._hint_locals(node, statements)
+
+    def _tuple_locals(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        statements: list[ast.stmt],
+    ) -> set[str]:
+        """Return local names that hold a tuple so ``+=``/``*=`` never mutates them."""
+        tuples: set[str] = set()
+        if node.args.vararg is not None:
+            tuples.add(node.args.vararg.arg)
+        for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
+            if _is_tuple_annotation(arg.annotation):
+                tuples.add(arg.arg)
+        tuple_funcs, tuple_methods, tuple_fields = _module_tuple_info(self.tree)
+        own_nodes, nested_funcs = _own_nodes_and_nested_tuples(statements)
+        tuple_funcs = tuple_funcs | nested_funcs
+        changed = True
+        while changed:
+            before = len(tuples)
+            for item in own_nodes:
+                if isinstance(item, ast.AnnAssign):
+                    if isinstance(item.target, ast.Name) and _is_tuple_annotation(
+                        item.annotation
+                    ):
+                        tuples.add(item.target.id)
+                    if item.value is not None:
+                        _note_tuple_target(
+                            item.target,
+                            item.value,
+                            tuples,
+                            tuple_funcs,
+                            tuple_methods,
+                            tuple_fields,
+                        )
+                elif isinstance(item, ast.Assign):
+                    for target in item.targets:
+                        _note_tuple_target(
+                            target,
+                            item.value,
+                            tuples,
+                            tuple_funcs,
+                            tuple_methods,
+                            tuple_fields,
+                        )
+                elif isinstance(item, ast.NamedExpr):
+                    _note_tuple_target(
+                        item.target,
+                        item.value,
+                        tuples,
+                        tuple_funcs,
+                        tuple_methods,
+                        tuple_fields,
+                    )
+            changed = len(tuples) != before
+        return tuples
 
     def _accepts_list_array(
         self,

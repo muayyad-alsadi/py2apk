@@ -640,6 +640,88 @@ class TryExitTests(unittest.TestCase):
     def test_sync_exit_parameters_and_return_kinds(self) -> None:
         self._check(_SYNC_PROTOCOLS, _SYNC_PROTOCOLS_OUTPUT)
 
+    def test_async_and_contextmanager_loop_carried_locals(self) -> None:
+        source = (
+            "import asyncio\n"
+            "from contextlib import contextmanager\n"
+            "from collections.abc import Iterator\n\n"
+            "@contextmanager\n"
+            "def cm_loop() -> Iterator[int]:\n"
+            "    acc = 0\n"
+            "    for i in range(3):\n"
+            "        if i == 0:\n"
+            "            v = 10\n"
+            "        acc += v\n"
+            "    yield acc\n\n"
+            "async def async_loop() -> int:\n"
+            "    acc = 0\n"
+            "    for i in range(3):\n"
+            "        try:\n"
+            "            if i == 1:\n"
+            "                raise ValueError('x')\n"
+            "            v = i + 5\n"
+            "        except ValueError:\n"
+            "            acc += v\n"
+            "        else:\n"
+            "            acc += v\n"
+            "    return acc\n\n"
+            "def main(args: list[str]) -> None:\n"
+            "    with cm_loop() as x:\n"
+            "        print(x)\n"
+            "    print(asyncio.run(async_loop()))\n"
+        )
+        self._check(source, "30\n17\n")
+
+    def test_maybe_unassigned_compile_warning(self) -> None:
+        import tempfile
+        import warnings
+        from pathlib import Path
+
+        from _compile_helpers import _alias_catalog
+
+        from Py2APK.compiler_j import compile_py2j
+        from Py2APK.jar_index import JarCatalog
+
+        warn_src = (
+            "def f(flag: bool) -> int:\n"
+            "    if flag:\n"
+            "        x = 1\n"
+            "    return x\n"
+        )
+        clean_src = (
+            "def f(flag: bool) -> int:\n"
+            "    if flag:\n"
+            "        x = 1\n"
+            "    else:\n"
+            "        x = 2\n"
+            "    return x\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _alias_catalog(root / "jars.db")
+            catalog = JarCatalog(root / "jars.db")
+            try:
+                p1 = root / "Warn.py"
+                _ = p1.write_text(warn_src, encoding="utf-8")
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    compile_py2j(p1, root / "Warn.j", catalog, {})
+                self.assertTrue(
+                    any("local 'x' may be read before assignment" in str(w.message) for w in caught)
+                )
+
+                p2 = root / "Clean.py"
+                _ = p2.write_text(clean_src, encoding="utf-8")
+                with warnings.catch_warnings(record=True) as caught2:
+                    warnings.simplefilter("always")
+                    compile_py2j(p2, root / "Clean.j", catalog, {})
+                self.assertEqual(
+                    [w for w in caught2 if "may be read before assignment" in str(w.message)],
+                    [],
+                )
+            finally:
+                catalog.close()
+
 
 if __name__ == "__main__":
     unittest.main()

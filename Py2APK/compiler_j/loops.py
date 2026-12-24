@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable
 from typing import Any, ClassVar
 
-from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.base import _CompilerBase, _Region
 from Py2APK.compiler_j.comprehensions import _Emit, _InnerFor, enumerate_call
 from Py2APK.compiler_j.generic import (
     _MAP_ENTRY,
@@ -14,15 +15,25 @@ from Py2APK.compiler_j.generic import (
     _items_of,
     _tuple_items,
 )
+from Py2APK.compiler_j.passes.calls import _YIELD_FROM_ATTR
 from Py2APK.compiler_j.types import (
     _ARRAY_LOAD,
     _JAVA_ITERATOR,
     _STRING,
+    JasminCompilerError,
     _array_descriptor,
     _internal_name,
     _list_element,
     _literal_int,
 )
+
+_RANGE_GENERATOR = "py2apk$gen$1"
+
+
+def _copy_for_flags(source: ast.For, target: ast.For) -> ast.For:
+    if getattr(source, _YIELD_FROM_ATTR, False):
+        setattr(target, _YIELD_FROM_ATTR, True)
+    return target
 
 
 class _LoopsMixin(_CompilerBase):
@@ -71,11 +82,15 @@ class _LoopsMixin(_CompilerBase):
         else_label = self._label("else")
         end_label = self._label("endif")
         self._condition_jump_false(node.test, else_label)
-        with self._narrowed(node.test, list(node.body), emit=True):
+        with (
+            self._nested_scope(),
+            self._narrowed(node.test, list(node.body), emit=True),
+        ):
             self._statements(node.body)
         self._instruction(f"goto {end_label}")
         self._instruction(f"{else_label}:", indented=False)
-        self._statements(node.orelse)
+        with self._nested_scope():
+            self._statements(node.orelse)
         self._instruction(f"{end_label}:", indented=False)
 
     def _while_statement(self, node: ast.While) -> None:
@@ -85,11 +100,15 @@ class _LoopsMixin(_CompilerBase):
         self._instruction(f"{test_label}:", indented=False)
         self._condition_jump_false(node.test, end_label)
         self.loops.append((test_label, break_label))
-        self._statements(node.body)
-        self.loops.pop()
+        try:
+            with self._nested_scope():
+                self._statements(node.body)
+        finally:
+            self.loops.pop()
         self._instruction(f"goto {test_label}")
         self._instruction(f"{end_label}:", indented=False)
-        self._statements(node.orelse)
+        with self._nested_scope():
+            self._statements(node.orelse)
         if node.orelse:
             self._instruction(f"{break_label}:", indented=False)
 
@@ -222,7 +241,12 @@ class _LoopsMixin(_CompilerBase):
             self._load_local(counter)
             self._store_for_target(node, index, "I")
 
-        loop = type(node)(item, call.args[0], [_Emit(count_item, node), *node.body], node.orelse)
+        loop = _copy_for_flags(
+            node,
+            type(node)(
+                item, call.args[0], [_Emit(count_item, node), *node.body], node.orelse
+            ),
+        )
         self._for_statement(ast.copy_location(loop, node))
 
     def _store_for_target(self, node: ast.AST, target: ast.expr, element: str) -> None:
@@ -246,7 +270,9 @@ class _LoopsMixin(_CompilerBase):
                     self.list_elements.pop(inner.id, None)
         row = ast.Name(name, ast.Store())
         unpack = ast.Assign([target], ast.Name(name, ast.Load()))
-        loop = type(node)(row, node.iter, [unpack, *node.body], node.orelse)
+        loop = _copy_for_flags(
+            node, type(node)(row, node.iter, [unpack, *node.body], node.orelse)
+        )
         self._for_statement(
             ast.fix_missing_locations(ast.copy_location(loop, node))
         )
@@ -283,7 +309,8 @@ class _LoopsMixin(_CompilerBase):
         if self._is_generator_type(descriptor):
             if isinstance(node.iter, ast.Subscript):
                 raise self.error(node.iter, "a slice of a generator is unsupported")
-            self._for_generator(node, descriptor)
+            auto_close = self._should_auto_close_sync(node, iterable, descriptor)
+            self._for_generator(node, descriptor, auto_close=auto_close)
             return
         element = self._iterable_item(descriptor)
         if element is not None and bounds is None:
@@ -305,7 +332,194 @@ class _LoopsMixin(_CompilerBase):
             items = _items_of(descriptor)
             self.generator_elements[_JAVA_ITERATOR] = items[0] if items else "I"
 
-    def _for_generator(self, node: ast.For, descriptor: str) -> None:
+    def _call_attr_owner(self, func: ast.Attribute) -> tuple[str, str] | None:
+        value = func.value
+        if (
+            isinstance(value, ast.Name)
+            and value.id == "self"
+            and value.id in self.locals
+        ):
+            return self.class_internal, func.attr
+        if self._is_type_reference(value):
+            try:
+                return self._resolve_type_name(value), func.attr
+            except JasminCompilerError:
+                return None
+        try:
+            receiver = self._type_of(value)
+        except JasminCompilerError:
+            return None
+        if not receiver.startswith("L") or not receiver.endswith(";"):
+            return None
+        return _internal_name(receiver), func.attr
+
+    def _is_direct_generator_call(
+        self, call: ast.Call, owner: str, *, async_gen: bool
+    ) -> bool:
+        own_names = self.async_generator_names if async_gen else self.generator_names
+        if isinstance(call.func, ast.Name):
+            name = call.func.id
+            if name in self.locals:
+                return False
+            if name in own_names:
+                return own_names[name] == owner
+            if name in self.methods:
+                return False
+            imported = self.imported_functions.get(name)
+            if imported is not None:
+                local = self.project.get(imported[0])
+                if local is None:
+                    return False
+                table = local.async_generators if async_gen else local.generators
+                return owner in table
+            module_name = (
+                f"{self.package}/{self.source.stem}"
+                if self.package
+                else self.source.stem
+            )
+            local = self.project.get(module_name)
+            if local is None:
+                return False
+            table = local.async_generators if async_gen else local.generators
+            return owner in table
+        if not isinstance(call.func, ast.Attribute):
+            return False
+        target = self._call_attr_owner(call.func)
+        if target is None:
+            return False
+        target_owner, method_name = target
+        if target_owner == self.class_internal:
+            return own_names.get(method_name) == owner
+        current: str | None = target_owner
+        while current is not None:
+            local = self.project.get(current)
+            if local is None:
+                return False
+            table = local.async_generators if async_gen else local.generators
+            if owner in table:
+                return True
+            current = local.base
+        return False
+
+    def _should_auto_close_sync(
+        self, node: ast.For, iterable: ast.expr, descriptor: str
+    ) -> bool:
+        if isinstance(node, _InnerFor):
+            return False
+        owner = _internal_name(descriptor)
+        if owner == _RANGE_GENERATOR:
+            return False
+        if bool(getattr(node, _YIELD_FROM_ATTR, False)):
+            return True
+        if not isinstance(iterable, ast.Call):
+            return False
+        if owner == _JAVA_ITERATOR:
+            return False
+        return self._is_direct_generator_call(iterable, owner, async_gen=False)
+
+    def _async_for_close_owner(self, node: ast.AsyncFor) -> str | None:
+        iterable = node.iter
+        try:
+            descriptor = self._type_of(iterable)
+        except JasminCompilerError:
+            return None
+        if not descriptor.startswith("L") or not descriptor.endswith(";"):
+            return None
+        owner = _internal_name(descriptor)
+        if isinstance(iterable, ast.Call):
+            if owner not in self.async_generator_elements:
+                return None
+            if not self._is_direct_generator_call(iterable, owner, async_gen=True):
+                return None
+            return owner
+        local = self.project.get(owner)
+        if local is None:
+            return None
+        aiter_method = local.methods.get("__aiter__")
+        if aiter_method is None:
+            return None
+        result = aiter_method.result
+        if not result.startswith("L") or not result.endswith(";"):
+            return None
+        returned = _internal_name(result)
+        if returned not in local.async_generators:
+            return None
+        return returned
+
+    def _for_cleanup(
+        self,
+        node: ast.For | ast.AsyncFor,
+        iterator: str,
+        *,
+        auto_close: bool,
+    ) -> Callable[[], None] | None:
+        if isinstance(node, ast.AsyncFor):
+            async_owner = self._async_for_close_owner(node)
+            if async_owner is None:
+                return None
+            return lambda: self._emit_async_close_implicit(iterator, async_owner)
+        if not auto_close:
+            return None
+        return lambda: self._emit_sync_close_implicit(iterator)
+
+    def _emit_sync_close_implicit(self, iterator: str) -> None:
+        self._load_local(iterator)
+        self._instruction("invokestatic py2apk/close_implicit(Ljava/lang/Object;)V")
+
+    def _emit_async_close_implicit(self, iterator: str, owner: str) -> None:
+        start = self._label("aclose")
+        end = self._label("acloseend")
+        handler = self._label("acloseerr")
+        done = self._label("aclosedone")
+        self._instruction(
+            f".catch java/lang/Throwable from {start} to {end} using {handler}",
+            indented=False,
+        )
+        self._instruction(f"{start}:", indented=False)
+        self._load_local(iterator)
+        self._instruction(f"checkcast {owner}")
+        self._instruction(f"invokevirtual {owner}/aclose()Lpy2apk/Promise;")
+        self._instruction("invokevirtual py2apk/Promise/get()Ljava/lang/Object;")
+        self._instruction("pop")
+        self._instruction(f"{end}:", indented=False)
+        self._instruction(f"goto {done}")
+        self._instruction(f"{handler}:", indented=False)
+        self._instruction("getstatic java/lang/System/err Ljava/io/PrintStream;")
+        self._instruction("swap")
+        self._instruction(
+            "invokevirtual java/io/PrintStream/println(Ljava/lang/Object;)V"
+        )
+        self._instruction(f"{done}:", indented=False)
+
+    def _open_loop_region(
+        self, label: str, cleanup: Callable[[], None]
+    ) -> _Region:
+        region = _Region(
+            cleanup, len(self.loops), len(self.handlers), self._label(label)
+        )
+        self.regions.append(region)
+        self._instruction(f"{region.start}:", indented=False)
+        return region
+
+    def _close_loop_region(self, catch_type: str, handler: str) -> None:
+        region = self.regions.pop()
+        for line in reversed(self.instructions):
+            if line == f"{region.start}:":
+                break
+            if line.startswith(" "):
+                end = self._label("tryend")
+                self._instruction(f"{end}:", indented=False)
+                region.spans.append((region.start, end))
+                break
+        for start, end in region.spans:
+            self._instruction(
+                f".catch {catch_type} from {start} to {end} using {handler}",
+                indented=False,
+            )
+
+    def _for_generator(
+        self, node: ast.For, descriptor: str, *, auto_close: bool = False
+    ) -> None:
         names = self._for_target_names(node.target)
         owner = _internal_name(descriptor)
         element = self.generator_elements[owner]
@@ -324,6 +538,7 @@ class _LoopsMixin(_CompilerBase):
             iterator,
             (following,),
             "java/util/NoSuchElementException",
+            auto_close=auto_close,
         )
 
     def _for_inner_generator(
@@ -346,10 +561,81 @@ class _LoopsMixin(_CompilerBase):
         self._instruction("pop")
         self._instruction(f"goto {end_label}")
         self._instruction(f"{item_label}:", indented=False)
-        self._store_for_target(node, node.target, self._restore_yield_type(element))
-        self._statements(node.body)
+        with self._nested_scope():
+            self._store_for_target(
+                node, node.target, self._restore_yield_type(element)
+            )
+            self._statements(node.body)
         self._instruction(f"goto {test_label}")
         self._instruction(f"{end_label}:", indented=False)
+
+    def _emit_for_caught_body(
+        self,
+        node: ast.For | ast.AsyncFor,
+        names: list[ast.Name],
+        element: str,
+        iterator: str,
+        next_lines: tuple[str, ...],
+        test_label: str,
+        next_label: str,
+        got_label: str,
+        break_label: str,
+    ) -> None:
+        self._instruction(f"{test_label}:", indented=False)
+        self._load_local(iterator)
+        self._instruction(f"{next_label}:", indented=False)
+        for line in next_lines:
+            self._instruction(line)
+        self._instruction(f"{got_label}:", indented=False)
+        _ = self._restore_yield_type(element)
+        self.loops.append((test_label, break_label))
+        try:
+            with self._nested_scope():
+                if isinstance(node.target, ast.Name):
+                    self._store(node.target, element)
+                if isinstance(node.target, ast.Tuple):
+                    self._store_for_unpack(names, element, node)
+                self._statements(node.body)
+        finally:
+            self.loops.pop()
+        self._instruction(f"goto {test_label}")
+
+    def _emit_for_caught_closing(
+        self,
+        node: ast.For | ast.AsyncFor,
+        cleanup: Callable[[], None],
+        emit_body: Callable[[], None],
+        handler_label: str,
+        break_label: str,
+    ) -> None:
+        catchall = self._label("forcloseexc")
+        after_label = self._label("afterfor")
+        _ = self._open_loop_region("forclose", cleanup)
+        mark = len(self.instructions)
+        emit_body()
+        has_break = any(
+            line.endswith(f" {break_label}")
+            for line in self.instructions[mark:]
+        )
+        self._close_loop_region("java/lang/Throwable", catchall)
+        self._instruction(f"{handler_label}:", indented=False)
+        self._instruction("pop")
+        with self._nested_scope():
+            self._statements(node.orelse)
+        self._instruction(f"goto {after_label}")
+        self._instruction(f"{catchall}:", indented=False)
+        caught = self._cursor_name("exc")
+        self._keep(caught, "Ljava/lang/Throwable;", node)
+        self.handlers.append(caught)
+        cleanup()
+        self.handlers.pop()
+        self._load_local(caught)
+        _ = self.locals.pop(caught, None)
+        self._instruction("athrow")
+        if has_break:
+            self._instruction(f"{break_label}:", indented=False)
+            cleanup()
+        self._instruction(f"{after_label}:", indented=False)
 
     def _emit_for_caught(
         self,
@@ -359,7 +645,10 @@ class _LoopsMixin(_CompilerBase):
         iterator: str,
         next_lines: tuple[str, ...],
         catch_type: str,
+        *,
+        auto_close: bool = False,
     ) -> None:
+        cleanup = self._for_cleanup(node, iterator, auto_close=auto_close)
         test_label = self._label("for")
         next_label = self._label("fornext")
         got_label = self._label("forgot")
@@ -369,24 +658,30 @@ class _LoopsMixin(_CompilerBase):
             f".catch {catch_type} from {next_label} to {got_label} using {handler_label}",
             indented=False,
         )
-        self._instruction(f"{test_label}:", indented=False)
-        self._load_local(iterator)
-        self._instruction(f"{next_label}:", indented=False)
-        for line in next_lines:
-            self._instruction(line)
-        self._instruction(f"{got_label}:", indented=False)
-        _ = self._restore_yield_type(element)
-        if isinstance(node.target, ast.Name):
-            self._store(node.target, element)
-        if isinstance(node.target, ast.Tuple):
-            self._store_for_unpack(names, element, node)
-        self.loops.append((test_label, break_label))
-        self._statements(node.body)
-        self.loops.pop()
-        self._instruction(f"goto {test_label}")
+
+        def emit_body() -> None:
+            self._emit_for_caught_body(
+                node,
+                names,
+                element,
+                iterator,
+                next_lines,
+                test_label,
+                next_label,
+                got_label,
+                break_label,
+            )
+
+        if cleanup is not None:
+            self._emit_for_caught_closing(
+                node, cleanup, emit_body, handler_label, break_label
+            )
+            return
+        emit_body()
         self._instruction(f"{handler_label}:", indented=False)
         self._instruction("pop")
-        self._statements(node.orelse)
+        with self._nested_scope():
+            self._statements(node.orelse)
         self._instruction(f"{break_label}:", indented=False)
 
     def _for_index(
@@ -443,10 +738,13 @@ class _LoopsMixin(_CompilerBase):
         self._instruction(f"if_icmple {end_label}")
         self._instruction(f"{body_label}:", indented=False)
         self._emit_element(sequence, descriptor, index, element)
-        self._store_for_target(node, node.target, element)
         self.loops.append((continue_label, break_label))
-        self._statements(node.body)
-        self.loops.pop()
+        try:
+            with self._nested_scope():
+                self._store_for_target(node, node.target, element)
+                self._statements(node.body)
+        finally:
+            self.loops.pop()
         self._instruction(f"{continue_label}:", indented=False)
         self._load_local(index)
         self._load_local(step)
@@ -454,7 +752,8 @@ class _LoopsMixin(_CompilerBase):
         self._keep(index, "I", node)
         self._instruction(f"goto {test_label}")
         self._instruction(f"{end_label}:", indented=False)
-        self._statements(node.orelse)
+        with self._nested_scope():
+            self._statements(node.orelse)
         if node.orelse:
             self._instruction(f"{break_label}:", indented=False)
 

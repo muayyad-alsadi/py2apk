@@ -15,6 +15,7 @@ from typing import cast
 from java.io import ByteArrayOutputStream
 from java.lang import (
     ArithmeticException,
+    AutoCloseable,
     Boolean,
     Byte,
     Character,
@@ -31,17 +32,23 @@ from java.lang import (
     Number,
     Object,
     Runnable,
+    RuntimeException,
     String,
     StringBuilder,
+    System,
     Throwable,
 )
-from java.lang.reflect import Array
+from java.lang.reflect import (
+    Array,
+    InvocationTargetException,  # ty: ignore[missing-module-member]
+)
 from java.math import BigDecimal, MathContext, RoundingMode
 from java.util import (
     ArrayList,
     Collection,
     HashSet,
     LinkedHashMap,
+    LinkedHashSet,  # ty: ignore[missing-module-member]
     List,
     Locale,
     Map,
@@ -57,6 +64,21 @@ long = int
 
 class Error(Exception):
     cause: Exception
+
+
+class GeneratorExit(Throwable):
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message)
+
+
+class GeneratorClosed(Throwable):
+    def __init__(self) -> None:
+        super().__init__()
+
+
+class KeyError(RuntimeException):
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message)
 
 
 class Promise:
@@ -283,9 +305,21 @@ def list_repeat(items: ArrayList, count: int) -> ArrayList:
     return joined
 
 
+def list_irepeat(items: ArrayList, count: int) -> None:
+    if count <= 0:
+        items.clear()
+        return
+    if count == 1:
+        return
+    chunk = ArrayList(items)
+    while count > 1:
+        items.addAll(chunk)
+        count -= 1
+
+
 def set_remove(items: HashSet, value: Object) -> None:
     if not items.remove(value):
-        raise NoSuchElementException(represent(value))
+        raise KeyError(represent(value))
 
 
 def set_copy(items: HashSet) -> HashSet:
@@ -344,7 +378,7 @@ def set_isdisjoint(left: HashSet, right: Collection) -> bool:
 
 def dict_item(items: Map, key: Object) -> Object:
     if not items.containsKey(key):
-        raise NoSuchElementException(represent(key))
+        raise KeyError(represent(key))
     return items.get(key)
 
 
@@ -448,8 +482,26 @@ def order(left: Object, right: Object) -> int:
     return Double.compare(wide(_whole(left)), wide(_whole(right)))
 
 
-def operate(left: Object, right: Object, name: str) -> Object:
-    """Return ``left name right`` for values that have no type at compile time."""
+def bitor(left: Object, right: Object) -> Object:
+    """Return ``left | right`` for untyped maps or sets."""
+    if isinstance(left, Map):
+        if not isinstance(right, Map):
+            raise ClassCastException("unsupported operand type(s) for |")
+        merged = LinkedHashMap(left)
+        merged.putAll(right)
+        return merged
+    if isinstance(left, Set):
+        if not isinstance(right, Set):
+            raise ClassCastException("unsupported operand type(s) for |")
+        union = LinkedHashSet(left)
+        union.addAll(right)
+        return union
+    raise ClassCastException("unsupported operand type(s) for |")
+
+
+def _operate_container(left: Object, right: Object, name: str) -> Object | None:
+    if name == "|":
+        return bitor(left, right)
     if name == "+" and isinstance(left, String):
         if not isinstance(right, String):
             raise ClassCastException("can only concatenate str to str")
@@ -461,6 +513,14 @@ def operate(left: Object, right: Object, name: str) -> Object:
         return joined
     if name == "*" and isinstance(left, String):
         return str_repeat(left, to_int(right))
+    return None
+
+
+def operate(left: Object, right: Object, name: str) -> Object:
+    """Return ``left name right`` for values that have no type at compile time."""
+    special = _operate_container(left, right, name)
+    if special is not None:
+        return special
     left = _whole(left)
     right = _whole(right)
     real = isinstance(left, float) or isinstance(right, float)
@@ -1494,6 +1554,34 @@ def anext_default(source: Promise, value: Object) -> Promise:
     result = Promise()
     submit(_AnextDefaultTask(source, value, result))
     return result
+
+
+def close_iterator(it: Object) -> None:
+    if isinstance(it, AutoCloseable):
+        it.close()
+
+
+def close_implicit(it: Object) -> None:
+    if not isinstance(it, AutoCloseable):
+        return
+    try:
+        it.close()
+    except Throwable as error:
+        err = System.err
+        err.println(error)
+
+
+def aclose_object(thing: Object) -> None:
+    method = thing.getClass().getMethod("aclose", None)
+    try:
+        result = method.invoke(thing, None)
+    except InvocationTargetException as error:
+        cause = error.getCause()
+        if cause is not None:
+            raise cause  # noqa: B904
+        raise
+    if isinstance(result, Promise):
+        result.get()
 
 
 def range(start: int, stop: int, step: int) -> Iterator[int]:

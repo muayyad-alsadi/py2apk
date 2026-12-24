@@ -219,7 +219,9 @@ def is_aug_assign(node: ast.AST, ctx: Ctx) -> bool:
     _ = ctx
     if not isinstance(node, ast.AugAssign):
         return False
-    if isinstance(node.op, (ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)):
+    if isinstance(
+        node.op, (ast.Add, ast.Mult, ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)
+    ):
         return False
     if isinstance(node.target, ast.Subscript):
         return not isinstance(node.target.slice, ast.Slice)
@@ -311,17 +313,33 @@ def _async_with_item(
     entered = ctx.new_name("entered") if has_target else ""
     ok = ctx.new_name("ok")
     exc = ctx.new_name("exc")
-    manager_assign = ast.Assign([ast.Name(mgr, ast.Store())], item.context_expr)
+    setup_stmts: list[ast.stmt] = []
+    aclosing_arg = _aclosing_arg(item.context_expr) if has_target else None
+    if aclosing_arg is not None and isinstance(item.context_expr, ast.Call):
+        thing_tmp = ctx.new_name("aclosing_thing")
+        setup_stmts.append(ast.Assign([ast.Name(thing_tmp, ast.Store())], aclosing_arg))
+        mgr_expr: ast.expr = ast.Call(
+            item.context_expr.func,
+            [ast.Name(thing_tmp, ast.Load())],
+            [],
+        )
+    else:
+        thing_tmp = ""
+        mgr_expr = item.context_expr
+    manager_assign = ast.Assign([ast.Name(mgr, ast.Store())], mgr_expr)
     enter_call = ast.Call(
         ast.Attribute(ast.Name(mgr, ast.Load()), "__aenter__", ast.Load()), [], []
     )
     entered_await = ast.Await(enter_call)
     ok_assign = ast.Assign([ast.Name(ok, ast.Store())], ast.Constant(True))
     target_stmts: list[ast.stmt] = []
-    if has_target:
-        entered_assign: ast.stmt = ast.Assign(
-            [ast.Name(entered, ast.Store())], entered_await
+    if has_target and aclosing_arg is not None:
+        entered_assign: ast.stmt = ast.Expr(entered_await)
+        target_stmts.append(
+            ast.Assign([item.optional_vars], ast.Name(thing_tmp, ast.Load()))
         )
+    elif has_target:
+        entered_assign = ast.Assign([ast.Name(entered, ast.Store())], entered_await)
         target_stmts.append(
             ast.Assign([item.optional_vars], ast.Name(entered, ast.Load()))
         )
@@ -363,7 +381,18 @@ def _async_with_item(
         orelse=[],
         finalbody=[final_block],
     )
-    return [manager_assign, entered_assign, ok_assign, try_node]
+    return [*setup_stmts, manager_assign, entered_assign, ok_assign, try_node]
+
+
+def _aclosing_arg(expr: ast.expr) -> ast.expr | None:
+    if not isinstance(expr, ast.Call) or expr.keywords or len(expr.args) != 1:
+        return None
+    func = expr.func
+    if isinstance(func, ast.Name) and func.id == "aclosing":
+        return expr.args[0]
+    if isinstance(func, ast.Attribute) and func.attr == "aclosing":
+        return expr.args[0]
+    return None
 
 
 def _async_with_items(

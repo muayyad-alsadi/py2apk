@@ -342,13 +342,6 @@ _REJECTED_CASES = {
         "async def f() -> int:\n    yield 1\n",
         "async def is unsupported",
     ),
-    "aclosing": (
-        "from contextlib import aclosing\n\n"
-        "async def f() -> None:\n"
-        "    async with aclosing(None) as item:\n"
-        "        pass\n",
-        "aclosing",
-    ),
 }
 
 _MAIN_SOURCE = """\

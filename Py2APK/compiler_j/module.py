@@ -6,8 +6,9 @@ import ast
 import copy
 import json
 import math
+import warnings
 from collections import deque
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.generators import (
@@ -17,13 +18,28 @@ from Py2APK.compiler_j.generators import (
     _is_contextmanager_def,
     _iterator_slice,
 )
-from Py2APK.compiler_j.generic import _conflict, _grown_list, _items_of, _tuple_items
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    _array_of,
+    _conflict,
+    _grown_list,
+    _is_empty_container,
+    _items_of,
+    _map_items,
+    _map_type,
+    _tuple_items,
+)
 from Py2APK.compiler_j.indexer import (
     _in_stdlib,
     _index_class,
     _indexed_module_name,
 )
 from Py2APK.compiler_j.infer import InferredField, method_kind
+from Py2APK.compiler_j.passes.call_forms import (
+    all_parameters,
+    collect_module_constants,
+    regular_parameters,
+)
 from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.runtime import RUNTIME_METHODS
 from Py2APK.compiler_j.types import (
@@ -49,19 +65,22 @@ from Py2APK.compiler_j.types import (
     LocalType,
     _constant_annotation_descriptor,
     _dataclass_default_message,
+    _DefaultField,
     _descriptor,
     _field_default,
     _function_type,
     _internal_name,
     _is_dataclass_def,
     _is_function_type,
+    _is_literal_node,
+    _is_mutable_literal,
     _is_none,
     _jvm_descriptor,
     _list_element,
     _MethodSignature,
     _module_constant_literal,
     _optional_member,
-    _parameter_default_map,
+    _parameter_defaults,
     _project_constructor,
     _promise_type,
     _return_opcode,
@@ -147,6 +166,27 @@ def _json_getter(descriptor: str) -> tuple[str, str, bool]:
     return "getBoolean", "Z", False
 
 
+def _default_clinit_entries(
+    signature: _MethodSignature,
+) -> list[tuple[str, str, ast.expr, bool]]:
+    return [
+        (df.field_name, df.descriptor, df.expr, False)
+        for df in signature.default_fields.values()
+    ]
+
+
+def _is_empty_dict_expr(node: ast.expr) -> bool:
+    if isinstance(node, ast.Dict):
+        return not node.keys
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "dict"
+        and not node.args
+        and not node.keywords
+    )
+
+
 def _rebind_signature_return(
     signature: _MethodSignature,
     result: str,
@@ -160,10 +200,92 @@ def _rebind_signature_return(
         owner=signature.owner if owner is None else owner,
         parameter_names=signature.parameter_names,
         parameter_defaults=dict(signature.parameter_defaults),
+        posonly_count=signature.posonly_count,
+        kwonly_count=signature.kwonly_count,
+        vararg=signature.vararg,
+        kwarg=signature.kwarg,
+        default_fields=dict(signature.default_fields),
     )
 
 
 class _ModuleBaseMixin(_CompilerBase):
+    def _build_callable_signature(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        *,
+        has_self: bool,
+        opcode: str,
+        owner: str,
+    ) -> _MethodSignature:
+        if has_self:
+            leading = (
+                node.args.posonlyargs[0]
+                if node.args.posonlyargs
+                else (node.args.args[0] if node.args.args else None)
+            )
+            if leading is None or leading.arg != "self":
+                raise self.error(node, "instance methods must begin with self")
+        regular, posonly_count, kwonly_count = regular_parameters(
+            node.args, has_self=has_self
+        )
+        reg_params: list[str] = []
+        reg_names: list[str] = []
+        for argument in regular:
+            if argument.annotation is None:
+                raise self.error(
+                    argument, f"parameter {argument.arg!r} requires a type annotation"
+                )
+            reg_params.append(self._annotation(argument.annotation))
+            reg_names.append(argument.arg)
+        params = list(reg_params)
+        names = list(reg_names)
+        vararg: tuple[str, str] | None = None
+        if node.args.vararg is not None:
+            if node.args.vararg.annotation is None:
+                raise self.error(
+                    node.args.vararg,
+                    f"parameter {node.args.vararg.arg!r} requires a type annotation",
+                )
+            elem = self._annotation(node.args.vararg.annotation)
+            vararg = (node.args.vararg.arg, elem)
+            params.append(_array_of(elem))
+            names.append(node.args.vararg.arg)
+        kwarg: tuple[str, str] | None = None
+        if node.args.kwarg is not None:
+            if node.args.kwarg.annotation is None:
+                raise self.error(
+                    node.args.kwarg,
+                    f"parameter {node.args.kwarg.arg!r} requires a type annotation",
+                )
+            val = self._annotation(node.args.kwarg.annotation)
+            kwarg = (node.args.kwarg.arg, val)
+            params.append(_map_type(_STRING, val))
+            names.append(node.args.kwarg.arg)
+        if node.returns is None:
+            kind_label = "methods" if has_self else "functions"
+            raise self.error(node, f"{kind_label} require a return annotation")
+        defaults, default_fields = _parameter_defaults(
+            node,
+            dict(zip(reg_names, reg_params, strict=True)),
+            has_self=has_self,
+            owner=self.class_internal,
+            constants=getattr(self, "_module_constants", None),
+            allow_non_literal=True,
+        )
+        return _MethodSignature(
+            tuple(params),
+            self._annotation(node.returns),
+            opcode=opcode,
+            owner=owner,
+            parameter_names=tuple(names),
+            parameter_defaults=defaults,
+            posonly_count=posonly_count,
+            kwonly_count=kwonly_count,
+            vararg=vararg,
+            kwarg=kwarg,
+            default_fields=default_fields,
+        )
+
     def _method_signature(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> _MethodSignature:
@@ -179,34 +301,8 @@ class _ModuleBaseMixin(_CompilerBase):
             )
         if kind == "staticmethod":
             return self._parameter_signature(node)
-        if (
-            node.args.posonlyargs
-            or node.args.kwonlyargs
-            or node.args.vararg
-            or node.args.kwarg
-        ):
-            raise self.error(node, "only positional method parameters are supported")
-        if not node.args.args or node.args.args[0].arg != "self":
-            raise self.error(node, "instance methods must begin with self")
-        parameters: list[str] = []
-        for argument in node.args.args[1:]:
-            if argument.annotation is None:
-                raise self.error(
-                    argument, f"parameter {argument.arg!r} requires a type annotation"
-                )
-            parameters.append(self._annotation(argument.annotation))
-        if node.returns is None:
-            raise self.error(node, "methods require a return annotation")
-        names = tuple(argument.arg for argument in node.args.args[1:])
-        param_tuple = tuple(parameters)
-        defaults = _parameter_default_map(
-            node, dict(zip(names, param_tuple, strict=True)), has_self=True
-        )
-        return _MethodSignature(
-            param_tuple,
-            self._annotation(node.returns),
-            parameter_names=names,
-            parameter_defaults=defaults,
+        return self._build_callable_signature(
+            node, has_self=True, opcode="invokevirtual", owner=""
         )
 
     def _function_signature(
@@ -220,34 +316,8 @@ class _ModuleBaseMixin(_CompilerBase):
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> _MethodSignature:
         """Return the signature of a function that has no ``self``."""
-        if (
-            node.args.posonlyargs
-            or node.args.kwonlyargs
-            or node.args.vararg
-            or node.args.kwarg
-        ):
-            raise self.error(node, "only positional function parameters are supported")
-        parameters: list[str] = []
-        for argument in node.args.args:
-            if argument.annotation is None:
-                raise self.error(
-                    argument, f"parameter {argument.arg!r} requires a type annotation"
-                )
-            parameters.append(self._annotation(argument.annotation))
-        if node.returns is None:
-            raise self.error(node, "functions require a return annotation")
-        names = tuple(argument.arg for argument in node.args.args)
-        param_tuple = tuple(parameters)
-        defaults = _parameter_default_map(
-            node, dict(zip(names, param_tuple, strict=True)), has_self=False
-        )
-        return _MethodSignature(
-            param_tuple,
-            self._annotation(node.returns),
-            opcode="invokestatic",
-            owner=self.class_internal,
-            parameter_names=names,
-            parameter_defaults=defaults,
+        return self._build_callable_signature(
+            node, has_self=False, opcode="invokestatic", owner=self.class_internal
         )
 
     def _constructor_signature(
@@ -441,6 +511,18 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         local = (self.next_local, stored)
         self.locals[name] = local
         self.next_local += 2 if stored in {"D", "J"} else 1
+        if (
+            self._stmt_depth > 0
+            and self.generator_fields is None
+            and local[0] not in self._born_slots
+        ):
+            self._born_slots.add(local[0])
+            saved = self.instructions
+            self.instructions = []
+            self._emit_default(stored)
+            self._instruction(f"{self._store_opcode(stored)} {local[0]}")
+            self._born_inits.extend(self.instructions)
+            self.instructions = saved
         return local
 
     def _import_statement(self, _node: ast.Import | ast.ImportFrom) -> None:
@@ -453,10 +535,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self._assign(node.targets[0], node.value)
 
     def _augmented_assign(self, node: ast.AugAssign) -> None:
-        """Lower ``target op= value`` (in place for sets, assign otherwise)."""
-        if isinstance(
-            node.op, (ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)
-        ) and self._set_augmented_assign(node):
+        """Lower ``target op= value`` (in place for containers, assign otherwise)."""
+        if self._container_augmented_assign(node):
             return
         if isinstance(node.target, ast.Name):
             value = ast.BinOp(node.target, node.op, node.value)
@@ -464,13 +544,120 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return
         self._place_augmented_assign(node)
 
-    def _set_augmented_assign(self, node: ast.AugAssign) -> bool:
-        """Mutate a ``HashSet`` in place for ``|=``, ``&=``, ``-=``, and ``^=``."""
+    if TYPE_CHECKING:
+        def _property_access(
+            self, target: ast.Attribute
+        ) -> tuple[_MethodSignature, _MethodSignature] | None: ...
+
+        def _emit_property_get(
+            self, target: ast.Attribute, getter: _MethodSignature
+        ) -> tuple[str | None, str]: ...
+
+        def _emit_property_set(
+            self,
+            target: ast.Attribute,
+            setter: _MethodSignature,
+            recv_local: str | None,
+            descriptor: str,
+        ) -> None: ...
+
+        def _emit_collection(self, node: ast.expr, receiver: str) -> None: ...
+
+    def _container_augmented_assign(self, node: ast.AugAssign) -> bool:
+        """Mutate growable ``ArrayList``, ``HashSet``, or ``Map`` in place."""
         read_target = copy.deepcopy(node.target)
         read_target.ctx = ast.Load()
-        if self._type_of(read_target) != _HASH_SET:
-            return False
-        target_type = self._expression(read_target)
+        target_type = self._type_of(read_target)
+        if _list_element(target_type) is not None and isinstance(
+            node.op, (ast.Add, ast.Mult)
+        ):
+            self._list_augmented_assign(node, read_target)
+            return True
+        if target_type == _HASH_SET and isinstance(
+            node.op, (ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)
+        ):
+            self._set_augmented_assign(node, read_target, target_type)
+            return True
+        if self._is_map(target_type):
+            self._dict_augmented_assign(node, read_target, target_type)
+            return True
+        return False
+
+    def _emit_inplace_target(
+        self, target: ast.expr, read_target: ast.expr, *, duplicate: bool
+    ) -> tuple[str, tuple[ast.Attribute, _MethodSignature, str | None] | None]:
+        """Evaluate ``target`` once and return ``(type, property_info)``."""
+        if isinstance(target, ast.Attribute):
+            prop = self._property_access(target)
+            if prop is not None:
+                getter, setter = prop
+                recv_local, got_type = self._emit_property_get(target, getter)
+                if duplicate:
+                    self._instruction("dup")
+                return got_type, (target, setter, recv_local)
+        got_type = self._expression(read_target)
+        return got_type, None
+
+    def _finish_inplace_target(
+        self,
+        target_type: str,
+        prop_info: tuple[ast.Attribute, _MethodSignature, str | None] | None,
+    ) -> None:
+        if prop_info is None:
+            return
+        attr_target, setter, recv_local = prop_info
+        self._emit_property_set(attr_target, setter, recv_local, target_type)
+
+    def _noop_inplace_target(
+        self, target: ast.expr, read_target: ast.expr
+    ) -> None:
+        if isinstance(target, ast.Name):
+            return
+        target_type, prop_info = self._emit_inplace_target(
+            target, read_target, duplicate=False
+        )
+        if prop_info is not None:
+            self._finish_inplace_target(target_type, prop_info)
+            return
+        self._instruction("pop")
+
+    def _list_augmented_assign(
+        self, node: ast.AugAssign, read_target: ast.expr
+    ) -> None:
+        """Mutate a growable ``ArrayList`` in place for ``+=`` and ``*=``."""
+        if isinstance(node.op, ast.Add):
+            if _is_empty_container(node.value):
+                self._noop_inplace_target(node.target, read_target)
+                return
+            emitted_type, prop_info = self._emit_inplace_target(
+                node.target, read_target, duplicate=True
+            )
+            self._emit_collection(node.value, emitted_type)
+            self._instruction(
+                "invokevirtual java/util/ArrayList/addAll(Ljava/util/Collection;)Z"
+            )
+            self._instruction("pop")
+            self._finish_inplace_target(emitted_type, prop_info)
+            return
+        count_type = self._type_of(node.value)
+        if count_type not in {"I", "Z"}:
+            raise self.error(node.value, "list *= requires an int count")
+        emitted_type, prop_info = self._emit_inplace_target(
+            node.target, read_target, duplicate=True
+        )
+        _ = self._expression(node.value)
+        self._instruction(
+            "invokestatic py2apk/list_irepeat(Ljava/util/ArrayList;I)V"
+        )
+        self._finish_inplace_target(emitted_type, prop_info)
+
+    def _set_augmented_assign(
+        self, node: ast.AugAssign, read_target: ast.expr, target_type: str
+    ) -> None:
+        """Mutate a ``HashSet`` in place for ``|=``, ``&=``, ``-=``, and ``^=``."""
+        emitted_type, prop_info = self._emit_inplace_target(
+            node.target, read_target, duplicate=True
+        )
         self._emit_as(node.value, target_type)
         if isinstance(node.op, ast.BitOr):
             self._instruction(
@@ -492,7 +679,47 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 "invokestatic py2apk/set_xor_update"
                 "(Ljava/util/HashSet;Ljava/util/Collection;)V"
             )
-        return True
+        self._finish_inplace_target(emitted_type, prop_info)
+
+    def _dict_augmented_assign(
+        self, node: ast.AugAssign, read_target: ast.expr, target_type: str
+    ) -> None:
+        """Mutate a ``Map`` in place for ``|=``."""
+        if not isinstance(node.op, ast.BitOr):
+            raise self.error(node, "a dict only supports the |= merge operator")
+        if _is_empty_dict_expr(node.value):
+            self._noop_inplace_target(node.target, read_target)
+            return
+        rhs_type = self._type_of(node.value)
+        if not self._is_map(rhs_type):
+            raise self.error(
+                node,
+                f"cannot merge {target_type} and {rhs_type}; |= on dict needs a dict",
+            )
+        dst_key, dst_val = _map_items(target_type)
+        src_key, src_val = _map_items(rhs_type)
+        if (
+            dst_key != _OBJECT
+            and src_key != dst_key
+            and not self._compatible(src_key, dst_key)
+        ):
+            raise self.error(
+                node, f"dict |= key type {src_key} does not match {dst_key}"
+            )
+        if (
+            dst_val != _OBJECT
+            and src_val != dst_val
+            and not self._compatible(src_val, dst_val)
+        ):
+            raise self.error(
+                node, f"dict |= value type {src_val} does not match {dst_val}"
+            )
+        emitted_type, prop_info = self._emit_inplace_target(
+            node.target, read_target, duplicate=True
+        )
+        _ = self._expression(node.value)
+        self._instruction("invokeinterface java/util/Map/putAll(Ljava/util/Map;)V 2")
+        self._finish_inplace_target(emitted_type, prop_info)
 
     def _place_augmented_assign(self, node: ast.AugAssign) -> None:
         """Lower non-set attribute/subscript augmented assignment with single eval."""
@@ -583,6 +810,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def _declared_list(self, target: ast.expr, declared: str) -> str:
         """Return the type of a list that the function changes."""
+        if isinstance(target, ast.Attribute):
+            _, field_type = self._field_place(target)
+            element = _list_element(field_type)
+            if element is not None and _tuple_items(declared) is None:
+                return _grown_list(element)
+            return declared
         if not isinstance(target, ast.Name) or target.id not in self.mutable_lists:
             return declared
         element = self._sequence_element(declared)
@@ -624,19 +857,24 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return _grown_list(element)
         return local[1]
 
-    @staticmethod
     def _module_constant(
+        self,
         statement: ast.AnnAssign,
-    ) -> tuple[str, str, ast.expr] | None:
+    ) -> tuple[str, str, ast.expr, bool] | None:
         if statement.value is None or not isinstance(statement.target, ast.Name):
             return None
         descriptor = _constant_annotation_descriptor(statement.annotation)
         if descriptor is None:
             return None
-        literal = _module_constant_literal(statement.value, descriptor)
-        if literal is None:
+        literal = _module_constant_literal(
+            statement.value, descriptor, self._module_constants
+        )
+        if literal is not None:
+            return statement.target.id, descriptor, literal, True
+        if _is_literal_node(statement.value) or _is_mutable_literal(statement.value):
             return None
-        return statement.target.id, descriptor, literal
+        self._reject_module_await(statement)
+        return statement.target.id, descriptor, statement.value, False
 
     @staticmethod
     def _is_ignored_module_stmt(statement: ast.stmt) -> bool:
@@ -699,11 +937,11 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     ) -> tuple[
         list[ast.ClassDef],
         list[ast.FunctionDef | ast.AsyncFunctionDef],
-        list[tuple[str, str, ast.expr]],
+        list[tuple[str, str, ast.expr, bool]],
     ]:
         classes: list[ast.ClassDef] = []
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        constants: list[tuple[str, str, ast.expr]] = []
+        constants: list[tuple[str, str, ast.expr, bool]] = []
         seen_constants: set[str] = set()
         for statement in self.tree.body:
             self._collect_module_statement(
@@ -716,7 +954,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         statement: ast.stmt,
         classes: list[ast.ClassDef],
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        constants: list[tuple[str, str, ast.expr]],
+        constants: list[tuple[str, str, ast.expr, bool]],
         seen_constants: set[str],
     ) -> None:
         if isinstance(statement, ast.Import | ast.ImportFrom):
@@ -746,7 +984,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _collect_module_constant(
         self,
         statement: ast.AnnAssign,
-        constants: list[tuple[str, str, ast.expr]],
+        constants: list[tuple[str, str, ast.expr, bool]],
         seen_constants: set[str],
     ) -> None:
         parsed = self._module_constant(statement)
@@ -768,6 +1006,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
 
     def emit(self) -> str:
         self._math_constants: dict[str, float] = {}
+        self._module_constants: dict[str, object] = collect_module_constants(
+            self.tree
+        )
         classes, functions, constants = self._collect_module_members()
         has_module = bool(functions or constants)
         if len(classes) == 1 and not has_module:
@@ -791,7 +1032,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _prepare_emitted_classes(
         self,
         classes: list[ast.ClassDef],
-        constants: list[tuple[str, str, ast.expr]],
+        constants: list[tuple[str, str, ast.expr, bool]],
         has_module: bool,
         saved_package: str,
     ) -> tuple[str, bool]:
@@ -804,7 +1045,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 else self.source.stem
             )
             class_package = "/".join(filter(None, (saved_package, module_stem)))
-            for name, descriptor, _literal in constants:
+            for name, descriptor, _literal, _is_final in constants:
                 self.imported_constants[name] = (class_package, name, descriptor)
         elif is_multi_stdlib:
             class_package = _indexed_module_name(self.source)
@@ -824,7 +1065,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _compile_module_text(
         self,
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        constants: list[tuple[str, str, ast.expr]],
+        constants: list[tuple[str, str, ast.expr, bool]],
         has_module: bool,
     ) -> str:
         if not has_module:
@@ -863,25 +1104,45 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         return text
 
     def _emit_clinit(
-        self, constants: list[tuple[str, str, ast.expr]]
+        self, entries: list[tuple[str, str, ast.expr, bool]]
     ) -> None:
-        """Write the fields of the constants, and the code that sets them."""
-        if not constants:
+        """Write static fields for constants/defaults and emit ``<clinit>``."""
+        if not entries:
             return
         self.instructions = []
         self.locals = {}
         self.list_elements = {}
+        self.promise_elements = {}
+        self.async_elements = {}
+        self.loops = []
+        self.handlers = []
+        self.regions = []
+        self._born_inits = []
+        self._born_slots = set()
+        self._stmt_depth = 0
         self.next_local = 0
-        for name, descriptor, literal in constants:
+        for name, descriptor, value, is_final in entries:
+            jvm_desc = _jvm_descriptor(descriptor)
+            modifiers = "public static final" if is_final else "public static"
             self.lines.append(
-                f".field public static final {json.dumps(name)} {descriptor}"
+                f".field {modifiers} {json.dumps(name)} {jvm_desc}"
             )
-            self._emit_as(literal, descriptor)
-            self._instruction(f"putstatic {self.class_internal}/{name} {descriptor}")
+            self._emit_as(value, descriptor)
+            self._instruction(
+                f"putstatic {self.class_internal}/{name} {jvm_desc}"
+            )
+        if self._born_inits:
+            self.instructions[:0] = self._born_inits
         self.lines.append("")
         self._instruction("return")
-        simple = all(isinstance(literal, ast.Constant) for *_, literal in constants)
-        has_bytes = any(descriptor == "[B" for _, descriptor, _ in constants)
+        simple = all(
+            is_final and isinstance(value, ast.Constant)
+            for _name, _desc, value, is_final in entries
+        )
+        has_bytes = any(
+            _jvm_descriptor(descriptor) == "[B"
+            for _name, descriptor, _value, _is_final in entries
+        )
         stack_limit = (4 if has_bytes else 2) if simple else 32
         self.lines.extend(
             (
@@ -894,10 +1155,33 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             )
         )
 
+    def _module_clinit_entries(
+        self,
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
+        constants: list[tuple[str, str, ast.expr, bool]],
+    ) -> list[tuple[str, str, ast.expr, bool]]:
+        const_by_name = {entry[0]: entry for entry in constants}
+        func_by_id = {id(fn): self.methods[fn.name] for fn in functions}
+        entries: list[tuple[str, str, ast.expr, bool]] = []
+        for stmt in self.tree.body:
+            if (
+                isinstance(stmt, ast.AnnAssign)
+                and isinstance(stmt.target, ast.Name)
+                and stmt.target.id in const_by_name
+            ):
+                entries.append(const_by_name.pop(stmt.target.id))
+            elif (
+                isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef)
+                and id(stmt) in func_by_id
+            ):
+                entries.extend(_default_clinit_entries(func_by_id[id(stmt)]))
+        entries.extend(const_by_name.values())
+        return entries
+
     def _compile_module(
         self,
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        constants: list[tuple[str, str, ast.expr]],
+        constants: list[tuple[str, str, ast.expr, bool]],
     ) -> None:
         self._begin_type()
         self.class_name = (
@@ -927,13 +1211,15 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 None,
                 (),
                 dict(self.methods),
-                static_fields={name: descriptor for name, descriptor, _ in constants},
+                static_fields={
+                    name: descriptor for name, descriptor, _val, _fin in constants
+                },
                 promises=dict(self.promises),
                 async_iter_returns=dict(self.async_iter_returns),
             ),
         )
         self._emit_type_header()
-        self._emit_clinit(constants)
+        self._emit_clinit(self._module_clinit_entries(functions, constants))
         self._emit_default_constructor(self.tree)
         self._bind_generators(functions)
         self._bind_context_managers(functions)
@@ -1214,7 +1500,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 self.super_internal = base
 
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        constants: list[tuple[str, str, ast.expr]] = []
+        constants: list[tuple[str, str, ast.expr, bool]] = []
         dc_defaults: dict[str, ast.Constant] = {}
         seen_default = False
         for item in node.body:
@@ -1225,7 +1511,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                     )
                 if not is_dataclass and item.value is not None:
                     kind = self._annotation(item.annotation)
-                    constants.append((item.target.id, kind, item.value))
+                    constants.append((item.target.id, kind, item.value, True))
                     continue
                 if not is_dataclass:
                     self._declare_field(item, item.target.id)
@@ -1236,6 +1522,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             elif isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
                 functions.append(item)
                 signature = self._class_member_signature(item)
+                constants.extend(_default_clinit_entries(signature))
                 if item.name != "__init__":
                     key = (
                         f"$set${item.name}"
@@ -1409,13 +1696,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         else:
             signature = self._method_signature(item)
             self._record_async_iter_return(item)
-        return _MethodSignature(
-            signature.parameters,
-            signature.result,
-            signature.opcode,
-            owner=self.class_internal,
-            parameter_names=signature.parameter_names,
-            parameter_defaults=dict(signature.parameter_defaults),
+        return _rebind_signature_return(
+            signature, signature.result, owner=self.class_internal
         )
 
     def _emit_class_constructors(
@@ -1443,7 +1725,14 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         ctor_signature = self._constructor_signature(constructors[0])
         local = self.project.get(self.class_internal)
         if local is not None:
+            local.constructor = ctor_signature.parameters
+            local.constructor_names = ctor_signature.parameter_names
             local.constructor_defaults = dict(ctor_signature.parameter_defaults)
+            local.constructor_posonly_count = ctor_signature.posonly_count
+            local.constructor_kwonly_count = ctor_signature.kwonly_count
+            local.constructor_vararg = ctor_signature.vararg
+            local.constructor_kwarg = ctor_signature.kwarg
+            local.constructor_default_fields = dict(ctor_signature.default_fields)
         self._compile_method(constructors[0], constructor=True)
 
     def _record_dataclass_field(
@@ -1719,11 +2008,19 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         misplaced = _super_init_error(node, super_init)
         if misplaced is not None:
             raise self.error(*misplaced)
-        get_function_facts(node)
+        facts = get_function_facts(node)
+        for name, lineno in facts.maybe_unassigned:
+            warnings.warn(
+                f"{self.source}:{lineno}: local {name!r} may be read before assignment",
+                UserWarning,
+                stacklevel=2,
+            )
         previous_function = self._current_function
         previous_scan = self._body_scan
+        previous_depth = self._stmt_depth
         self._current_function = node
         self._body_scan = _BodyScanState()
+        self._stmt_depth = 0
         try:
             if self._compile_special_method(node, constructor=constructor):
                 return
@@ -1752,6 +2049,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         finally:
             self._current_function = previous_function
             self._body_scan = previous_scan
+            self._stmt_depth = previous_depth
         if self._born_inits:
             self.instructions[:0] = self._born_inits
         if signature.result == "V":
@@ -1810,15 +2108,18 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if signature is None:
             self._validate_implicit_super_init(node)
             return ["    aload_0", f"    invokespecial {owner}/<init>()V"]
-        values = [
+        regular_names = signature.parameter_names[: signature.regular_count]
+        values: list[ast.Constant | _DefaultField | None] = [
             signature.parameter_defaults.get(name)
-            for name in signature.parameter_names
+            or signature.default_fields.get(name)
+            for name in regular_names
         ]
-        if len(values) != len(signature.parameters) or None in values:
+        if len(values) != signature.regular_count or None in values:
             missing = [
                 name
-                for name in signature.parameter_names
+                for name in regular_names
                 if name not in signature.parameter_defaults
+                and name not in signature.default_fields
             ]
             needed = repr(missing[0]) if missing else "values"
             raise self.error(
@@ -1830,8 +2131,22 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.instructions = []
         self._instruction("aload_0")
         for value in values:
-            if value is not None:
+            if isinstance(value, _DefaultField):
+                self._instruction(
+                    f"getstatic {value.owner}/{value.field_name} "
+                    f"{_jvm_descriptor(value.descriptor)}"
+                )
+            elif value is not None:
                 _ = self._constant(value)
+        if signature.vararg is not None:
+            empty_tuple = ast.copy_location(
+                ast.Tuple(elts=[], ctx=ast.Load()), node
+            )
+            self._emit_as(empty_tuple, _array_of(signature.vararg[1]))
+        if signature.kwarg is not None:
+            self._instruction("new java/util/LinkedHashMap")
+            self._instruction("dup")
+            self._instruction("invokespecial java/util/LinkedHashMap/<init>()V")
         self._instruction(f"invokespecial {owner}/<init>{signature.descriptor}")
         emitted, self.instructions = self.instructions, saved
         return emitted
@@ -1865,47 +2180,29 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.regions = []
         self._born_inits = []
         self._born_slots = set()
+        self._stmt_depth = 0
         if static:
             self.locals = {}
             self.next_local = 0
             self.preview_locals = {}
-            arguments = node.args.args
+            arguments = all_parameters(node.args, has_self=False)
+            regular, _, _ = regular_parameters(node.args, has_self=False)
         else:
             self.locals = {"self": (0, _descriptor(self.class_internal))}
             self.next_local = 1
             self.preview_locals = {"self": _descriptor(self.class_internal)}
-            arguments = node.args.args[1:]
+            arguments = all_parameters(node.args, has_self=True)
+            regular, _, _ = regular_parameters(node.args, has_self=True)
         for argument, descriptor in zip(arguments, signature.parameters, strict=True):
-            self.locals[argument.arg] = (self.next_local, descriptor)
-            self.preview_locals[argument.arg] = descriptor
+            local_desc = descriptor
+            if signature.kwarg is not None and argument.arg == signature.kwarg[0]:
+                local_desc = _map_type(_STRING, signature.kwarg[1])
+            elif signature.vararg is not None and argument.arg == signature.vararg[0]:
+                local_desc = _array_of(signature.vararg[1])
+            self.locals[argument.arg] = (self.next_local, local_desc)
+            self.preview_locals[argument.arg] = local_desc
             self.next_local += 2 if descriptor in {"D", "J"} else 1
-        self._note_parameter_annotations(arguments)
-
-    def _define_born(self, mark: int, defined: set[str]) -> None:
-        """Store a default for locals first assigned inside a protected region.
-
-        The handler joins the code after the region. A local stored only in
-        the body is undefined on that path, and D8 rejects the method. Emit
-        these defaults once at the method entry, not on each loop pass.
-        """
-        _ = mark
-        if self.generator_fields is not None:
-            return
-        prefix: list[str] = []
-        for name in self.locals:
-            if name in defined:
-                continue
-            slot, descriptor = self.locals[name]
-            if slot in self._born_slots:
-                continue
-            self._born_slots.add(slot)
-            saved = self.instructions
-            self.instructions = []
-            self._emit_default(descriptor)
-            self._instruction(f"{self._store_opcode(descriptor)} {slot}")
-            prefix.extend(self.instructions)
-            self.instructions = saved
-        self._born_inits.extend(prefix)
+        self._note_parameter_annotations(regular)
 
     def _emit_default(self, descriptor: str) -> None:
         if descriptor in {"I", "Z"}:
