@@ -20,6 +20,6 @@ multi-model critique:
 
 - `format(x, spec_var)` and `f"{x:{spec_var}}"` with a runtime `str`
   format spec match CPython for `int`, `float`, and `str` values.
-- Compile-time literal format specs keep their existing zero-overhead
-  Jasmin output.
+- Compile-time literal format specs (and module-level constant specs folded by
+  `const-format-templates`) keep their existing zero-overhead Jasmin output.
 - No new dependency.
