@@ -1,25 +1,71 @@
-# Facts: Mutate lists in place for `a += b` instead of rebinding
+# Facts: Mutate lists in place for `a += b` and `a *= n` instead of rebinding
 
 ## Measured
 
-2026-12-22, commit `98ca567`, discovered during the `typed-rewrites`
-multi-model critique:
-- `a = [1]; b = a; a += [2]; print(b)` prints `[1]` on the JVM instead
-  of `[1, 2]` on CPython.
+2026-12-24, OpenJDK 25.0.5.1 + CPython (90 JVM probes):
+- `a = [1]; b = a; a += [2]; print(b)` prints `[1]` on JVM vs `[1, 2]`
+  on CPython (same bug for `a *= 2`, `t.items += [2]`, `xs[0] += [2]`,
+  and `nonlocal` lists/sets).
+- `a = (1, 2); b = a; a += (3,)` is correct today (`b` keeps 2 items),
+  but naive `ArrayList` classification turns tuples into `ArrayList` and
+  silently mutates `b`!
+- `a.extend([])` fails today with `an empty list has no element type`,
+  so `a += []` must be handled explicitly as a no-op.
+- `def f(xs: list[int]): xs += [2]; return xs` works today (rebind);
+  keeping rebind for `list[T]` parameters avoids breaking working code
+  until `list-param-alias` (#42) lands.
+- `d['k'] += [2]` and `g[0] += [5]` store inner lists as arrays today.
 
 ## Current State
 
-- `_augmented_assign` (`Py2APK/compiler_j/module.py:453`) and
-  `lower_aug_assign` (`Py2APK/compiler_j/passes/statements.py:225`)
-  lower `a += b` to `a = a + b`, creating a new list and rebinding `a`.
-- Fixed-array local lists (`[I`) cannot grow in place; `_classify_lists`
-  (`Py2APK/compiler_j/collections.py:775`) must classify `+=`-mutated
-  local lists as `ArrayList`.
+- `_changed_names` (`Py2APK/compiler_j/passes/facts.py:229`) and
+  `_grown_fields` (`Py2APK/compiler_j/infer.py:902`) ALREADY mark
+  `ast.AugAssign` targets as grown.
+- `_augmented_assign` (`Py2APK/compiler_j/module.py:455`) and
+  `_place_augmented_assign` (`module.py:498`) handle writer-side
+  augmented assignment, while `is_aug_assign` / `lower_aug_assign`
+  (`Py2APK/compiler_j/passes/statements.py:218`, `:229`) currently
+  rewrite `Attribute` and `Subscript` `+=` into `Assign(BinOp)` before
+  the writer sees them.
+- `_ClosureRewriter._rewrite_stmt` (`passes/closures.py:1258`) and
+  `closures.py:1823` also rewrite `AugAssign` on boxed `nonlocal` /
+  `global` names into `Assign(BinOp)` (breaking both list `+=` and
+  `nonlocal` set `|=`).
+- `_CollectionsMixin._classify_lists` is at `collections.py:816`;
+  `_emit_collection` (`containers.py:369`) handles arrays, tuples,
+  ranges, sets, dicts, generators, and self-append (`a.addAll(a)`).
+- `hints.py:97` handles `AugAssign` via `BinOp` rather than
+  `_sequence_element` (needed for `a = []; a += range(2)`).
+- `docs/covered.md:174` still says `a += b` follows `a = a + b`.
 
 ## Constraints
 
-- `b = a; a += [2]` mutates `a` in place so `b` sees `[1, 2]` (matching
-  CPython), including for list fields (`t.items += [2]`) and `a += a`.
-- Fixed-array parameters that cannot grow in place give a clear error at
-  the user's line.
+- Mutate ONLY growable `ArrayList` targets (`_list_element(target_type)`
+  is not `None`, excluding `[B` `bytes`, tuples, `str`, numbers, and
+  `list[T]` array parameters).
+- Tuples (`a = (1, 2); b = a; a += (3,)`) MUST still rebind, never
+  mutate `b`.
+- `a += []` is a no-op (fix `extend([])`), and `a *= n` (via
+  `list_irepeat` in `py2apk.py`) copies a snapshot before looping and
+  empties the list when `n <= 0`.
+- For fields/subscripts/properties, evaluate receiver and index once,
+  mutate the loaded `ArrayList`, and store back.
+- Keep `list[T]` parameter rebind documented until `list-param-alias`
+  (#42) lands.
 - No new dependency.
+
+## Non-Goals
+
+- `self.items: list[int] = [1]` in `__init__` failing when grown and
+  `b = t.items; b.append(2)` missing the field: tracked in
+  [init-field-list-growth](../init-field-list-growth/goal.md).
+- `list[T]` parameter aliasing: tracked in
+  [list-param-alias](../list-param-alias/goal.md).
+- `a = b = [1]; a.append(2)`: tracked in
+  [chained-list-assign](../chained-list-assign/goal.md).
+- `dict |= other`: tracked in [dict-merge-op](../dict-merge-op/goal.md).
+- `a += (len(a) for ...)` reading a list while growing (document limit).
+
+## Git Pin Points
+- goal created: `64812b4`
+- plan refined from multi-model critique: 2026-12-24

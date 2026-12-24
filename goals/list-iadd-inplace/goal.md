@@ -1,7 +1,16 @@
-# Goal: Mutate lists in place for a += b instead of rebinding
+# Goal: Mutate lists in place for `a += b` and `a *= n` instead of rebinding
 
 ## Goal Description
-Fix silent aliasing bug where b = a; a += [2] leaves b unchanged on the JVM (prints [1] instead of [1, 2]) by mutating growable lists in place.
+
+Fix the silent aliasing bug where `b = a; a += [2]` (and `a *= 2`,
+`t.items += [2]`, `xs[0] += [2]`, and `nonlocal`/`global` lists) leaves
+aliases unchanged on the JVM (`[1]` instead of `[1, 2]`), by mutating
+growable `ArrayList` targets in place while preserving rebinding for
+tuples, `bytes`, `str`, numbers, and `list[T]` parameters (until
+`list-param-alias` #42).
+
+Note: do not run in parallel with `dict-merge-op` or
+`chained-list-assign`, which edit the same files.
 
 ## Dependencies & Execution Order
 - **Mode**: Independent (disjoint, parallelizable)
@@ -13,9 +22,15 @@ Fix silent aliasing bug where b = a; a += [2] leaves b unchanged on the JVM (pri
 
 ## Files to Touch
 - Py2APK/compiler_j/module.py
-- Py2APK/compiler_j/collections.py
 - Py2APK/compiler_j/passes/statements.py
+- Py2APK/compiler_j/passes/closures.py
+- Py2APK/compiler_j/hints.py
+- Py2APK/compiler_j/containers.py
+- Py2APK/stdlib/py2apk.py
 - tests/idioms/list_iadd.py
+- tests/test_cli_compile_collections.py
+- docs/covered.md
+- docs/not-covered.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/list-iadd-inplace/facts.md`](facts.md)
@@ -30,7 +45,7 @@ Fix silent aliasing bug where b = a; a += [2] leaves b unchanged on the JVM (pri
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`, `.py2apk/jasmin-baseline.json`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
