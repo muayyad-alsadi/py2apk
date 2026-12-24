@@ -1,7 +1,14 @@
-# Goal: Support module-constant format templates (FMT.format(...) and FMT % x)
+# Goal: Support module-constant format templates and specs
 
 ## Goal Description
-Allow str.format() and % formatting when the template is a module-level string constant (not shadowed or reassigned) by resolving it in pass 2.
+
+Allow `str.format()`, `str.format_map()`, `%` formatting (both plain
+`%d`/`%f` and extended `%(k)s`/`%*d`), `format(x, SPEC)`, and
+`f"{x:{SPEC}}"` when the template or format spec is an immutable
+module-level string constant (not shadowed or `global`), by replacing
+the name with a fresh `ast.Constant` in Pass 2 before `format_builtin`.
+
+Prerequisite `text-formats` (Seq #29) is already implemented.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -12,11 +19,17 @@ Allow str.format() and % formatting when the template is a module-level string c
 - **Memory Protocol**: required
 
 ## Files to Touch
+- Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/text_formats.py
-- Py2APK/compiler_j/infer.py
 - tests/idioms/const_format_templates.py
+- tests/test_ast_passes.py
+- tests/test_cli_compile_fstring.py
+- docs/ast-passes.md
 - docs/covered.md
 - docs/not-covered.md
+- README.md
+- ROADMAP.md
+- goals/dynamic-format-spec/facts.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/const-format-templates/facts.md`](facts.md)
@@ -31,7 +44,7 @@ Allow str.format() and % formatting when the template is a module-level string c
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`, `.py2apk/jasmin-baseline.json`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
