@@ -1,10 +1,16 @@
-# Goal: Evaluate all print() arguments before printing
+# Goal: Match CPython print() evaluation order and keywords
 
 ## Goal Description
-Fix print(1, f(2)) printing earlier arguments before calling later ones so output order matches CPython.
+Make `print()` match CPython: evaluate all positional/starred arguments and
+keyword values (`sep`, `end`, `flush`, `file=None`) once, in exact source
+order, holding raw values before emitting any output, then convert each value
+to text only when written. Covers plain and starred `print()`, `sep=None` /
+`end=None` (literal and `str | None`), `flush=`, `file=None`, and shadowing by
+a user function named `print`.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
+- **Mode**: Independent (coordinates with `math-special-floats` — do not run
+  in parallel; both edit `calls.py` and `test_print_call_and_bytes_text.py`)
 - **Depends On**: none
 - **Sequence**: 33
 - **Shape**: ship
@@ -12,10 +18,15 @@ Fix print(1, f(2)) printing earlier arguments before calling later ones so outpu
 - **Memory Protocol**: required
 
 ## Files to Touch
-- Py2APK/compiler_j/places.py
-- Py2APK/compiler_j/builtins.py
+- Py2APK/compiler_j/calls.py
+- Py2APK/compiler_j/passes/statements.py
+- Py2APK/stdlib_cache.py
 - tests/idioms/print_eval_order.py
-- tests/test_python_idioms.py
+- tests/test_print_call_and_bytes_text.py
+- tests/test_ast_passes.py
+- docs/covered.md
+- docs/not-covered.md
+- docs/ast-passes.md
 
 ## References
 - **Shared Understanding & Fact Sheet**: [`goals/print-eval-order/facts.md`](facts.md)
@@ -30,7 +41,7 @@ Fix print(1, f(2)) printing earlier arguments before calling later ones so outpu
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
