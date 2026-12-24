@@ -198,7 +198,8 @@ done: without it, old `.j` files call methods that do not exist.
       `docs/asyncio-threads.md`, `ROADMAP.md`, and the docstring of
       `Py2APK/stdlib/asyncio.py`. The text `the pool has no thread cap` is
       no longer true. Say how many requests can be open at one time, and
-      that the UI thread must start an `async def` without a wait. Run
+      that the UI thread must start an `async def` without a wait. In `docs/not-covered.md`, repair the
+      broken sentence "`asynccontextmanager` and stays rejected". Run
       `ripwire . --doc-drift --legend=dict` until `drift="0"`.
 - [ ] Run `PYTHONHASHSEED=0 just jasmin-diff`: only async code, `super()`
       calls, and `<clinit>` change. Delete `.py2apk/jasmin-baseline.json`.
