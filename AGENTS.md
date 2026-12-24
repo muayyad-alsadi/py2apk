@@ -35,28 +35,6 @@ For the full list, run `just` without arguments.
 - Before you edit any `.py` file, you MUST read
   [docs/agents/python.md](docs/agents/python.md). After you edit, you MUST
   run `just lint`.
-- You MUST NOT run `rg`, `grep`, `find`, `git grep`, or `ls -R`, and you
-  MUST NOT search the code or the docs in any other way, until you have
-  run `ripwire` for the same question. You MUST NOT fall back to another
-  search tool unless `ripwire` failed to answer that question, and if
-  you do, you MUST say so in your report. Ripwire searches the code and
-  the docs of this repo. For more, read
-  [docs/agents/ripwire.md](docs/agents/ripwire.md). You MUST NOT read a
-  whole source file before `ripwire` gives you its `file:line`; read
-  only the returned range with `sed -n 'A,Bp;Bq' FILE`.
-- You SHOULD use graph verbs (`--for`, `--defs`, `--uses`, `--callers`,
-  `--recall`) for symbols and concepts, reserve `ripwire . --grep` for
-  non-symbol literals (error messages, flags, string constants), and
-  add `--legend=compact` after your first `ripwire` call.
-- Before you edit an existing function, method, or class, you MUST run
-  `ripwire . --impact=SYM --legend=compact`. Before you finish, you
-  MUST run `ripwire . --quality-delta --legend=compact` (and
-  `--doc-drift` when you edit docs).
-  - `ripwire . --recall="<topic>"`: find the doc sections on a topic.
-  - `ripwire . --for="<task>"`: find the code a task touches. Add
-    `--signatures-only` or `--token-budget=2000` to keep it short.
-  - `ripwire . --callers=SYM` and `--callees=SYM`: one hop up or down.
-  - `ripwire . --impact=SYM`: the blast radius, before you change SYM.
 - Sila searches shared memory: lessons, fixes, and decisions from past
   sessions in this project and in other projects. When you are stuck on an
   error, or before you design a fix, you MUST search Sila first. Another Python
@@ -70,6 +48,65 @@ For the full list, run `just` without arguments.
 - Ripwire answers "where is it in this repo?". Sila answers "did we solve
   this before, in any project?". Use both before you search by hand.
 
+## Code Graph Tooling (ripwire)
+
+- You MUST NOT run `rg`, `grep`, `find`, `git grep`, or `ls -R`, and you
+  MUST NOT search the code or the docs in any other way, until you have
+  run `ripwire` for the same question. You MUST NOT fall back to another
+  search tool unless `ripwire` failed to answer that question, and if
+  you do, you MUST say so in your report. Ripwire searches the code and
+  the docs of this repo. For more, read
+  [docs/agents/ripwire.md](docs/agents/ripwire.md). You MUST NOT read a
+  whole source file before `ripwire` gives you its `file:line`; read
+  only the returned range with `sed -n 'A,Bp;Bq' FILE`.
+- Prefer the `ripwire` MCP verbs (`explore`, `batch`, `impact`,
+  `quality_delta`, `doc_drift`) when the MCP server is active — MCP
+  sends legend definitions and bodies once per session and `batch` runs
+  up to 16 reads in one round-trip.
+- Keep CLI output compact:
+  - Pass `--format=lines` (no XML legend, ~0.5× bytes; cannot combine
+    with `--legend=`) on the row verbs: `--for`, `--callers`,
+    `--callees`, `--defs`, `--impact`, `--uses`, `--grep`, `--regex`,
+    `--exemplar`, `--quality-delta`, `--test-gate`, `--expand`.
+  - Pass `--legend=dict` on XML-only verbs: `--clones`, `--lint`,
+    `--metrics`, `--graph-query`, `--doc-drift`, `--hotspots`,
+    `--pr-context`.
+  - Never pass `--legend=` to non-XML verbs (`--recall`, `--situ`,
+    `--report`) — ripwire exits 1.
+- Use graph verbs for symbols and concepts; use `--grep` for exact
+  literals (`--grep-in=any` for string literals and test fixtures) and
+  `--regex` for regex patterns:
+  - `ripwire . --recall="<topic>"`: find doc sections on a topic.
+  - `ripwire . --for="<task>" --format=lines`: find code a task touches
+    (add `--signatures-only` or `--token-budget=2000` to keep it short;
+    once one site is confirmed, rerun with `--given=FILE:SYM` to rank
+    co-edit candidates).
+  - `ripwire . --callers=SYM --format=lines` and `--callees=SYM --format=lines`:
+    one hop up or down.
+  - `ripwire . --impact=SYM --format=lines --limit=20`: blast radius
+    before editing SYM (use MCP `batch` or `--batch=-` for multiple
+    symbols).
+  - `ripwire . --graph-query='ccx(kind(all,fn),15)' --legend=dict`:
+    functions at or above cognitive complexity 15.
+  - `ripwire <repo-or-lib> --graph-query='doc(kind(all,cls),"RE")' --legend=dict`:
+    find components by their doc comments or docstrings.
+  - `ripwire . <framework-dir> --clones --legend=dict`: find cross-root
+    duplicates between this repo and a framework or library.
+- Before you edit an existing function, method, or class, you MUST run
+  `ripwire . --impact=SYM --format=lines --limit=20` (or MCP `impact` /
+  `batch`). Before you finish, you MUST run
+  `ripwire . --quality-delta --format=lines` — or
+  `ripwire . --quality-delta=BASE.. --format=lines` on a multi-commit
+  branch to compare `BASE` against the live working tree (never bare
+  `--quality-delta=BASE`, which checks `BASE` against `BASE~1`) — and
+  `ripwire . --doc-drift --legend=dict` when you edit docs.
+- Guardrails on known false positives: NEVER delete a `.pyi` stub to
+  clear a `dead-code` gate; verify Python mixin `self.` overrides before
+  removing code; never revert a reviewer-requested fix to clear
+  `short-horizon-churn` (ask a human for a narrow ack); do not reshape
+  unrelated test assertions just to silence shape-only test clones.
+
+  
 ## Agent Tooling (aaah)
 
 Setup: `pip3 install aaah`.
