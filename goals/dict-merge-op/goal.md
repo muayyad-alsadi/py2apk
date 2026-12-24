@@ -1,10 +1,14 @@
 # Goal: Support dict merge operators d1 | d2 and d1 |= d2
 
 ## Goal Description
-Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) instead of failing with 'arithmetic needs int or float'.
+Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) on
+typed dicts, matching CPython on key order, mixed value types, empty dict
+operands, and in-place alias mutation (Name, Attribute, Subscript, and
+nonlocal/global targets).
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
+- **Mode**: Independent (coordinates with `list-iadd-inplace` — do not run in
+  parallel; both edit `module.py`, `containers.py`, and `passes/closures.py`)
 - **Depends On**: none
 - **Sequence**: 40
 - **Shape**: ship
@@ -14,8 +18,11 @@ Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) instead
 ## Files to Touch
 - Py2APK/compiler_j/containers.py
 - Py2APK/compiler_j/module.py
-- Py2APK/stdlib/py2apk.py
+- Py2APK/compiler_j/expr.py
+- Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/passes/closures.py
 - tests/idioms/dict_merge.py
+- tests/test_cli_compile_collections.py
 - docs/covered.md
 - docs/not-covered.md
 
@@ -32,7 +39,7 @@ Support PEP 584 dict union (d1 | d2) and in-place dict update (d1 |= d2) instead
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`.py2apk/jasmin-baseline.json`, `dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
