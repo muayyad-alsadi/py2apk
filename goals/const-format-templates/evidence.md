@@ -13,26 +13,21 @@
 
 ## Memory Writes
 
-```yaml
-# sila/memory-writes/v1
-prime:
-  timestamp: "2026-12-24T09:27:29Z"
-recall:
-  - query: "module constant"
-    matches: 5
-  - query: "text_formats"
-    matches: 5
-writes:
-  - type: case
-    id: fact_df03cd25
-    files:
-      - Py2APK/compiler_j/passes/__init__.py
-      - Py2APK/compiler_j/passes/text_formats.py
-facts_verify:
-  exit_code: 0
-  blocks_verified: 225
-handoff:
-  id: hoff_760212c1e412
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "const-format-templates",
+  "prime": {"ran": true},
+  "recall": [
+    {"query": "module constant", "matches": 5},
+    {"query": "text_formats", "matches": 5}
+  ],
+  "memos": [],
+  "lessons": [],
+  "cases": [{"id": "fact_df03cd25"}],
+  "facts_verify": {"exit_code": 0},
+  "handoff": {"id": "hoff_760212c1e412"}
+}
 ```
 
 Verdict: PASS

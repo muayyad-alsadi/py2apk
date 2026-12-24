@@ -16,31 +16,22 @@ Commit `967b0f7` (`[goal: async-with]`) moved `_define_born` defaults to `_born_
 
 ## Memory Writes
 
-```yaml
-# sila/memory-writes/v1
-prime:
-  timestamp: "2026-12-24T09:27:29Z"
-recall:
-  - query: "_run_body"
-    matches: 5
-  - query: "_define_born"
-    matches: 5
-  - query: "VerifyError locals"
-    matches: 5
-writes:
-  - type: lesson
-    id: fact_4bc157b6
-    files:
-      - Py2APK/compiler_j/module.py
-      - Py2APK/compiler_j/base.py
-      - Py2APK/compiler_j/passes/facts.py
-      - Py2APK/compiler_j/exceptions.py
-      - Py2APK/compiler_j/loops.py
-facts_verify:
-  exit_code: 0
-  blocks_verified: 225
-handoff:
-  id: hoff_760212c1e412
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "try-loop-local-reset",
+  "prime": {"ran": true},
+  "recall": [
+    {"query": "_run_body", "matches": 5},
+    {"query": "_define_born", "matches": 5},
+    {"query": "VerifyError locals", "matches": 5}
+  ],
+  "memos": [],
+  "lessons": [{"id": "fact_4bc157b6"}],
+  "cases": [],
+  "facts_verify": {"exit_code": 0},
+  "handoff": {"id": "hoff_760212c1e412"}
+}
 ```
 
 Verdict: PASS

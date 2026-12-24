@@ -12,29 +12,21 @@
 
 ## Memory Writes
 
-```yaml
-# sila/memory-writes/v1
-prime:
-  timestamp: "2026-12-24T09:27:29Z"
-recall:
-  - query: "augmented assign"
-    matches: 5
-  - query: "list +="
-    matches: 5
-writes:
-  - type: case
-    id: fact_b296751c
-    files:
-      - Py2APK/compiler_j/module.py
-      - Py2APK/compiler_j/collections.py
-      - Py2APK/compiler_j/passes/statements.py
-      - Py2APK/compiler_j/passes/closures.py
-      - Py2APK/stdlib/py2apk.py
-facts_verify:
-  exit_code: 0
-  blocks_verified: 225
-handoff:
-  id: hoff_760212c1e412
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "list-iadd-inplace",
+  "prime": {"ran": true},
+  "recall": [
+    {"query": "augmented assign", "matches": 5},
+    {"query": "list +=", "matches": 5}
+  ],
+  "memos": [],
+  "lessons": [],
+  "cases": [{"id": "fact_b296751c"}],
+  "facts_verify": {"exit_code": 0},
+  "handoff": {"id": "hoff_760212c1e412"}
+}
 ```
 
 Verdict: PASS

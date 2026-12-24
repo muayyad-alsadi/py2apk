@@ -106,4 +106,5 @@ verified with `-Xverify:all` and D8):
 
 ## Git Pin Points
 - goal created: `0dd1647`
-- plan refined from multi-model critique: 2026-12-24
+- goal first verification passed: `8a2b216`
+- goal last verification passed: `8a2b216`

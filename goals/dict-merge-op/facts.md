@@ -78,4 +78,5 @@ Write these in `docs/not-covered.md`:
 
 ## Git Pin Points
 - goal created: `98ca567`
-- goal plan refined: `fdd4f8a`
+- goal first verification passed: `8a2b216`
+- goal last verification passed: `8a2b216`

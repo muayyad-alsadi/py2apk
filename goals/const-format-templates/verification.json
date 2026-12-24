@@ -1,0 +1,87 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "const-format-templates",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "472bc0a55d12a8dc1f00ab9fae15934724f22c0d619ce3fcbce6a0a68740a83d",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "49c2de0d99116fb6602af908118009963028eb65f96c76ca788f3b1fe4922cfa",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/passes/__init__.py",
+        "kind": "file",
+        "hash": "30faedc95e33edd811831f8cd8b8198c0142c756536d6a0e79bdcb6e48a77820"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/text_formats.py",
+        "kind": "file",
+        "hash": "d2b41ac434b9cefeef8bf205847c03a6acb66375db95b445f152dc65fb62ea9a"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "0bca160b3c043f4e30bc04cefac401e2515092dbc80e604c00242100544bb27a"
+      },
+      {
+        "path": "docs/ast-passes.md",
+        "kind": "file",
+        "hash": "973a3f394b4cf9546555251288c1288a29f442d19fce59d2f3b70b5600a60260"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "2526c87e7807a769590448e8f884111c1c71b1d1d610017a45b863048b18b6de"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "bec598823892d9a97a51d2e78dc53f169cc36c867c6bb6cd708fe48d2b7b2e01"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/const_format_templates.py",
+        "kind": "file",
+        "hash": "80dbab38c1f0c9822eed979863e83738c391401bc45262df2f244c8522535dc9"
+      },
+      {
+        "path": "tests/test_ast_passes.py",
+        "kind": "file",
+        "hash": "75a9c487908071bf8cc62686861e49d9499678336a0d261edb05a7cecd896bb2"
+      },
+      {
+        "path": "tests/test_cli_compile_fstring.py",
+        "kind": "file",
+        "hash": "d3da60cfb4511e40a7db096e26d848c1e379b0d5a75fec6a1503df5dfc343c8a"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T10:55:59Z"
+}

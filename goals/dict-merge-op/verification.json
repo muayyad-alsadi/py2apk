@@ -1,0 +1,97 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "dict-merge-op",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "71c321eefa28147f47657740e03c3ef2f1e5e5117782997cbf0d7bd69bff6987",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "4e7f9c195f89b6b901dd8192a1338fe0ac80d7f6d75ce39cdf2ea052783f6704",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/containers.py",
+        "kind": "file",
+        "hash": "1a77cce2bd8d733355c75eaa70a1584e8ee451937d1ad33f8adfd1ec10e4c8ee"
+      },
+      {
+        "path": "Py2APK/compiler_j/expr.py",
+        "kind": "file",
+        "hash": "abf5ad5195e8aadd8d028acb7d0ea9936e763b24b7a2ff8747d14186f7fe1794"
+      },
+      {
+        "path": "Py2APK/compiler_j/infer.py",
+        "kind": "file",
+        "hash": "30a0aef67e7e76af2e9df81a3ef15ff9aa7fdc11c068ce812e1062930a7b6b16"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "b478fa6d8dcc35b9e31f68cf5b46148936a1fc1ecf0e6ee3cca48d55551a6476"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/closures.py",
+        "kind": "file",
+        "hash": "fa081e0b12acf1f2da7d9744559ceca7f90f825f609d0dbb21703cc032898256"
+      },
+      {
+        "path": "Py2APK/compiler_j/places.py",
+        "kind": "file",
+        "hash": "b5e0c2d1ad5433abdade7121326e3b9beaad426c2524c5efcdf9ba2025305c1a"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "9aa2232fb713de4ce2e597aa224cc4b23eb1149d4dfe9442fd1380d36c30bb64"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "2526c87e7807a769590448e8f884111c1c71b1d1d610017a45b863048b18b6de"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "bec598823892d9a97a51d2e78dc53f169cc36c867c6bb6cd708fe48d2b7b2e01"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/dict_merge.py",
+        "kind": "file",
+        "hash": "1409c484bfa722e11608a7aa762d0e873976c4be53e0139ef1d492e71509af49"
+      },
+      {
+        "path": "tests/test_cli_compile_collections.py",
+        "kind": "file",
+        "hash": "831e96e4dc6ad2b382048b152e9f7f1346bc565e42c92980ef9bca35f7c7a477"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T10:56:02Z"
+}

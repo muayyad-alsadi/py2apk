@@ -55,7 +55,7 @@ do not run in parallel with `list-param-alias`, which also edits
 - Py2APK/cli_compile.py
 - tests/test_ast_passes.py
 - tests/test_function_defaults.py
-- tests/test_cli_compile.py
+- tests/test_cli_compile_command.py
 - tests/idioms/call_forms.py
 - docs/ast-passes.md
 - docs/covered.md

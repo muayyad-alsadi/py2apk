@@ -31,7 +31,7 @@ Read [facts.md](facts.md) first. Prerequisites `ast-passes` and
       function value, `f(*items)` on fixed-arity, `f(**d)` without
       `**kwargs`, and Java varargs.
 - [x] Add a multi-module incremental compile test in
-      `tests/test_cli_compile.py` where module B's default value or
+      `tests/test_cli_compile_command.py` where module B's default value or
       `*args` signature changes and module A is recompiled automatically.
 
 ## Phase 2 — Implementation (in order)

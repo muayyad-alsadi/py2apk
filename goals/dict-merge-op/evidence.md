@@ -12,30 +12,21 @@
 
 ## Memory Writes
 
-```yaml
-# sila/memory-writes/v1
-prime:
-  timestamp: "2026-12-24T09:27:29Z"
-recall:
-  - query: "dict merge"
-    matches: 5
-  - query: "putAll"
-    matches: 5
-writes:
-  - type: case
-    id: fact_7efa64e7
-    files:
-      - Py2APK/compiler_j/containers.py
-      - Py2APK/compiler_j/module.py
-      - Py2APK/compiler_j/places.py
-      - Py2APK/compiler_j/expr.py
-      - Py2APK/compiler_j/infer.py
-      - Py2APK/stdlib/py2apk.py
-facts_verify:
-  exit_code: 0
-  blocks_verified: 225
-handoff:
-  id: hoff_760212c1e412
+```json
+{
+  "schema": "sila/memory-writes/v1",
+  "goal_slug": "dict-merge-op",
+  "prime": {"ran": true},
+  "recall": [
+    {"query": "dict merge", "matches": 5},
+    {"query": "putAll", "matches": 5}
+  ],
+  "memos": [],
+  "lessons": [],
+  "cases": [{"id": "fact_7efa64e7"}],
+  "facts_verify": {"exit_code": 0},
+  "handoff": {"id": "hoff_760212c1e412"}
+}
 ```
 
 Verdict: PASS

@@ -64,5 +64,5 @@
 
 ## Git Pin Points
 - goal created: `98ca567`
-- original try-loop fix landed: `967b0f7`
-- goal plan refined: `fdd4f8a`
+- goal first verification passed: `8a2b216`
+- goal last verification passed: `8a2b216`

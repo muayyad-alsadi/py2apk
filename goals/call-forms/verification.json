@@ -1,0 +1,122 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "call-forms",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "3b93ac3609215083e3584e26c971c9eaacb116ceb4114a858497be2d17c297d8",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "155849f81573139a052fa78e49c01a7deb5401adbc5092a07af7d3cb76d2561b",
+    "paths": [
+      {
+        "path": "Py2APK/cli_compile.py",
+        "kind": "file",
+        "hash": "0882d5e5171bc017367da8975a00ad9c101f65f8bb69b5878c0b2ec9bdb45aab"
+      },
+      {
+        "path": "Py2APK/compiler_j/calls.py",
+        "kind": "file",
+        "hash": "d4d51f912c769fa7a2ffb02438178e7f4c8d8ec75cefe0345689bea1b049a28a"
+      },
+      {
+        "path": "Py2APK/compiler_j/indexer.py",
+        "kind": "file",
+        "hash": "a702513a22e7a38ab845a88d174f33144cb3647b1b07aec5b9a2ca3bdd7cca8c"
+      },
+      {
+        "path": "Py2APK/compiler_j/infer.py",
+        "kind": "file",
+        "hash": "30a0aef67e7e76af2e9df81a3ef15ff9aa7fdc11c068ce812e1062930a7b6b16"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "b478fa6d8dcc35b9e31f68cf5b46148936a1fc1ecf0e6ee3cca48d55551a6476"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/__init__.py",
+        "kind": "file",
+        "hash": "30faedc95e33edd811831f8cd8b8198c0142c756536d6a0e79bdcb6e48a77820"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/call_forms.py",
+        "kind": "file",
+        "hash": "59ef75163d43c7aebc17a831d2b27742abd168f93cc325113d4a15291ae6b2e8"
+      },
+      {
+        "path": "Py2APK/compiler_j/types.py",
+        "kind": "file",
+        "hash": "76a0d2f001156bb20e022830fa6d67d526b258734956fc384d76ede6be9bc055"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "0bca160b3c043f4e30bc04cefac401e2515092dbc80e604c00242100544bb27a"
+      },
+      {
+        "path": "docs/ast-passes.md",
+        "kind": "file",
+        "hash": "973a3f394b4cf9546555251288c1288a29f442d19fce59d2f3b70b5600a60260"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "2526c87e7807a769590448e8f884111c1c71b1d1d610017a45b863048b18b6de"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "bec598823892d9a97a51d2e78dc53f169cc36c867c6bb6cd708fe48d2b7b2e01"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/call_forms.py",
+        "kind": "file",
+        "hash": "bca001ef68e912c93d899f4e1a7023b6728a12d775ecd96da6738d59005b5615"
+      },
+      {
+        "path": "tests/test_ast_passes.py",
+        "kind": "file",
+        "hash": "75a9c487908071bf8cc62686861e49d9499678336a0d261edb05a7cecd896bb2"
+      },
+      {
+        "path": "tests/test_cli_compile_command.py",
+        "kind": "file",
+        "hash": "26e578728a0dd57b05237b9236039806c860996170f3775daf2cbe2967c0cc43"
+      },
+      {
+        "path": "tests/test_function_defaults.py",
+        "kind": "file",
+        "hash": "4a8e70f15bf2f109c7ea38266f3fa9b6e4b95d4506edc410a87ca573f9eb096b"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T10:55:57Z"
+}

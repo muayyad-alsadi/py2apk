@@ -1,0 +1,22 @@
+{
+  "goal_slug": "try-loop-local-reset",
+  "certified_at": "2026-12-24T10:56:04.580657084Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/try-loop-local-reset/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "8a2b216054267b25134e195332bbd3365075c3fc",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

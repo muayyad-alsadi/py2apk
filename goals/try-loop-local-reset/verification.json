@@ -1,0 +1,92 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "try-loop-local-reset",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "5d2dcbaa43864573ebb4c6df913c66f9e6b8e829f8a51946e4ad991eefdefaa8",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "303a886b76942f3c617206d0c0d20d3a57e2a1cfff40c748ef0d78f54cf7cd7d",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/async_await.py",
+        "kind": "file",
+        "hash": "8018e12bf54843770c08ec5ab6fec98ab3fb600cd7ebf2a6cb91e97f18dad1af"
+      },
+      {
+        "path": "Py2APK/compiler_j/base.py",
+        "kind": "file",
+        "hash": "9ddc9abcb8b6a509880ece86d6a12a9368c70ab1dc2d16027ac7f970324d05bb"
+      },
+      {
+        "path": "Py2APK/compiler_j/exceptions.py",
+        "kind": "file",
+        "hash": "19fe34f5a23b377d18f9657b9baeea864a113ace6af25667bb87259c747bab0e"
+      },
+      {
+        "path": "Py2APK/compiler_j/generators.py",
+        "kind": "file",
+        "hash": "51ef95317f4416f2a59c00ddf2a9aec9508233f0475aad09db3200b63e6148ab"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "b478fa6d8dcc35b9e31f68cf5b46148936a1fc1ecf0e6ee3cca48d55551a6476"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/facts.py",
+        "kind": "file",
+        "hash": "a96f649c11a573f9478ce70ca9cafc4081334c6285092b8b8f8ab40543966ace"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "2526c87e7807a769590448e8f884111c1c71b1d1d610017a45b863048b18b6de"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "bec598823892d9a97a51d2e78dc53f169cc36c867c6bb6cd708fe48d2b7b2e01"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/try_loop_locals.py",
+        "kind": "file",
+        "hash": "ee9ce54f4b3387459d7f76ccf66fefe866c051e6382bc06160e1e51c323ae7ff"
+      },
+      {
+        "path": "tests/test_try_exits.py",
+        "kind": "file",
+        "hash": "4e733fc7f17211064dd94715594c405bc0a7c8076d03203e7a0ef46db5f6f248"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-24T10:56:04Z"
+}
