@@ -41,6 +41,8 @@ and run the test files one time at the end.
 - [ ] Part 6: tuples with the chosen option. Then enable the set operators and
       `isdisjoint` on `d.items()`, and make `<` of a list and a tuple a
       `TypeError`, also for `object` values.
+- [ ] Part 8: `+` and `*` in `_operate_container`, after part 6, because the
+      result for two tuples must be a tuple.
 - [ ] Remove each repaired limit from `docs/not-covered.md`.
 
 ## Phase 3 — Verification and closure

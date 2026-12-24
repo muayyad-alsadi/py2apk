@@ -2,8 +2,9 @@
 
 ## Measured
 
-2026-12-25, commit `7931c01` (part 7: `d6899ce`), JVM and CPython. "Error" is
-a compile error.
+2026-12-25, commit `7931c01` (part 7: `d6899ce`, part 8: `23ce50f`), JVM and
+CPython. "Error" is a compile error. In part 8, `boxed(v)` returns `v` as an
+`object`, and `xs` is a list that grew with `append`.
 
 | Part | Program | Now | CPython |
 |---|---|---|---|
@@ -35,6 +36,13 @@ a compile error.
 | 7 | the same with `x: double = 1.5` or `x: double \| None` | `VerifyError` | works |
 | 7 | `json.dumps(P(5))` with `x: long` | error | see "Decisions" |
 | 7 | `P.from_json(text)` with `x: long` | error | see "Decisions" |
+| 8 | `boxed([1]) + [2]`, `[0] + boxed([1])` | `ClassCastException` | `[1, 2] [0, 1]` |
+| 8 | `boxed((1, "a")) + (2,)` | `ClassCastException` | `(1, 'a', 2)` |
+| 8 | `boxed(b"a") + b"b"` | `ClassCastException` | `b'ab'` |
+| 8 | `boxed([1]) * 2`, `boxed(xs) * 2` | `ClassCastException` | works |
+| 8 | `boxed(xs) + "ab"` | adds `'a'` and `'b'` | `TypeError` |
+
+`boxed(xs) + [3]` works now, and must stay.
 
 A reviewer also reported `d.setdefault(k)` with no default. It is not tested
 again.
@@ -94,6 +102,14 @@ has no `from_json`. Add `J`, with `getLong`. A `double` and a `long` take two
 stack slots, but `_emit_dataclass_from_json` counts one for each field.
 `from_json` and `json.dumps` of a dataclass are forms of Py2APK, not of
 CPython, so compare them with a `float` or `int` field.
+
+**Untyped sequences.** A list literal is a Java array, and only a list that
+grows is an `ArrayList`. `_operate_container` in `Py2APK/stdlib/py2apk.py`
+tests only for a `Collection` in `+`, and `*` has a case only for `str`. Use
+`_is_sequence` for the test, and `as_array` for the items. `bytes` give
+`bytes`, and need `bytes` on both sides. A list needs a list, so a `str`, a
+dict, or a set on the other side is a `TypeError`. The result for tuples is
+the tuple of part 6.
 
 ## Constraints
 
