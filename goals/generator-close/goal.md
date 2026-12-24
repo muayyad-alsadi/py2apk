@@ -1,7 +1,28 @@
-# Goal: Support generator close() and consumer early-break cleanup
+# Goal: Support sync generator `close()` and temporary-generator loop cleanup
 
 ## Goal Description
-Run a generator's active finally and with cleanup when close() is called or when a consumer breaks early out of a for loop over a generator.
+
+Support explicit `gen.close()` (and `with contextlib.closing(gen()):`)
+on sync generators, plus automatic cleanup on early exit (`break`,
+`return`, or exception) from a `for` loop over a **temporary** generator
+(matching CPython, where a named generator `g` stays paused after
+`for x in g: break` and can be resumed).
+
+`close()` injects a `GeneratorExit` (`Throwable`, not `Exception`) at
+the paused `resume:` label via a `$inject` field (or `$step(Z closing)`
+wrapper), reusing all existing `finally`, `with`, nested-loop, and
+`except BaseException` / bare `except` / `except GeneratorExit`
+handlers without duplicating cleanup blocks.
+
+Also includes three low-risk, high-reward additions:
+- Sync generator classes implement `java.lang.AutoCloseable`, enabling
+  `contextlib.closing(gen())` and `close()` on `Iterator[T]` /
+  `Generator[T, None, None]` parameters.
+- `yield from subgen()` propagates `close()` to `subgen` (even when
+  `subgen` is a named generator, matching CPython).
+- `except GeneratorExit:` compiles cleanly.
+
+Prerequisite `generator-try-except` (Seq #20) is already implemented.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -14,7 +35,12 @@ Run a generator's active finally and with cleanup when close() is called or when
 ## Files to Touch
 - Py2APK/compiler_j/generators.py
 - Py2APK/compiler_j/loops.py
-- Py2APK/compiler_j/exceptions.py
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/types.py
+- Py2APK/compiler_j/passes/calls.py
+- Py2APK/stdlib/py2apk.py
+- Py2APK/stdlib_cache.py
+- tests/_compile_helpers.py
 - tests/idioms/generator_close.py
 - tests/test_cli_compile_generator.py
 - docs/covered.md
@@ -33,7 +59,7 @@ Run a generator's active finally and with cleanup when close() is called or when
 - **Evidence**: embed a `sila/memory-writes/v1` block under `## Memory Writes`, per `memory-protocol-goal-contract`.
 
 ## Cleanup After Implementation
-- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`) before certification; these are gitignored and must not outlive the work.
+- **Workspace artifacts**: delete build and cache output created by this goal (`dist/`, `bin/`, `sila`, `.cache/`, coverage and profile dumps, `*.test`, `.py2apk/jasmin-baseline.json`) before certification; these are gitignored and must not outlive the work.
 - **Temp state**: remove goal-specific temp stores, fixtures, worktrees, and home/XDG sandboxes; no wildcard deletes, remove only what this goal created.
 - **Verify**: `sila clean --repo --dry-run` reports nothing attributable to this goal, and `git status` stays clean.
 
