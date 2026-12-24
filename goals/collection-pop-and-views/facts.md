@@ -67,8 +67,7 @@
 ## Constraints
 
 - Run `touch Py2APK/stdlib` after each edit there, and confirm that the
-  stdlib compiled. Until `compiler-rebuild-stamp` is done, a failed build can
-  leave the old code in use with no message.
+  stdlib compiled.
 - A Java method that is new to `Py2APK/stdlib/py2apk.py` needs a row in
   `Py2APK/stdlib_cache.py`.
 - No new dependency.
@@ -76,11 +75,11 @@
 ## Known limits (write them in `docs/not-covered.md`)
 
 - Set operators on `d.items()` need tuples with a hash by value. The goal
-  `tuple-runtime-type` has it. Until then, reject them with
+  `compiler-gaps` has it. Until then, reject them with
   `dict.items() has no set operators`. With the operators simply enabled,
   `d.items() - {("a", 1)}` removed nothing.
 - `print(d.keys())` does not print `dict_keys([...])`. The goal
-  `dict-set-method-gaps` has it.
+  `compiler-gaps` has it.
 
 ## Git Pin Points
 - goal created: `d4331db`

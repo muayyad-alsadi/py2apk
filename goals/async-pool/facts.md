@@ -400,8 +400,8 @@ have the full comparison.
 - A subclass can replace an `async def` with another one, or with a `def`
   that returns a `Promise`. The method of the real class must run.
 - Old `.j` files do not have the new methods. A project and the stdlib
-  cache that an older Py2APK compiled must compile again. The goal
-  `compiler-rebuild-stamp` does this, so it comes first.
+  cache that an older Py2APK compiled must compile again. The compiler stamp in
+  `Py2APK/stdlib_cache.py` does this.
 - Deep chains now use one stack. CPython stops at 1000 levels with
   `RecursionError`.
 - A `ThreadPoolExecutor` with a normal queue does not grow above its core
@@ -416,7 +416,7 @@ have the full comparison.
 - `Selector` (the goal `async-nio`) and cancellation (it needs
   `async-suspend`).
 - `asyncio.run` at module level, and a nested `async def` that uses an
-  outer `Semaphore`. The goal `async-call-forms` has them.
+  outer `Semaphore`. The goal `compiler-gaps` has them.
 
 ## Git Pin Points
 - goal created: `a84d388`

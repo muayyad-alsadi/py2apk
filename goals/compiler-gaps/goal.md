@@ -1,18 +1,22 @@
-# Goal: Give tuples their own runtime type: hash by value, text, and difference from a list
+# Goal: Close the small gaps between the compiler and CPython in one pass
 
 ## Goal Description
-A tuple is a plain Java array now. So the JVM cannot see that it is a tuple,
-and Java compares and hashes it by identity. This gives silent wrong answers:
+One goal for all gaps that the reviews of 2026-12-25 found, and that do not fit
+in another goal. They touch the same files, so they share one idiom file, one
+test run, and one closure. Do not split this goal.
 
-1. `(1, 2) in {(1, 2): "x"}` is `False`, and `{(1, 2), (1, 2)}` has 2 items.
-2. `[1, 2] == (1, 2)` is `True`.
-3. `print((1,))` prints `[1]`.
-4. Set operators on `d.items()` cannot work.
+1. **Calls**: `pow()`, `len(range(...))`, `default=` in `min` and `max`.
+2. **Dicts and sets**: more forms of `update`, `union`, `setdefault`, and
+   `fromkeys`; `frozenset`; `None` items; the text of views.
+3. **Order methods**: `__lt__` and `@dataclass(order=True)`.
+4. **Large integers**: no silent wrong answer.
+5. **Module level and errors**: `P = D.pop("a")`, `X = asyncio.run(f())`, a
+   captured `Semaphore`, and errors that show a Python traceback.
+6. **Tuples**: a tuple is a plain Java array now, so it has no hash by value,
+   prints as a list, and equals a list.
 
-After this goal, all four are as in CPython.
-
-**This goal is large.** A tuple goes through most parts of the compiler. Phase
-1 chooses the design and measures it before the change.
+The three goals above come first, because parts 1, 3, 4, and 6 use their
+number rules, order, and set helpers.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -23,24 +27,37 @@ After this goal, all four are as in CPython.
 - **Memory Protocol**: required
 
 ## Files to Touch
-- Py2APK/compiler_j/generic.py
-- Py2APK/compiler_j/types.py
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/builtins.py
+- Py2APK/compiler_j/calls.py
+- Py2APK/compiler_j/collections.py
 - Py2APK/compiler_j/compare.py
 - Py2APK/compiler_j/containers.py
-- Py2APK/compiler_j/collections.py
-- Py2APK/compiler_j/calls.py
+- Py2APK/compiler_j/expr.py
+- Py2APK/compiler_j/generic.py
+- Py2APK/compiler_j/indexer.py
 - Py2APK/compiler_j/infer.py
+- Py2APK/compiler_j/lambdas.py
+- Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/types.py
+- Py2APK/compiler_j/passes/calls.py
+- Py2APK/compiler_j/passes/closures.py
+- Py2APK/cli_compile.py
 - Py2APK/stdlib/py2apk.py
 - Py2APK/stdlib_cache.py
-- tests/idioms/tuple_runtime_type.py
+- tests/idioms/compiler_gaps.py
+- tests/test_cli_compile_arithmetic.py
 - tests/test_cli_compile_collections.py
+- tests/test_cli_compile_command.py
 - tests/test_cli_compile_compare.py
+- tests/test_cli_compile_lambda.py
+- tests/test_number_widening.py
 - docs/covered.md
 - docs/not-covered.md
 
 ## References
-- **Shared Understanding & Fact Sheet**: [`goals/tuple-runtime-type/facts.md`](facts.md)
-- **Execution Plan**: [`goals/tuple-runtime-type/plan.md`](plan.md)
+- **Shared Understanding & Fact Sheet**: [`goals/compiler-gaps/facts.md`](facts.md)
+- **Execution Plan**: [`goals/compiler-gaps/plan.md`](plan.md)
 
 ## Memory Plan
 - **Prime**: run `sila prime` (CLI) or `prime_context` (MCP) at task start and record the briefing timestamp.
@@ -57,6 +74,6 @@ After this goal, all four are as in CPython.
 
 ## Done Condition
 1. All tasks in `plan.md` are checked (`- [x]`); unchecked tasks block the `implemented` transition.
-2. Implementation is committed with `(goals/tuple-runtime-type/goal.md)` or `[goal: tuple-runtime-type]` attribution under a `feat:`, `fix:`, `refactor:`, `perf:`, or `chore:` prefix.
-3. Goal is certified (`goals/tuple-runtime-type/certification.json` with `verified: true` or a signed `audit-receipt.json`) and any markdown evidence contains an explicit standalone `Verdict: PASS` declaration.
+2. Implementation is committed with `(goals/compiler-gaps/goal.md)` or `[goal: compiler-gaps]` attribution under a `feat:`, `fix:`, `refactor:`, `perf:`, or `chore:` prefix.
+3. Goal is certified (`goals/compiler-gaps/certification.json` with `verified: true` or a signed `audit-receipt.json`) and any markdown evidence contains an explicit standalone `Verdict: PASS` declaration.
 4. `sila goals --json` reports `status: "implemented"`, `verification_status: "verified"`, and `unverified_count: 0` for delivered goals, with a clean `git status`.

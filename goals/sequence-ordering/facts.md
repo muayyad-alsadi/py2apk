@@ -64,8 +64,7 @@
 - Each operand runs one time. A chain stops at the first false link.
 - `sorted` stays stable, also with `reverse=True`.
 - Run `touch Py2APK/stdlib` after each edit there, and confirm that the
-  stdlib compiled. Until `compiler-rebuild-stamp` is done, a failed build can
-  leave the old code in use with no message.
+  stdlib compiled.
 - A Java method that is new to `Py2APK/stdlib/py2apk.py` needs a row in
   `Py2APK/stdlib_cache.py`.
 - No new dependency.
@@ -73,7 +72,7 @@
 ## Known limits (write them in `docs/not-covered.md`)
 
 - When only the run-time value is known, a list and a tuple of the same type
-  give a result, not a `TypeError`. The goal `tuple-runtime-type` has it.
+  give a result, not a `TypeError`. The goal `compiler-gaps` has it.
 - `[n] <= [n]` with the same NaN object is `True` in CPython, `False` here.
 - `list[int] < list[str]` is rejected, also when one list is empty.
 

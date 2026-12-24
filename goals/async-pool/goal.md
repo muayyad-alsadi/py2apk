@@ -71,12 +71,11 @@ This also prepares `java.nio`. Later, one thread waits in `select` for all
 sockets, and these ready threads do the work. [facts.md](facts.md) has the
 design, the deadlock tests, and what is missing for `java.nio`.
 
-This goal needs `compiler-rebuild-stamp`: without it, a new caller meets
-an old `.j` file with no `m$direct`. `aiohttp-client` needs this goal.
+This goal needs no other goal. `aiohttp-client` needs this one.
 
 ## Dependencies & Execution Order
-- **Mode**: Dependent (requires prerequisite goals)
-- **Depends On**: compiler-rebuild-stamp
+- **Mode**: Independent (disjoint, parallelizable)
+- **Depends On**: none
 - **Sequence**: 21
 - **Shape**: ship
 - **Tier**: roadmap

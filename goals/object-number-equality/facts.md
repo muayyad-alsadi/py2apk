@@ -44,9 +44,6 @@
   `_numeric_kind` returns `I`. `operate` sends each `**` to `Math.pow`.
 - Java gives `1` and `1.0` different hashes, so a hash lookup never finds
   one from the other.
-- 3 tests fail on `main` before this goal. `just-test-selector` repairs
-  them: `test_float_mod_uses_floor_product`, `test_lowers_float_floor_div`,
-  and `test_widened_values_on_the_jvm`.
 
 ## Decisions
 
@@ -74,13 +71,12 @@
   the bit operations compute in `long` when the place is a `long`.
   `c: int = 2 ** 3` and `xs[2 ** 2]` compile now and must still compile, so
   do not make each `int ** int` a `long`. `2 ** n` with `int` names can
-  still wrap: the goal `int-range` has it.
+  still wrap: the goal `compiler-gaps` has it.
 
 ## Constraints
 
 - Run `touch Py2APK/stdlib` after each edit there, and confirm that the
-  stdlib compiled. Until `compiler-rebuild-stamp` is done, a failed build can
-  leave the old code in use with no message.
+  stdlib compiled.
 - A Java method that is new to `Py2APK/stdlib/py2apk.py` needs a row in
   `Py2APK/stdlib_cache.py`.
 - No new dependency.
@@ -88,9 +84,9 @@
 ## Known limits (write them in `docs/not-covered.md`)
 
 - `n in [n]` with the same NaN object is `True` in CPython, `False` here.
-- An untyped `int` result of more than 64 bits wraps (`int-range`).
+- An untyped `int` result of more than 64 bits wraps (`compiler-gaps`).
 - Two lists of a static type never equal a tuple of the same type in
-  CPython. Here they do. The goal `tuple-runtime-type` has it.
+  CPython. Here they do. The goal `compiler-gaps` has it.
 
 ## Git Pin Points
 - goal created: `d4331db`

@@ -1,8 +1,7 @@
 # Plan: A fast async pool: ready threads, a ceiling, no deadlock
 
 Read [facts.md](facts.md) first. It has the design in four steps, why it
-cannot lock up, and the numbers. Start when `compiler-rebuild-stamp` is
-done: without it, old `.j` files call methods that do not exist.
+cannot lock up, and the numbers.
 
 ## Phase 1 — `await` on the same thread
 
@@ -149,6 +148,10 @@ done: without it, old `.j` files call methods that do not exist.
       `create_task` is not used, the compiler marks the `Promise`. When a
       marked task fails, print the traceback to `stderr`, which Android
       sends to logcat. This goal tells the user to start tasks in this way.
+      A task that is kept in a name, but never awaited, reports its error
+      when the `Promise` is collected. Use a `PhantomReference` with a
+      `ReferenceQueue`: `Cleaner` needs API 33. Test it with `System.gc()`
+      and a time limit.
 - [ ] `asyncio.run` on a pool thread raises `RuntimeError`, with the
       message of CPython: `asyncio.run() cannot be called from a running
       event loop`. Now it gives a value.
