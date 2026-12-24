@@ -58,9 +58,23 @@ def main(args: list[str]) -> None:
   `__contains__`, and `__iter__` work as in Python. Assigning to a read-only
   `@property` raises a compile error.
 - Sets support `|`, `&`, `-`, `^`, in-place `|=`, `&=`, `-=`, `^=`, and
-  `union`, `intersection`, `difference`, `symmetric_difference`, `issubset`,
-  `issuperset`, `isdisjoint`, `update`, `intersection_update`,
-  `difference_update`, and `symmetric_difference_update`.
+  `pop`, `union`, `intersection`, `difference`, `symmetric_difference`,
+  `issubset`, `issuperset`, `isdisjoint`, `update`, `intersection_update`,
+  `difference_update`, and `symmetric_difference_update`. The methods accept
+  any iterable. The operators need a set or `d.keys()` on each side.
+- `|` and `^` on two item types give a `set[object]`: `{1} | {"a"}`.
+- `d.keys()` is a live view. It supports `|`, `&`, `-`, `^` with any iterable
+  on the other side, and `isdisjoint`. The result is a new set. So
+  `s |= d.keys()` gives `s` a new set, as in Python.
+- `(key, value) in d.items()`, and `sorted` and `",".join` on `d.keys()` and
+  `d.values()`. `in d.items()` reads each pair, so `d.get(key) == value` is
+  faster in a big dict.
+- `d.popitem()` removes the last pair, and gives a tuple:
+  `key, value = d.popitem()`. It walks the keys to find the last one, because
+  older Android has no `lastEntry()`. A loop that empties a dict of 10000
+  keys takes 0.24 seconds on a desktop JVM, and 1.1 seconds for 20000 keys.
+- The operators `|`, `&`, `^`, and the methods `pop`, `popitem`, and
+  `isdisjoint` also work on a value with no type.
 - Growable lists support in-place slice assignment (`items[i:j] = values`)
   and slice deletion (`del items[i:j]`).
 
@@ -962,7 +976,7 @@ uses `Locale.ROOT` and `py2apk`
 helpers, counting Unicode code points for string width and precision (while
 `len(str)` stays UTF-16 `String.length`). A literal `%` in a specced f-string
 is emitted as `%%`. `split` takes no separator, a `str`, and `maxsplit`, as in Python, and the
-result is a `String[]`. `join`
+result is a `String[]`. `join` takes any iterable of `str`, and
 calls `py2apk.str_join`. `int("12")` is `Integer.parseInt`, and
 `int("ff", 16)` reads another base.
 `int` of a number is a cast, and the same split applies to `float` and
@@ -1383,8 +1397,8 @@ class Screen:
 
 `map(fn, xs, ...)`, `filter(fn, xs)`, and `sorted(xs)` take one or more
 arrays or `ArrayList` values and eagerly return a new `ArrayList`. `sorted`
-also accepts a `set`, a `dict` (sorting its keys), and `d.items()` as
-`(key, value)` tuples.
+also accepts a `set`, a `dict` (sorting its keys), `d.keys()`, `d.values()`,
+and `d.items()` as `(key, value)` tuples.
 `map` accepts two or more sequences (with a module function or a
 `lambda`), stopping at the shortest sequence. `filter(None, xs)` keeps
 truthy items. For single-sequence `map` and `filter`, `fn` is a

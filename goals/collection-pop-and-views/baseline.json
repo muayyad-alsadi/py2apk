@@ -1,0 +1,8 @@
+{
+  "goal_slug": "collection-pop-and-views",
+  "patch_id": "0053e3d5d36c34fb3763c971effac2005264f809",
+  "base_ref": "main",
+  "merge_base": "6c56b1ef41498f376f60c6474648cadc041cf185",
+  "recorded_at": "2026-12-24T23:40:26.157090685Z",
+  "certified_by": "gate-clean"
+}

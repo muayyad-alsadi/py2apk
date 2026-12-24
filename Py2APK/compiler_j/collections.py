@@ -11,8 +11,8 @@ from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.compare import _has_order
 from Py2APK.compiler_j.comprehensions import _listed
 from Py2APK.compiler_j.generic import (
-    _MAP_ENTRY,
     _OBJECT,
+    _has_entries,
     _is_empty_container,
     _items_of,
     _grown_list,
@@ -89,11 +89,15 @@ _READONLY_LIST_BUILTINS = frozenset(
 
 
 
+_JAVA_ITEMS = (_HASH_SET, "Ljava/util/Set;", "Ljava/util/Collection;")
+"""The types of a set, ``d.keys()``, and ``d.values()``."""
+
+
 def _sortable_collection_element(descriptor: str) -> str | None:
     items = _items_of(descriptor)
     if not items:
         return None
-    if descriptor == _HASH_SET and len(items) == 1:
+    if len(items) == 1 and descriptor in _JAVA_ITEMS:
         return items[0]
     if descriptor in {_LINKED_HASH_MAP, "Ljava/util/Map;"}:
         return _map_items(descriptor)[0]
@@ -1522,8 +1526,7 @@ class _HigherOrderMixin(_CompilerBase):
 
     def _entry_pairs(self, node: ast.expr) -> ast.expr:
         """Return ``d.items()`` as a list of tuples, and any other node as it is."""
-        items = _items_of(self._type_of(node))
-        if len(items) != 1 or items[0] != _MAP_ENTRY:
+        if not _has_entries(self._type_of(node)):
             return node
         names = ("$key", "$value")
         pair = ast.Tuple([ast.Name(name, ast.Load()) for name in names], ast.Load())

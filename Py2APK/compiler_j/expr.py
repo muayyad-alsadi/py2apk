@@ -110,6 +110,9 @@ _UNTYPED_OPERATORS: dict[type[ast.operator], str] = {
     ast.FloorDiv: "//",
     ast.Mod: "%",
     ast.Pow: "**",
+    ast.BitOr: "|",
+    ast.BitAnd: "&",
+    ast.BitXor: "^",
 }
 """The operators that ``py2apk.operate`` runs on values with no type."""
 

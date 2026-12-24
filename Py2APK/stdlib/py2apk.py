@@ -49,7 +49,6 @@ from java.util import (
     Comparator,  # ty: ignore[missing-module-member]
     HashSet,
     LinkedHashMap,
-    LinkedHashSet,  # ty: ignore[missing-module-member]
     List,
     Locale,
     Map,
@@ -264,6 +263,31 @@ def list_pop(items: ArrayList, index: int) -> Object:
     return items.remove(at)
 
 
+def pop(owner: Object) -> Object:
+    """Return ``owner.pop()`` for a value that has no type at compile time."""
+    if isinstance(owner, ArrayList):
+        return list_pop(owner, -1)
+    if isinstance(owner, HashSet):
+        return set_pop(owner)
+    raise ClassCastException("pop() needs a list or a set here")
+
+
+def pop_key(owner: Object, key: Object) -> Object:
+    """Return ``owner.pop(key)`` for a value that has no type at compile time."""
+    if isinstance(owner, Map):
+        return dict_pop(owner, find_key(owner, key))
+    if isinstance(owner, ArrayList) and _is_whole(_whole(key)):
+        return list_pop(owner, to_int(key))
+    raise ClassCastException("pop(key) needs a dict, or a list and an int")
+
+
+def pop_or(owner: Object, key: Object, default: Object) -> Object:
+    """Return ``owner.pop(key, default)`` for a value that has no type."""
+    if not isinstance(owner, Map):
+        raise ClassCastException("pop(key, default) needs a dict")
+    return dict_take(owner, find_key(owner, key), default)
+
+
 def list_insert(items: ArrayList, index: int, value: Object) -> None:
     size = items.size()
     at = index + size if index < 0 else index
@@ -362,34 +386,42 @@ def set_remove(items: HashSet, value: Object) -> None:
         raise KeyError(value)
 
 
+def set_pop(items: HashSet) -> Object:
+    """Remove the first item that the ``Iterator`` gives, and return it."""
+    for found in items:
+        items.remove(found)
+        return found
+    raise KeyError("pop from an empty set")
+
+
 def set_copy(items: HashSet) -> HashSet:
     return HashSet(items)
 
 
-def set_union(left: HashSet, right: HashSet) -> HashSet:
+def set_union(left: Set, right: Collection) -> HashSet:
     made = HashSet(left)
     made.addAll(right)
     return made
 
 
-def set_both(left: HashSet, right: HashSet) -> HashSet:
+def set_both(left: Set, right: Collection) -> HashSet:
     made = HashSet(left)
-    made.retainAll(right)
+    made.retainAll(HashSet(right))
     return made
 
 
-def set_minus(left: HashSet, right: HashSet) -> HashSet:
+def set_minus(left: Set, right: Collection) -> HashSet:
     made = HashSet(left)
-    made.removeAll(right)
+    for value in right:
+        made.remove(value)
     return made
 
 
-def set_either(left: HashSet, right: HashSet) -> HashSet:
-    made = HashSet(left)
-    only_right = HashSet(right)
-    only_right.removeAll(left)
-    made.removeAll(right)
-    made.addAll(only_right)
+def set_either(left: Set, right: Collection) -> HashSet:
+    made = HashSet(right)
+    for value in left:
+        if not made.remove(value):
+            made.add(value)
     return made
 
 
@@ -410,10 +442,15 @@ def set_issubset(left: HashSet, right: Collection) -> bool:
     return missing.size() == 0
 
 
-def set_isdisjoint(left: HashSet, right: Collection) -> bool:
-    common = HashSet(left)
-    common.retainAll(right)
-    return common.size() == 0
+def set_isdisjoint(left: Set, right: Collection) -> bool:
+    return not any(left.contains(value) for value in right)
+
+
+def isdisjoint(owner: Object, items: Object) -> bool:
+    """Return ``owner.isdisjoint(items)`` for a value that has no type."""
+    if not isinstance(owner, Set):
+        raise ClassCastException("isdisjoint() needs a set")
+    return set_isdisjoint(owner, align_set(owner, _items(items)))
 
 
 def set_le(a: Object, b: Object) -> bool:
@@ -517,6 +554,21 @@ def dict_pop(items: Map, key: Object) -> Object:
     return value
 
 
+def dict_popitem(items: Map) -> list[Object]:
+    """Remove the last pair, and return ``[key, value]``.
+
+    Java 21 has ``lastEntry()``, but older ones do not. So this walks the keys.
+    """
+    if items.size() == 0:
+        raise KeyError("popitem(): dictionary is empty")
+    last: Object | None = None
+    for key in items:
+        last = key
+    value = items.get(last)
+    items.remove(last)
+    return [last, value]
+
+
 def dict_take(items: Map, key: Object, default: Object) -> Object:
     return dict_pop(items, key) if items.containsKey(key) else default
 
@@ -537,6 +589,8 @@ def as_array(value: Object) -> list[Object]:
         return value.toArray()
     if isinstance(value, Map):
         return value.keySet().toArray()
+    if isinstance(value, Map.Entry):
+        return [value.getKey(), value.getValue()]
     made = ArrayList()
     if isinstance(value, String):
         for mark in value:
@@ -883,6 +937,8 @@ def _sequence_order(left: Object, right: Object, total: bool) -> int:
 
 
 def _item_at(items: Object, index: int) -> Object:
+    if isinstance(items, Map.Entry):
+        return as_array(items)[index]
     return items.get(index) if isinstance(items, List) else Array.get(items, index)
 
 
@@ -967,38 +1023,92 @@ def real_order(left: double, right: long) -> int:
     return found if found == 2 else -found
 
 
-def bitor(left: Object, right: Object) -> Object:
-    """Return ``left | right`` for untyped maps or sets."""
-    if isinstance(left, Map):
-        if not isinstance(right, Map):
-            raise ClassCastException("unsupported operand type(s) for |")
-        merged = LinkedHashMap(left)
-        merged.putAll(align_dict(left, right))
-        return merged
-    if isinstance(left, Set):
-        if not isinstance(right, Set):
-            raise ClassCastException("unsupported operand type(s) for |")
-        union = LinkedHashSet(left)
-        union.addAll(align_set(left, right))
-        return union
-    raise ClassCastException("unsupported operand type(s) for |")
+def _operate_maps(left: Object, right: Object, name: str) -> Object:
+    if name != "|" or not isinstance(left, Map) or not isinstance(right, Map):
+        raise _no_operator(name)
+    merged = LinkedHashMap(left)
+    merged.putAll(align_dict(left, right))
+    return merged
+
+
+def _no_operator(name: str) -> ClassCastException:
+    return ClassCastException("unsupported operand type(s) for " + name)
+
+
+def _items(value: Object) -> Collection:
+    """Return the items that a loop over ``value`` gives."""
+    if isinstance(value, Collection):
+        return value
+    made = ArrayList()
+    for found in as_array(value):
+        made.add(found)
+    return made
+
+
+def _operate_sets(left: Object, right: Object, name: str) -> Object:
+    """Use a set operator. ``d.keys()`` accepts any items on the other side.
+
+    A Python set is a ``HashSet``, and ``d.keys()`` is another Java ``Set``.
+    """
+    if (isinstance(left, HashSet) and not isinstance(right, Set)) or (
+        isinstance(right, HashSet) and not isinstance(left, Set)
+    ):
+        raise _no_operator(name)
+    first = left if isinstance(left, Set) else align_set(HashSet(), _items(left))
+    second = align_set(first, _items(right))
+    if name == "|":
+        return set_union(first, second)
+    if name == "&":
+        return set_both(first, second)
+    if name == "-":
+        return set_minus(first, second)
+    if name == "^":
+        return set_either(first, second)
+    raise _no_operator(name)
+
+
+def _operate_bits(left: Object, right: Object, name: str) -> Object:
+    first = _whole(left)
+    second = _whole(right)
+    if not _is_whole(first) or not _is_whole(second):
+        raise _no_operator(name)
+    a = cast(Number, first).longValue()
+    b = cast(Number, second).longValue()
+    found = a ^ b
+    if name == "|":
+        found = a | b
+    elif name == "&":
+        found = a & b
+    if isinstance(left, Boolean) and isinstance(right, Boolean):
+        return found != 0
+    return _small(found)
 
 
 def _operate_container(left: Object, right: Object, name: str) -> Object | None:
-    if name == "|":
-        return bitor(left, right)
-    if name == "+" and isinstance(left, String):
-        if not isinstance(right, String):
-            raise ClassCastException("can only concatenate str to str")
-        return left.concat(right)
+    if isinstance(left, Set) or isinstance(right, Set):
+        return _operate_sets(left, right, name)
+    if isinstance(left, Map) or isinstance(right, Map):
+        return _operate_maps(left, right, name)
+    if name == "|" or name == "&" or name == "^":
+        return _operate_bits(left, right, name)
+    if isinstance(left, String):
+        return _operate_text(left, right, name)
     if name == "+" and isinstance(left, Collection):
         joined = ArrayList(left)
         for value in as_array(right):
             joined.add(value)
         return joined
-    if name == "*" and isinstance(left, String):
-        return str_repeat(left, to_int(right))
     return None
+
+
+def _operate_text(left: String, right: Object, name: str) -> Object | None:
+    if name == "*":
+        return str_repeat(left, to_int(right))
+    if name != "+":
+        return None
+    if not isinstance(right, String):
+        raise ClassCastException("can only concatenate str to str")
+    return left.concat(right)
 
 
 def operate(left: Object, right: Object, name: str) -> Object:
@@ -1098,6 +1208,8 @@ def size(value: Object) -> int:
         return value.size()
     if isinstance(value, Map):
         return value.size()
+    if isinstance(value, Map.Entry):
+        return 2
     if not is_array(value):
         raise ClassCastException("this value has no len()")
     return Array.getLength(value)
@@ -1125,7 +1237,8 @@ def _is_bytes(value: Object) -> bool:
 
 
 def _is_sequence(value: Object) -> bool:
-    return is_array(value) or isinstance(value, List)
+    """Return whether ``value`` is a list, a tuple, or an item of ``d.items()``."""
+    return is_array(value) or isinstance(value, List | Map.Entry)
 
 
 def _same_items(left: list[Object], right: list[Object]) -> bool:
@@ -1230,6 +1343,8 @@ def represent(value: Object) -> str:
         return "{" + _items_text(value.toArray()) + "}"
     if isinstance(value, Collection):
         return "[" + _items_text(value.toArray()) + "]"
+    if isinstance(value, Map.Entry):
+        return "(" + _items_text(as_array(value)) + ")"
     if not is_array(value):
         return value.toString()
     if value.getClass().getComponentType() == Byte.TYPE:

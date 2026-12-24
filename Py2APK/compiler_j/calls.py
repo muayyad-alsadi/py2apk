@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from Py2APK.classfile import parameter_descriptors
 from Py2APK.compiler_j.base import _CompilerBase, reject_newer_member
+from Py2APK.compiler_j.comprehensions import _listed
 from Py2APK.compiler_j.generators import (
     _NULLCONTEXT,
     _SUPPRESS,
@@ -814,8 +815,9 @@ def _emit_literal_split(compiler: _CallsMixin, node: ast.Call) -> None:
 
 def _emit_str_join(compiler: _CallsMixin, node: ast.Call) -> None:
     kind = _join_kind(compiler, node)
-    _ = compiler._expression(node.args[0])
-    if kind == "arraylist":
+    items = node.args[0]
+    _ = compiler._expression(_listed(items) if kind == "collection" else items)
+    if kind != "array":
         compiler._emit_to_array(_STRING)
     compiler._instruction(
         "invokestatic py2apk/str_join"
@@ -2069,7 +2071,9 @@ class _CallsMixin(_CompilerBase):
     def _string_sequence(self, descriptor: str) -> str | None:
         if descriptor == _STRING_ARRAY:
             return "array"
-        return "arraylist" if _list_element(descriptor) == _STRING else None
+        if _list_element(descriptor) == _STRING:
+            return "arraylist"
+        return "collection" if self._iterable_item(descriptor) == _STRING else None
 
     def _interface_bases(self, internal: str) -> set[str]:
         if self.catalog.is_interface(internal):

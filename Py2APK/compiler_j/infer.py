@@ -243,12 +243,46 @@ class _Reader:
                 val = _join_dict_value(left_dict[1], right_dict[1], node)
                 return _subscript("dict", [key, val], node)
         if isinstance(node.op, ast.BitOr | ast.BitAnd | ast.Sub | ast.BitXor):
-            left_set = _set_parts(self.type_of(node.left))
-            right_set = _set_parts(self.type_of(node.right))
-            if left_set is not None and right_set is not None:
-                item = _join(left_set, right_set)
-                return None if item is None else _subscript("set", [item], node)
+            return self._set_binop(node)
         return None
+
+    def _set_binop(self, node: ast.BinOp) -> ast.expr | None:
+        """Return the type of a set operator. ``d.keys()`` accepts any items."""
+        sides = (node.left, node.right)
+        if any(self._keys_item(side) is not None for side in sides):
+            left, right = (self.iter_element_type(side) for side in sides)
+        else:
+            left, right = (_set_parts(self.type_of(side)) for side in sides)
+        if _is_empty_container(node.left):
+            left = right
+        if _is_empty_container(node.right):
+            right = left
+        if left is None or right is None:
+            return None
+        joins = isinstance(node.op, ast.BitOr | ast.BitXor)
+        if joins and _text(left) != _text(right):
+            left = _named("object", node)
+        return _subscript("set", [left], node)
+
+    def _keys_item(self, node: ast.expr) -> ast.expr | None:
+        """Return the type of a key when ``node`` is ``d.keys()``."""
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            return None
+        return self._iter_call_element(node) if node.func.attr == "keys" else None
+
+    def _set_call(self, node: ast.Call, func: ast.Attribute) -> ast.expr | None:
+        """Return the type of ``s.pop()``, ``s.isdisjoint(x)``, or ``d.popitem()``."""
+        receiver = self.type_of(func.value)
+        item = _set_parts(receiver)
+        known = item is not None or self._keys_item(func.value) is not None
+        if func.attr == "isdisjoint" and known:
+            return _named("bool", node)
+        if func.attr == "pop" and not node.args:
+            return item
+        pair = _dict_parts(receiver)
+        if func.attr != "popitem" or pair is None:
+            return None
+        return _subscript("tuple", list(pair), node)
 
     def _same(self, node: ast.BinOp) -> ast.expr | None:
         left, right = self.type_of(node.left), self.type_of(node.right)
@@ -445,6 +479,9 @@ class _Reader:
             return None
         if isinstance(func.value, ast.Name) and func.value.id == "self":
             return self.known.methods.get(func.attr)
+        found = self._set_call(node, func)
+        if found is not None:
+            return found
         receiver = self.type_of(func.value)
         if receiver is None:
             return None

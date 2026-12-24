@@ -591,15 +591,25 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         ):
             self._list_augmented_assign(node, read_target)
             return True
-        if target_type == _HASH_SET and isinstance(
-            node.op, (ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)
-        ):
+        if target_type == _HASH_SET and self._is_set_update(node):
             self._set_augmented_assign(node, read_target, target_type)
             return True
         if self._is_map(target_type):
             self._dict_augmented_assign(node, read_target, target_type)
             return True
         return False
+
+    def _is_set_update(self, node: ast.AugAssign) -> bool:
+        """Return whether ``s op= value`` changes the set ``s`` in place.
+
+        Python does this only for another set. ``s |= d.keys()`` gives ``s`` a
+        new set, so another name keeps the old one.
+        """
+        if not isinstance(node.op, ast.BitOr | ast.BitAnd | ast.Sub | ast.BitXor):
+            return False
+        if _is_empty_container(node.value):
+            return ast.unparse(node.value) == "set()"
+        return self._type_of(node.value) in {_HASH_SET, _OBJECT}
 
     def _emit_inplace_target(
         self, target: ast.expr, read_target: ast.expr, *, duplicate: bool

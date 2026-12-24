@@ -189,17 +189,17 @@ _CONTAINER_CLASSES = (
     ("java/util/Comparator", "java/lang/Object", 1),
     ("java/util/HashSet", "java/lang/Object", 0),
     ("java/util/LinkedHashMap", "java/lang/Object", 0),
-    ("java/util/LinkedHashSet", "java/util/HashSet", 0),
     ("java/util/List", "java/lang/Object", 1),
     ("java/util/Map", "java/lang/Object", 1),
+    ("java/util/Map$Entry", "java/lang/Object", 1),
     ("java/util/Set", "java/lang/Object", 1),
 )
 _CONTAINER_INTERFACES = (
     ("java/lang/StringBuilder", "java/lang/CharSequence"),
     ("java/util/ArrayList", "java/util/List"),
+    ("java/util/Collection", "java/lang/Iterable"),
     ("java/util/HashSet", "java/util/Set"),
     ("java/util/LinkedHashMap", "java/util/Map"),
-    ("java/util/LinkedHashSet", "java/util/Set"),
     ("java/util/List", "java/util/Collection"),
     ("java/util/Set", "java/util/Collection"),
 )
@@ -229,6 +229,7 @@ _REFLECT_METHODS = (
 _ORDER_METHODS = (
     *_rows("java/util/Collections", "invokestatic", "sort(Ljava/util/List;Ljava/util/Comparator;)V"),
     *_rows("java/util/List", "invokeinterface", f"get(I){_ANY}"),
+    *_rows("java/util/Map$Entry", "invokeinterface", f"getKey(){_ANY} getValue(){_ANY}"),
 )
 
 _CONTAINER_METHODS = (
@@ -284,8 +285,6 @@ _CONTAINER_METHODS = (
     ),
     *_rows("java/util/LinkedHashMap", "invokespecial", "<init>()V <init>(Ljava/util/Map;)V"),
     *_rows("java/util/LinkedHashMap", "invokevirtual", f"put({_ANY}{_ANY}){_ANY} putAll(Ljava/util/Map;)V"),
-    *_rows("java/util/LinkedHashSet", "invokespecial", f"<init>()V <init>({_COLLECTION})V"),
-    *_rows("java/util/LinkedHashSet", "invokevirtual", f"addAll({_COLLECTION})Z"),
     *_rows("java/util/HashSet", "invokespecial", "<init>()V"),
     *_rows("java/util/HashSet", "invokevirtual", f"add({_ANY})Z size()I"),
     *_rows("java/util/Set", "invokeinterface", f"size()I contains({_ANY})Z"),

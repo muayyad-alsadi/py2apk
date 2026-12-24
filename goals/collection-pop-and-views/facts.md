@@ -52,6 +52,8 @@
   a key can be `None`.
 - A view stays `Map.keySet()`. An operator gives a new `HashSet`, and the
   dict does not change.
+- `s |= d.keys()` gives `s` a new set, and another name keeps the old set.
+  CPython does the same, because `set.__ior__` accepts only a set.
 - `d.keys()` with an operator accepts any iterable on either side, as in
   CPython. A `set` with an operator needs a set or a view: `{1} | [1]` and
   `s |= [1]` stay errors. The set methods accept any iterable.
@@ -83,3 +85,4 @@
 
 ## Git Pin Points
 - goal created: `d4331db`
+- goal claimed: `6c56b1e`

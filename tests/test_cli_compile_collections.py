@@ -446,6 +446,37 @@ class SliceValueTests(unittest.TestCase):
                 catalog.close()
             self.assertIn("invokevirtual Box/$set$v(I)V", out.read_text())
 
+    def test_pop_and_view_rejections(self) -> None:
+        operands = "a set operator needs a set or d.keys"
+        rejected = {
+            "d.popitem(1)": "unknown method signature java/util/LinkedHashMap.popitem",
+            "s.pop(1)": "unknown method signature java/util/HashSet.pop",
+            "d.keys().add(1)": r"dict.keys\(\) has no add",
+            "d.keys().union(s)": r"dict.keys\(\) has no union",
+            "d.keys().pop()": r"dict.keys\(\) has no pop",
+            "_ = d.values() - s": operands,
+            "_ = d.items() - s": r"dict.items\(\) has no set operators",
+            "_ = d.items().isdisjoint(s)": r"dict.items\(\) has no set operators",
+            "_ = {1} | [1]": operands,
+            "_ = s | d": operands,
+            "s |= [1]": operands,
+            "s |= []": operands,
+            "s |= {}": operands,
+            "_ = s + s": "a set has the operators",
+            "_ = set() | set()": "two empty sets",
+        }
+        for line, needle in rejected.items():
+            source = f"def f(d: dict[int, int], s: set[int]) -> None:\n    {line}\n"
+            with self.subTest(line=line), self.assertRaisesRegex(JasminCompilerError, needle):
+                _ = _compiled_class(source, "Host", collections=True)
+
+    def test_view_update_makes_a_new_set(self) -> None:
+        source = "def f(d: dict[int, int], s: set[int]) -> None:\n    s |= {}\n"
+        view = _compiled_class(source.format("d.keys()"), "Host", collections=True)
+        self.assertIn("py2apk/set_union(Ljava/util/Set;Ljava/util/Collection;)", view)
+        other = _compiled_class(source.format("{1}"), "Host", collections=True)
+        self.assertIn("java/util/HashSet/addAll", other)
+
     def test_list_iadd_and_dict_merge_bytecode_and_rejections(self) -> None:
         iadd_j = _compiled_class(
             "def f() -> list[int]:\n"

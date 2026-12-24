@@ -8,7 +8,12 @@ from contextlib import contextmanager
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
-from Py2APK.compiler_j.generic import _items_of, _map_items, _tuple_items
+from Py2APK.compiler_j.generic import (
+    _has_entries,
+    _items_of,
+    _map_items,
+    _tuple_items,
+)
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _HASH_SET,
@@ -315,7 +320,7 @@ class _ComprehensionsMixin(_CompilerBase):
             return f"invokevirtual {_LINKED_HASH_MAP_OWNER}/containsKey({_OBJECT})Z"
         if _list_element(descriptor) is not None or not descriptor.startswith("L"):
             return None
-        if descriptor == _OBJECT:
+        if descriptor == _OBJECT or _has_entries(descriptor):
             return f"invokestatic py2apk/contains({_OBJECT}{_OBJECT})Z"
         owner = _internal_name(descriptor)
         if self._related(owner, "java/util/Map", set()):

@@ -79,6 +79,17 @@ def _entry_type(key: str, value: str) -> str:
     return _Typed(_MAP_ENTRY, (key, value), fixed=True)
 
 
+def _has_entries(descriptor: str) -> bool:
+    """Return whether ``descriptor`` is ``dict.items()``, or a set of its items."""
+    return _items_of(descriptor) == (_MAP_ENTRY,)
+
+
+def _keys_view(descriptor: str) -> bool:
+    """Return whether ``descriptor`` is ``dict.keys()``. It is not a ``HashSet``."""
+    known = len(_items_of(descriptor)) == 1 and not _has_entries(descriptor)
+    return descriptor == "Ljava/util/Set;" and known
+
+
 def _map_items(descriptor: str) -> tuple[str, str]:
     """Return the key and value types of a ``dict``."""
     items = _items_of(descriptor)

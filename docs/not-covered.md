@@ -40,6 +40,12 @@ These forms compile, but the result is not the same. Read this list first.
 - A name of type `float` and a name of type `double` compare the Java values,
   so `0.1 == 0.1` can be `False` for them. As `object` values they are equal.
 - `{1} & {1.0}` keeps the item of the left set.
+- `s |= t` and the other in-place set operators change `s` only when the
+  compiler knows that it is a set. For an `object`, `s` gets a new set, and
+  another name keeps the old one.
+- `print(d.keys())` prints `{'a'}`, and not `dict_keys(['a'])`.
+- `|`, `&`, `-`, `^`, and `isdisjoint` on `d.items()` are a compile error. Use
+  `d.keys()`, and then read the values.
 - A list and a tuple with equal items are equal. `<` between them gives a
   result, not a `TypeError`, unless the code shows a list literal and a tuple.
 - `[n] <= [n]` is `False` when `n` is NaN. CPython finds the same object.
