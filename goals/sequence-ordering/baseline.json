@@ -1,0 +1,8 @@
+{
+  "goal_slug": "sequence-ordering",
+  "patch_id": "8ddaf542fdfdf672daf043f5ae6a8a6e5d371398",
+  "base_ref": "main",
+  "merge_base": "2588af579fbef5ab273081d08f8f9fd7a0256f9d",
+  "recorded_at": "2026-12-24T23:11:54.930683956Z",
+  "certified_by": "gate-clean"
+}

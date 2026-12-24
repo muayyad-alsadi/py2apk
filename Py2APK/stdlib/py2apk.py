@@ -45,6 +45,8 @@ from java.math import BigDecimal, MathContext, RoundingMode
 from java.util import (
     ArrayList,
     Collection,
+    Collections,  # ty: ignore[missing-module-member]
+    Comparator,  # ty: ignore[missing-module-member]
     HashSet,
     LinkedHashMap,
     LinkedHashSet,  # ty: ignore[missing-module-member]
@@ -415,18 +417,11 @@ def set_isdisjoint(left: HashSet, right: Collection) -> bool:
 
 
 def set_le(a: Object, b: Object) -> bool:
-    if isinstance(a, Set) and isinstance(b, Set):
-        return a.size() <= b.size() and _has_all(b, a)
-    if isinstance(a, Set) or isinstance(b, Set):
-        raise ClassCastException("an order needs two sets")
+    """Return ``a <= b`` for two values that have an order. They can be sets."""
     return order(a, b) <= 0
 
 
 def set_lt(a: Object, b: Object) -> bool:
-    if isinstance(a, Set) and isinstance(b, Set):
-        return a.size() < b.size() and _has_all(b, a)
-    if isinstance(a, Set) or isinstance(b, Set):
-        raise ClassCastException("an order needs two sets")
     return order(a, b) < 0
 
 
@@ -436,6 +431,15 @@ def set_ge(a: Object, b: Object) -> bool:
 
 def set_gt(a: Object, b: Object) -> bool:
     return set_lt(b, a)
+
+
+def _set_order(a: Set, b: Set) -> int:
+    """Return the order of two sets, or 2 when neither holds the other one."""
+    if a.size() < b.size():
+        return -1 if _has_all(b, a) else 2
+    if not _has_all(a, b):
+        return 2
+    return 0 if a.size() == b.size() else 1
 
 
 def _has_all(items: Set, wanted: Set) -> bool:
@@ -760,14 +764,126 @@ def _whole(value: Object) -> Object:
 
 
 def order(left: Object, right: Object) -> int:
-    """Return a number below, equal to, or above zero for ``left`` and ``right``.
+    """Return -1, 0, or 1 for ``left`` and ``right``, or 2 when they have no order.
 
-    NaN has no order. The result is then above zero, so test only ``< 0`` or
+    NaN has no order, and two sets can have none. So test only ``< 0`` or
     ``<= 0``, and change the sides for ``>`` and ``>=``.
     """
     if isinstance(left, String) and isinstance(right, String):
-        return left.compareTo(right)
-    return _number_order(left, right)
+        return text_order(left, right)
+    if _is_number(left) and _is_number(right):
+        return _number_order(left, right)
+    if isinstance(left, Set) and isinstance(right, Set):
+        return _set_order(left, right)
+    if _is_sequence(left) and _is_sequence(right):
+        return _sequence_order(left, right, False)
+    raise ClassCastException(
+        "an order needs two numbers, two str, two sets, or two sequences, not "
+        + represent(left)
+        + " and "
+        + represent(right)
+    )
+
+
+def sort_order(left: Object, right: Object) -> int:
+    """Return the order that ``sorted`` uses. Each pair has one.
+
+    Java stops with an error when the order of a sort is not consistent. So NaN
+    is after each number, and two sets have the order of their sizes.
+    """
+    if _is_number(left) and _is_number(right):
+        return _number_sort_order(left, right)
+    if _is_sequence(left) and _is_sequence(right):
+        return _sequence_order(left, right, True)
+    if isinstance(left, Set) and isinstance(right, Set):
+        return left.size() - right.size()
+    return order(left, right)
+
+
+def real_sort_order(left: double, right: double) -> int:
+    """Return the order of two real numbers, with NaN last."""
+    found = _real_order(left, right)
+    if found != 2:
+        return found
+    if Double.isNaN(left):
+        return 0 if Double.isNaN(right) else 1
+    return -1
+
+
+def _number_sort_order(left: Object, right: Object) -> int:
+    a = _whole(left)
+    b = _whole(right)
+    if isinstance(a, Float) != isinstance(b, Float):
+        # The digits that Python shows keep the order of a mixed list consistent.
+        a = wide(a) if isinstance(a, Float) else a
+        b = wide(b) if isinstance(b, Float) else b
+    found = _plain_order(a, b)
+    if found != 2:
+        return found
+    return real_sort_order(
+        cast(Number, a).doubleValue(), cast(Number, b).doubleValue()
+    )
+
+
+class _SortOrder(Comparator):
+    def compare(self, left: Object, right: Object) -> int:
+        return sort_order(left, right)
+
+
+def sort_items(items: ArrayList) -> None:
+    """Sort ``items`` in place. Equal items keep their places."""
+    Collections.sort(items, _SortOrder())
+
+
+def text_order(left: String, right: String) -> int:
+    """Return -1, 0, or 1. Python compares the code points of two ``str``.
+
+    Java compares UTF-16 units, so an emoji comes before ``"\\uFFFF"`` there.
+    """
+    first = left.length()
+    second = right.length()
+    index = 0
+    while index < first and index < second:
+        found = _int_order(left.codePointAt(index), right.codePointAt(index))
+        if found != 0:
+            return found
+        index += 1
+    return _int_order(first, second)
+
+
+def _int_order(left: int, right: int) -> int:
+    if left == right:
+        return 0
+    return -1 if left < right else 1
+
+
+def _sequence_order(left: Object, right: Object, total: bool) -> int:
+    """Return the order of the first two items that are not equal.
+
+    ``total`` selects the order of ``sorted``.
+    """
+    raw = _is_bytes(left)
+    if raw != _is_bytes(right):
+        raise ClassCastException("an order needs two bytes, or two lists")
+    first = size(left)
+    second = size(right)
+    index = 0
+    while index < first and index < second:
+        a = _item_at(left, index)
+        b = _item_at(right, index)
+        index += 1
+        if same(a, b):
+            continue
+        if raw:
+            return _int_order(to_int(a) & 255, to_int(b) & 255)
+        found = sort_order(a, b) if total else order(a, b)
+        if found != 0:
+            return found
+    return _int_order(first, second)
+
+
+def _item_at(items: Object, index: int) -> Object:
+    return items.get(index) if isinstance(items, List) else Array.get(items, index)
 
 
 def _is_number(value: Object) -> bool:

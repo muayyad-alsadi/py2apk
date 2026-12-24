@@ -185,6 +185,8 @@ _CONTAINER_CLASSES = (
     ("java/lang/reflect/Array", "java/lang/Object", 0),
     ("java/util/ArrayList", "java/lang/Object", 0),
     ("java/util/Collection", "java/lang/Object", 1),
+    ("java/util/Collections", "java/lang/Object", 0),
+    ("java/util/Comparator", "java/lang/Object", 1),
     ("java/util/HashSet", "java/lang/Object", 0),
     ("java/util/LinkedHashMap", "java/lang/Object", 0),
     ("java/util/LinkedHashSet", "java/util/HashSet", 0),
@@ -222,6 +224,11 @@ _REFLECT_METHODS = (
     *_rows("java/lang/Class", "invokevirtual", f"getMethod({_STRING}[Ljava/lang/Class;)Ljava/lang/reflect/Method;"),
     *_rows("java/lang/reflect/Method", "invokevirtual", f"invoke({_ANY}[{_ANY}){_ANY}"),
     *_rows("java/lang/reflect/InvocationTargetException", "invokevirtual", "getCause()Ljava/lang/Throwable;"),
+)
+
+_ORDER_METHODS = (
+    *_rows("java/util/Collections", "invokestatic", "sort(Ljava/util/List;Ljava/util/Comparator;)V"),
+    *_rows("java/util/List", "invokeinterface", f"get(I){_ANY}"),
 )
 
 _CONTAINER_METHODS = (
@@ -600,6 +607,7 @@ _RUNTIME_METHODS = (
     *_RUNTIME_EXTRA_METHODS,
     *_RUNTIME_REGEX_METHODS,
     *_CONTAINER_METHODS,
+    *_ORDER_METHODS,
     *_REFLECT_METHODS,
     *_NETWORK_METHODS,
     ("java/util/concurrent/Executors", "newCachedThreadPool", "Ljava/util/concurrent/ThreadFactory;", "Ljava/util/concurrent/ExecutorService;", 1, "invokestatic"),

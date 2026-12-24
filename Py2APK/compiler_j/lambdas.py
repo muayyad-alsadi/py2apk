@@ -12,6 +12,7 @@ from Py2APK.compiler_j.generators import (
     _loaded_names,
     _named_targets,
 )
+from Py2APK.compiler_j.generic import _OBJECT
 from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.types import (
     _STRING,
@@ -784,29 +785,10 @@ def _require_ordering(compiler: _CompilerBase, node: ast.AST, kind: str) -> None
         _ = compiler._require_method(
             "java/lang/Integer", "compare", ("I", "I"), static=True, node=node
         )
-        return
-    if kind == "F":
-        _ = compiler._require_method(
-            "java/lang/Float", "compare", ("F", "F"), static=True, node=node
-        )
-        return
-    if kind == "D":
-        _ = compiler._require_method(
-            "java/lang/Double", "compare", ("D", "D"), static=True, node=node
-        )
-        return
-    if kind == "J":
-        return
-    if kind == _STRING:
-        _ = compiler._require_method(
-            "java/lang/String", "compareTo", (_STRING,), static=False, node=node
-        )
-        return
-    raise compiler.error(node, "sorted() needs int, float, double, long, or str")
 
 
 def _comparator_limit(kind: str) -> int:
-    width = 2 if kind in {"D", "J"} else 1
+    width = 2 if kind in {"D", "F", "J"} else 1
     return 3 + width + width
 
 
@@ -900,18 +882,22 @@ def _compare_kind(kind: str, left: int, right: int) -> list[str]:
             "    invokestatic java/lang/Integer/compare(II)I",
             "    ireturn",
         ]
+    if kind == "Z":
+        return [f"    iload {left}", f"    iload {right}", "    isub", "    ireturn"]
     if kind == "F":
         return [
             f"    fload {left}",
+            "    f2d",
             f"    fload {right}",
-            "    invokestatic java/lang/Float/compare(FF)I",
+            "    f2d",
+            "    invokestatic py2apk/real_sort_order(DD)I",
             "    ireturn",
         ]
     if kind == "D":
         return [
             f"    dload {left}",
             f"    dload {right}",
-            "    invokestatic java/lang/Double/compare(DD)I",
+            "    invokestatic py2apk/real_sort_order(DD)I",
             "    ireturn",
         ]
     if kind == "J":
@@ -921,14 +907,15 @@ def _compare_kind(kind: str, left: int, right: int) -> list[str]:
             "    lcmp",
             "    ireturn",
         ]
-    if kind == _STRING:
-        return [
-            f"    aload {left}",
-            f"    aload {right}",
-            "    invokevirtual java/lang/String/compareTo(Ljava/lang/String;)I",
-            "    ireturn",
-        ]
-    raise JasminCompilerError(f"cannot compare {kind}")
+    text = kind == _STRING
+    name = "text_order" if text else "sort_order"
+    pair = (_STRING if text else _OBJECT) * 2
+    return [
+        f"    aload {left}",
+        f"    aload {right}",
+        f"    invokestatic py2apk/{name}({pair})I",
+        "    ireturn",
+    ]
 
 
 def _local_limit(parameters: tuple[str, ...]) -> int:

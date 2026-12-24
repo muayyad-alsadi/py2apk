@@ -40,7 +40,14 @@ These forms compile, but the result is not the same. Read this list first.
 - A name of type `float` and a name of type `double` compare the Java values,
   so `0.1 == 0.1` can be `False` for them. As `object` values they are equal.
 - `{1} & {1.0}` keeps the item of the left set.
-- A list and a tuple with equal items are equal.
+- A list and a tuple with equal items are equal. `<` between them gives a
+  result, not a `TypeError`, unless the code shows a list literal and a tuple.
+- `[n] <= [n]` is `False` when `n` is NaN. CPython finds the same object.
+- `list[int] < list[str]` is a compile error, also when one list is empty.
+- `sorted` puts NaN last, and puts a small set before a large one. CPython
+  gives a different order when there is a NaN or two sets with no order.
+- `min(d.items())` and `max(d.items())` need a `key`. Without one, use
+  `sorted(d.items())[0]`.
 - A `float` is the Java `float`, with about 7 digits. Write `double` as the
   type when you need more.
 - A name or a field keeps one number type. An `int` that goes to a `float`

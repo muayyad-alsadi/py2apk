@@ -816,6 +816,22 @@ another type than the keys. It returns the form that the container holds. An
 insert does the same when the key type is `object`. All other lookups call
 Java directly.
 
+`<`, `<=`, `>`, and `>=` compare two numbers, two `str`, two sets, or two
+sequences. A sequence is a list, a tuple, or `bytes`, and the first two items
+that are not equal give the result:
+
+```python
+print([1, 2] < [1, 3], (1, "a") < (1, "b"), b"\x80" > b"\x7f", [] < [1])
+```
+
+`int` pairs use `if_icmp`. Two `str` use `py2apk.text_order`, which compares
+code points, so an emoji comes after `"\uffff"`. Sets, sequences, and
+`object` values use `py2apk.set_lt`, `set_le`, `set_gt`, or `set_ge`, and
+these call `py2apk.order`. It returns 2 when there is no order, for NaN or
+for two sets, and then all four operators are `False`. A list literal beside
+a tuple literal, or a list beside a number, is a compile error. An `object`
+with no order raises `TypeError`.
+
 `x == 1` and `1 == x` both push the constant first. `name == "a"` and
 `"a" == name` are both
 `"a".equals(name)`. The constant is never null, so there is no test for null.
@@ -1367,17 +1383,25 @@ class Screen:
 
 `map(fn, xs, ...)`, `filter(fn, xs)`, and `sorted(xs)` take one or more
 arrays or `ArrayList` values and eagerly return a new `ArrayList`. `sorted`
-also accepts a `set` or `dict` (sorting its keys).
+also accepts a `set`, a `dict` (sorting its keys), and `d.items()` as
+`(key, value)` tuples.
 `map` accepts two or more sequences (with a module function or a
 `lambda`), stopping at the shortest sequence. `filter(None, xs)` keeps
 truthy items. For single-sequence `map` and `filter`, `fn` is a
 one-argument `Callable`, a module function, or a `lambda` whose
 parameter type comes from the sequence. `sorted` also takes `key` and
 `reverse`. `reverse` may be any `bool`. A builtin works in place of
-`fn`: `map(str, xs)`, `sorted(words, key=len)`, and `key=str.lower`. A
-plain ascending sort calls `Collections.sort(List)`. Any other sort
-builds `Owner$cmp$N`, which implements `Comparator`, and swaps the two
-`compare` arguments when `reverse` is true.
+`fn`: `map(str, xs)`, `sorted(words, key=len)`, and `key=str.lower`.
+
+The items, and the results of `key`, are numbers, `str`, `bool`, lists,
+tuples, `bytes`, sets, or `object` values: `sorted(d.items())` and
+`sorted(words, key=lambda w: (-len(w), w))`. `list.sort`, `min`, and `max`
+use the same order. A plain ascending sort of `int`, `long`, or `bool` calls
+`Collections.sort(List)`. The other plain sorts call `py2apk.sort_items`.
+With `key` or `reverse`, the compiler builds `Owner$cmp$N`, which implements
+`Comparator`, and swaps the two `compare` arguments when `reverse` is true.
+`py2apk.sort_order` gives each pair an order, because Java can stop with an
+error when it is not consistent.
 
 Pass 2 also lowers mixed `print(a, *items, b)` calls, chained
 comparisons with `in` or `not in` (such as `1 < x in items`),

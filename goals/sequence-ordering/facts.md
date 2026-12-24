@@ -54,6 +54,9 @@
   a list that grows, with a tuple literal or a mixed tuple; a sequence with a
   number, a `str`, or a set; `bytes` with a list; and `list[int]` with
   `list[str]`.
+- Changed during the work: an `ArrayList` beside a tuple is not rejected.
+  `tuple(xs)` and `t + (1,)` also make an `ArrayList`, so the rule stopped
+  correct code such as `tuple(xs) < (1, 3)`.
 - Keep the error text of `sorted(n)` for an `int`.
 - The code stays in the compiler, not in a pass (a departure from the SHOULD
   in `AGENTS.md`), because it needs resolved types. Write this in
@@ -78,3 +81,4 @@
 
 ## Git Pin Points
 - goal created: `d4331db`
+- goal claimed: `2588af5`

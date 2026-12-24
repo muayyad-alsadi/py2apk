@@ -326,7 +326,7 @@ class _BuiltinsMixin(_CompilerBase):
             f"invokestatic py2apk/list_first(Ljava/util/ArrayList;I){_OBJECT}"
         )
         self._restore(result)
-        best = self._hold_temp(result)
+        best = self._named_temp(result, node).id
         order = ast.Lt() if name == "min" else ast.Gt()
 
         def keep(value: ast.expr) -> list[ast.stmt]:

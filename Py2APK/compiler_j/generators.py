@@ -19,6 +19,7 @@ from Py2APK.compiler_j.types import (
     _descriptor,
     _internal_name,
     _jvm_descriptor,
+    _list_element,
     _MethodSignature,
     _return_opcode,
     _yielded_type,
@@ -1397,8 +1398,9 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         if element.startswith("["):
             self._instruction(f"checkcast {element}")
             return element
-        if element.startswith("L"):
-            self._instruction(f"checkcast {_internal_name(element)}")
+        if element.startswith("L") or _list_element(element) is not None:
+            owner = _internal_name(_jvm_descriptor(element))
+            self._instruction(f"checkcast {owner}")
             return element
         raise JasminCompilerError(f"cannot restore yield type {element}")
 

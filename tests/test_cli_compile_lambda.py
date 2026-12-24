@@ -790,6 +790,25 @@ class HigherOrderBuiltinTests(unittest.TestCase):
             "sort(Ljava/util/List;Ljava/util/Comparator;)V", both["Host.j"]
         )
 
+    def test_sorted_picks_the_order_of_the_items(self) -> None:
+        cases = (
+            ("bool", "sorted(xs)", "java/util/Collections/sort(Ljava/util/List;)V"),
+            ("str", "sorted(xs)", "py2apk/sort_items(Ljava/util/ArrayList;)V"),
+            ("float", "sorted(xs)", "py2apk/sort_items("),
+            ("object", "sorted(xs)", "py2apk/sort_items("),
+            ("tuple[int, str]", "sorted(xs)", "py2apk/sort_items("),
+            ("bytes", "sorted(xs)", "py2apk/sort_items("),
+            ("bool", "sorted(xs, reverse=True)", "isub"),
+            ("int", "sorted(xs, key=lambda x: x > 1)", "isub"),
+            ("float", "sorted(xs, reverse=True)", "py2apk/real_sort_order(DD)I"),
+            ("str", "sorted(xs, reverse=True)", "py2apk/text_order("),
+            ("str", "sorted(xs, key=lambda x: (len(x), x))", "py2apk/sort_order("),
+        )
+        for item, call, wanted in cases:
+            with self.subTest(item=item, call=call):
+                source = f"def use(xs: list[{item}]) -> int:\n    return len({call})\n"
+                self.assertIn(wanted, "\n".join(_higher(source).values()))
+
     def test_local_callable_shadows_builtins(self) -> None:
         files = _higher(
             "\n".join(
@@ -964,27 +983,13 @@ class HigherOrderBuiltinTests(unittest.TestCase):
                 "reverse must be bool",
             ),
             (
-                "\n".join(
-                    (
-                        "def use(flags: list[bool]) -> int:",
-                        "    return len(sorted(flags))",
-                        "",
-                    )
-                ),
-                "int, float, double, long, or str",
+                "def use(xs: list[dict[str, int]]) -> int:\n    return len(sorted(xs))\n",
+                "sorted() needs numbers, str, or sequences",
             ),
             (
-                "\n".join(
-                    (
-                        "def flag(n: int) -> bool:",
-                        "    return True",
-                        "",
-                        "def use(xs: list[int]) -> int:",
-                        "    return len(sorted(xs, key=flag))",
-                        "",
-                    )
-                ),
-                "int, float, double, long, or str",
+                "def use(xs: list[int]) -> int:\n"
+                "    return len(sorted(xs, key=lambda x: {x: 1}))\n",
+                "sorted() needs numbers, str, or sequences",
             ),
             (
                 "\n".join(

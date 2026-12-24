@@ -6,7 +6,13 @@ import ast
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
-from Py2APK.compiler_j.generic import _conflict, _is_empty_container, _items_of
+from Py2APK.compiler_j.generic import (
+    _OBJECT_ARRAY,
+    _conflict,
+    _is_empty_container,
+    _items_of,
+    _tuple_items,
+)
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _HASH_SET,
@@ -32,7 +38,9 @@ _SET = "Ljava/util/Set;"
 _SET_TYPES = frozenset({_HASH_SET, _SET})
 _UNTYPED = "untyped"
 """Two untyped values on the stack. They can hold numbers."""
-_ORDER_ERROR = "an order needs two numbers, two str, or two sets"
+_ORDER_ERROR = (
+    "an order needs two numbers, two str, two sets, or two sequences"
+)
 
 
 def _is_set(descriptor: str) -> bool:
@@ -40,15 +48,41 @@ def _is_set(descriptor: str) -> bool:
     return descriptor in _SET_TYPES
 
 
-def _is_empty_set(node: ast.expr) -> bool:
-    """Return whether ``node`` is an inline ``set()`` call with no arguments."""
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "set"
-        and not node.args
-        and not node.keywords
-    )
+def _empty_operand(node: ast.expr) -> str | None:
+    """Return the type of an inline ``[]``, ``()``, ``set()``, or a similar call."""
+    if isinstance(node, ast.List | ast.Tuple):
+        return None if node.elts else _OBJECT_ARRAY
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+        return None
+    if node.args or node.keywords:
+        return None
+    kinds = {"set": _HASH_SET, "list": _OBJECT_ARRAY, "tuple": _OBJECT_ARRAY}
+    return kinds.get(node.func.id)
+
+
+def _sequence_kind(node: ast.expr, descriptor: str) -> str | None:
+    """Return ``list`` or ``tuple`` when the code or the type shows which one.
+
+    An ``ArrayList`` shows neither, because ``tuple(xs)`` makes one too.
+    """
+    if isinstance(node, ast.Tuple) or _tuple_items(descriptor) is not None:
+        return "tuple"
+    return "list" if isinstance(node, ast.List) else None
+
+
+def _has_order(compiler: _CompilerBase, left: str, right: str) -> bool:
+    """Return whether ``<`` accepts two types. An ``object`` is tested later."""
+    if _OBJECT in {left, right}:
+        return True
+    first, second = _unboxed(left), _unboxed(right)
+    if first == second == _STRING or (_numeric(first) and _numeric(second)):
+        return True
+    if _is_set(first) and _is_set(second):
+        return not _set_element_conflict(left, right)
+    if "[B" in {left, right}:
+        return left == right
+    one, other = compiler._sequence_element(left), compiler._sequence_element(right)
+    return one is not None and other is not None and _has_order(compiler, one, other)
 
 
 def _set_element_conflict(left: str, right: str) -> bool:
@@ -132,34 +166,58 @@ class _CompareMixin(_CompilerBase):
         return self._condition_type(node.operand)
 
     def _compare_operand_type(self, node: ast.expr) -> str:
-        """Return the type of a comparison operand, treating ``set()`` as a set."""
-        if _is_empty_set(node):
-            return _HASH_SET
-        return self._type_of(node)
+        """Return the type of a comparison operand. It can be an empty literal."""
+        return _empty_operand(node) or self._type_of(node)
 
     def _emit_compare_operand(self, node: ast.expr) -> str:
-        """Push a comparison operand, emitting inline ``set()`` as an empty HashSet."""
-        if _is_empty_set(node):
-            self._instruction(f"new {_HASH_SET_OWNER}")
-            self._instruction("dup")
-            self._instruction(f"invokespecial {_HASH_SET_OWNER}/<init>()V")
-            return _HASH_SET
-        return self._expression(node)
+        """Push a comparison operand. An empty literal needs no item type."""
+        empty = _empty_operand(node)
+        if empty is None:
+            return self._expression(node)
+        if empty == _OBJECT_ARRAY:
+            self._instruction("iconst_0")
+            self._instruction("anewarray java/lang/Object")
+            return empty
+        self._instruction(f"new {_HASH_SET_OWNER}")
+        self._instruction("dup")
+        self._instruction(f"invokespecial {_HASH_SET_OWNER}/<init>()V")
+        return empty
 
     def _compare_number(self, node: ast.expr) -> str:
-        if _is_empty_set(node):
-            return self._emit_compare_operand(node)
-        return self._number(node)
+        return self._unbox(self._emit_compare_operand(node))
+
+    def _compare_object(self, node: ast.expr) -> None:
+        """Push a comparison operand as an ``Object``."""
+        if _empty_operand(node) is None:
+            self._emit_as(node, _OBJECT)
+            return
+        _ = self._emit_compare_operand(node)
 
     def _compare_type(self, node: ast.Compare) -> str:
         if len(node.ops) != len(node.comparators) or not node.ops:
             raise self.error(node, "only single comparisons are supported")
-        left = self._compare_operand_type(node.left)
+        left_node = node.left
+        left = self._compare_operand_type(left_node)
         for op, right_node in zip(node.ops, node.comparators, strict=True):
             right = self._compare_operand_type(right_node)
-            self._check_compare_link(node, op, left, right)
-            left = right
+            if type(op) in self._ORDERED_FALSE:
+                self._check_order(node, (left_node, right_node), left, right)
+            else:
+                self._check_compare_link(node, op, left, right)
+            left_node, left = right_node, right
         return "Z"
+
+    def _check_order(
+        self,
+        node: ast.AST,
+        sides: tuple[ast.expr, ast.expr],
+        left: str,
+        right: str,
+    ) -> None:
+        """Raise an error for two operands of ``<`` that never have an order."""
+        kinds = {_sequence_kind(sides[0], left), _sequence_kind(sides[1], right)}
+        if kinds == {"list", "tuple"} or not _has_order(self, left, right):
+            raise self.error(node, _ORDER_ERROR)
 
     def _bool_type(self, node: ast.BoolOp) -> str:
         """Return the type of the value that ``and`` or ``or`` chooses.
@@ -241,19 +299,6 @@ class _CompareMixin(_CompilerBase):
     def _check_compare_link(
         self, node: ast.Compare, op: ast.cmpop, left: str, right: str
     ) -> None:
-        if type(op) in self._ORDERED_FALSE:
-            if _OBJECT in {left, right}:
-                return
-            left_u, right_u = _unboxed(left), _unboxed(right)
-            if _is_set(left_u) and _is_set(right_u):
-                if _set_element_conflict(left, right):
-                    raise self.error(node, _ORDER_ERROR)
-                return
-            if not (_numeric(left_u) and _numeric(right_u)) and not (
-                left_u == right_u == _STRING
-            ):
-                raise self.error(node, _ORDER_ERROR)
-            return
         if isinstance(op, ast.Eq | ast.NotEq):
             numeric = _numeric(left) and _numeric(right)
             refs = _reference(left) and _reference(right)
@@ -304,6 +349,7 @@ class _CompareMixin(_CompilerBase):
             self._none_is_identity(node)
             left, right, swapped = self._comparison_operands(node)
             if type(node.ops[0]) in self._ORDERED_FALSE:
+                self._check_order(node, (node.left, node.comparators[0]), left, right)
                 self._ordered_jump(node, node.ops[0], left, right, label)
                 return
             if isinstance(node.ops[0], ast.Eq):
@@ -365,16 +411,8 @@ class _CompareMixin(_CompilerBase):
             )
             self._instruction(f"ifeq {label}")
             return
-        if _is_set(left) and _is_set(right):
-            if _set_element_conflict(left, right):
-                raise self.error(node, _ORDER_ERROR)
-            self._instruction(
-                f"invokestatic py2apk/{set_helper}({_OBJECT}{_OBJECT})Z"
-            )
-            self._instruction(f"ifeq {label}")
-            return
         if left == right == _STRING:
-            self._instruction(f"invokevirtual java/lang/String/compareTo({_STRING})I")
+            self._instruction(f"invokestatic py2apk/text_order({_STRING}{_STRING})I")
         elif _numeric(left) and _numeric(right):
             left_slot, right_slot = self._park_pair(left, right, swapped=False)
             if self._mixes_long(left, right):
@@ -389,7 +427,11 @@ class _CompareMixin(_CompilerBase):
                 {"J": "lcmp", "F": f"fcmp{nan}", "D": f"dcmp{nan}"}[target]
             )
         else:
-            raise self.error(node, _ORDER_ERROR)
+            self._instruction(
+                f"invokestatic py2apk/{set_helper}({_OBJECT}{_OBJECT})Z"
+            )
+            self._instruction(f"ifeq {label}")
+            return
         self._instruction(f"{opcode.replace('if_icmp', 'if')} {label}")
 
     @staticmethod
@@ -647,6 +689,7 @@ class _CompareMixin(_CompilerBase):
         label: str,
     ) -> None:
         if type(op) in self._ORDERED_FALSE:
+            self._check_order(node, (left_node, right_node), left, right)
             if _OBJECT in {left, right}:
                 self._reload(left_slot, left)
                 self._reload(right_slot, right)
@@ -752,8 +795,8 @@ class _CompareMixin(_CompilerBase):
             )
             numbers = all(map(_numeric, types))
             if not numbers and not text and not self._java_equals(*types):
-                self._emit_as(node.left, _OBJECT)
-                self._emit_as(node.comparators[0], _OBJECT)
+                self._compare_object(node.left)
+                self._compare_object(node.comparators[0])
                 return _UNTYPED, _UNTYPED, False
             boxed = next((kind for kind in types if kind in _UNBOXED), None)
             if boxed is not None and any(map(_numeric, types)):

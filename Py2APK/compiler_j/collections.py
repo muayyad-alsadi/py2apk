@@ -8,8 +8,10 @@ from functools import partial
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
+from Py2APK.compiler_j.compare import _has_order
 from Py2APK.compiler_j.comprehensions import _listed
 from Py2APK.compiler_j.generic import (
+    _MAP_ENTRY,
     _OBJECT,
     _is_empty_container,
     _items_of,
@@ -1504,7 +1506,7 @@ class _HigherOrderMixin(_CompilerBase):
 
     def _lower_sorted(self, node: ast.Call, *, emit: bool) -> str:
         key_expr, reverse_expr = _sorted_keywords(self, node)
-        seq_expr = node.args[0]
+        seq_expr = self._entry_pairs(node.args[0])
         element, _seq_type = self._sequence_pair(seq_expr, "sorted")
         key = self._sorted_key(key_expr, element)
         reverse_kind = self._reverse_kind(reverse_expr)
@@ -1517,6 +1519,17 @@ class _HigherOrderMixin(_CompilerBase):
                 node, seq_expr, element, key_expr, key, reverse_expr, reverse_kind
             )
         return _grown_list(element)
+
+    def _entry_pairs(self, node: ast.expr) -> ast.expr:
+        """Return ``d.items()`` as a list of tuples, and any other node as it is."""
+        items = _items_of(self._type_of(node))
+        if len(items) != 1 or items[0] != _MAP_ENTRY:
+            return node
+        names = ("$key", "$value")
+        pair = ast.Tuple([ast.Name(name, ast.Load()) for name in names], ast.Load())
+        target = ast.Tuple([ast.Name(name, ast.Store()) for name in names], ast.Store())
+        made = ast.ListComp(pair, [ast.comprehension(target, node, [], 0)])
+        return ast.fix_missing_locations(ast.copy_location(made, node))
 
     def _sequence_pair(self, node: ast.expr, label: str) -> tuple[str, str]:
         seq_type = self._type_of(node)
@@ -1630,7 +1643,7 @@ class _HigherOrderMixin(_CompilerBase):
             self._instruction("pop")
         self._load_local(out)
         if key is None and reverse_kind in {"no", "false"}:
-            self._sort_natural(node)
+            self._sort_natural(node, element)
         else:
             self._sort_compared(node, element, key, key_local, reverse_local)
         self._load_local(out)
@@ -1747,7 +1760,10 @@ class _HigherOrderMixin(_CompilerBase):
         self._each_index(sequence, descriptor, filter_at)
         self._load_local(out)
 
-    def _sort_natural(self, node: ast.AST) -> None:
+    def _sort_natural(self, node: ast.AST, element: str) -> None:
+        if element not in {"I", "J", "Z"}:
+            self._instruction("invokestatic py2apk/sort_items(Ljava/util/ArrayList;)V")
+            return
         signature = self._require_method(
             "java/util/Collections",
             "sort",
@@ -1910,5 +1926,5 @@ def _reject_mapped(
 
 
 def _require_orderable(compiler: _CompilerBase, node: ast.AST, kind: str) -> None:
-    if kind not in {"I", "F", "D", "J", _STRING}:
-        raise compiler.error(node, "sorted() needs int, float, double, long, or str")
+    if not _has_order(compiler, kind, kind):
+        raise compiler.error(node, "sorted() needs numbers, str, or sequences")

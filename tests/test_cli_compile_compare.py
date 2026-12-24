@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unittest
 
 from _compile_helpers import (
@@ -55,6 +56,46 @@ class NumberEqualityTests(unittest.TestCase):
         self.assertIn("i2d", body)
         self.assertIn("dcmpg", body)
         self.assertIn("fcmpl", _test_body("a: int, b: float", "b > 0"))
+
+
+class SequenceOrderTests(unittest.TestCase):
+    def test_accepts_two_sequences(self) -> None:
+        source = """
+def use(xs: list[int], ys: list[float], t: tuple[int, ...], o: object) -> None:
+    print(xs < [2], xs <= ys, xs > o, [] >= xs)
+    print(t > (), t < tuple(xs), (1, "a") >= (1, 2), [["a"]] < [["b"]])
+    print(b"a" < b"b", xs == [])
+"""
+        found = re.findall(r"py2apk/(set_\w+|same)\(", _compiled_class(source, collections=True))
+        first = ["set_lt", "set_le", "set_gt", "set_ge"]
+        second = ["set_gt", "set_lt", "set_ge", "set_lt"]
+        self.assertEqual(found, [*first, *second, "set_lt", "same"])
+
+    def test_rejects_values_that_never_have_an_order(self) -> None:
+        cases = (
+            "[1] < (1,)",
+            "[] < ()",
+            "[1] < [2] < (3,)",
+            "[1] < (1, 'a')",
+            "a < 2",
+            "a < 'a'",
+            "{1} < a",
+            "b'a' < [97]",
+            "a < ['a']",
+            "a < {'a': 1}",
+            "a < None",
+        )
+        wanted = "an order needs two numbers, two str, two sets, or two sequences"
+        for test in cases:
+            for text in (test, f"1 if {test} else 2"):
+                with (
+                    self.subTest(text=text),
+                    self.assertRaisesRegex(JasminCompilerError, wanted),
+                ):
+                    _ = _compiled_class(
+                        f"def run(a: list[int]) -> None:\n    print({text})\n",
+                        collections=True,
+                    )
 
 
 class AliasLoweringTests(unittest.TestCase):
