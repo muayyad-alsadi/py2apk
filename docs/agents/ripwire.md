@@ -3,8 +3,8 @@
 Read this file before you search the code or the docs. The key words MUST,
 MUST NOT, SHOULD, SHOULD NOT, and MAY are used as in RFC 2119 and RFC 8174.
 
-Ripwire is required (`v0.7.3+` recommended). `just lint` fails when it is not
-on `PATH`. Get it from https://github.com/redhat-et/ripwire/releases.
+Ripwire is required (`v0.7.3+` recommended). It must be on `PATH`. Get it
+from https://github.com/redhat-et/ripwire/releases.
 
 Ripwire indexes the source code and the Markdown docs in this repo. It answers
 with the symbol, the file, and the line. You SHOULD use it before you `Read`
@@ -49,7 +49,7 @@ Backtick a symbol name (`` `physicalAbs` ``) so it routes by name.
 | Where is an exact error text or key? | `ripwire . --grep='rerun with' --format=lines` |
 | Where is a regex pattern? | `ripwire . --regex='err[A-Z]\w+' --format=lines` |
 
-`--recall` serves the best sections of `SPEC.md`, `ROADMAP.md`, `docs/`,
+`--recall` serves the best sections of `README.md`, `ROADMAP.md`, `docs/`,
 and `goals/`. It is faster than reading those files in full. Do not pass
 `--legend=` to `--recall`.
 
@@ -77,7 +77,7 @@ For `--grep` and `--regex`:
 | How do A, B, and C connect? | `ripwire . --connect=A,B,C --legend=dict` |
 
 When a name has more than one definition, use the `sel=` value that
-`--defs` prints (e.g., `cmd/fs-relay/installdir.go:physicalAbs`) or a
+`--defs` prints (e.g., `Py2APK/cli_compile.py:compile_project`) or a
 line seed `@FILE:LINE`.
 
 To keep an answer short:
@@ -95,7 +95,7 @@ conditions that a single fixed verb cannot express. Single-quote `EXPR`.
 | Question | Command |
 |---|---|
 | Functions over cognitive complexity bar (15) | `ripwire . --graph-query='ccx(kind(all,fn),15)' --legend=dict` |
-| Complex functions inside one package | `ripwire . --graph-query='and(ccx(all,15),file(all,"^internal/wire/"))' --legend=dict` |
+| Complex functions inside one package | `ripwire . --graph-query='and(ccx(all,15),file(all,"^Py2APK/compiler_j/"))' --legend=dict` |
 | Find a component by its doc comment / docstring | `ripwire <repo-or-lib> --graph-query='doc(kind(all,cls),"title bar\|navigation")' --legend=dict` |
 | High-fan-in API surface (10+ callers) | `ripwire . --graph-query='fanin(all,10)' --legend=dict` |
 | Blast radius (≤3 hops) of a complex cluster | `ripwire . --graph-query='callers(and(ccx(all,15),file(all,"src/")),3)' --legend=dict` |
@@ -145,7 +145,7 @@ has callers. `--callers` is one hop only. It is not enough.
 | Question | Command |
 |---|---|
 | Did my edit change a contract? | `ripwire . --edit-check=SYM --format=lines` |
-| What did my uncommitted change make worse? | `ripwire . --quality-delta --format=lines` (or `just lint`) |
+| What did my uncommitted change make worse? | `ripwire . --quality-delta --format=lines` |
 | What did my whole multi-commit branch make worse (including uncommitted edits)? | `ripwire . --quality-delta=BASE.. --format=lines` |
 | What did a committed range make worse? | `ripwire . --quality-delta=BASE..HEAD --format=lines` |
 | Are doc anchors intact? | `ripwire . --doc-drift --legend=dict` |
@@ -191,59 +191,37 @@ not when it is work. "Later" is not a reason.
 ## Accepted findings
 
 `.ripwire_quality_acks` lists the findings that the project accepted. An
-accepted row stops failing `just lint` until it gets worse than when it was
-accepted. Then it fails again.
+accepted row stops gating `--quality-delta` until it gets worse than when it
+was accepted. Then it gates again.
 
-`just lint` compares the working tree with `HEAD`. After a commit, an
+`--quality-delta` compares the working tree with `HEAD`. After a commit, an
 accepted finding is part of `HEAD`, so ripwire no longer reports it. A row
 is needed only for the change that adds the finding. Remove rows from older
 changes: git history keeps the record.
 
-- Only a human accepts a finding. An agent MUST NOT run `just ack` or
+- Only a human accepts a finding. An agent MUST NOT run
   `ripwire --quality-ack`, and MUST NOT edit `.ripwire_quality_acks`.
-- When a row fails and the fix is wrong, the agent stops. It tells the
-  human why, and suggests the exact `just ack` command with a reason. The
-  human decides and runs it.
-- Accept only a row that fails `just lint`. Other rows do not block, so
-  they need no entry.
-- Use `just ack KIND PATH "REASON"`. It accepts the rows of one kind in one
-  file, shows them, and asks for confirmation. It refuses to run without a
-  terminal. `ripwire --quality-ack` accepts every open row at once, with
-  one reason, so do not use it (when running ripwire directly, prefer
-  `--ack-only=gating` or the narrow ack command ripwire prints).
+- When a row gates and the fix is wrong, the agent stops. It tells the
+  human why, and suggests the exact command with a reason. The human
+  decides and runs it.
+- Accept only a row that gates. Other rows do not block, so they need no
+  entry.
+- Use the narrow command that ripwire prints, or
+  `ripwire . --quality-ack="REASON" --ack-only=KIND`. Without `--ack-only`,
+  ripwire accepts every open row at once with one reason, so do not use
+  that form.
 - The reason MUST be at least 30 characters and MUST name where the
-  decision is recorded: a limit (`L5`), an issue (`#12` or a URL), or a file
-  (`docs/`, `goals/`, `SPEC.md`, `ROADMAP.md`, `AGENTS.md`).
-- `just lint` checks every row added since `main`, so a row added another
-  way also fails.
+  decision is recorded: an issue (`#12` or a URL), or a file (`docs/`,
+  `goals/`, `ROADMAP.md`, `AGENTS.md`).
 - Copy each new row into the PR description. A human reviewer approves
   each one.
-- `just lint` does not check generated code or the CI workflow YAML
-  (`.github/workflows/`), so they need no rows.
-
-## Generated code
-
-`internal/wire/fsrelay_generated.go` comes from `just flatc`. Ripwire has no
-setting to skip a committed file, so each command must skip it:
-
-- `just lint` and `just complexity` skip it already.
-- Navigation shows it. That is useful when you need a FlatBuffers accessor.
-  To leave it out, add `--exclude=_generated.go`, for example
-  `ripwire . --for="<task>" --format=lines --exclude=_generated.go`.
-- You MUST NOT edit it. Change `internal/wire/fsrelay.fbs`, then run
-  `just flatc`.
-
-```bash
-just ack short-horizon-churn internal/local/resolve.go \
-  "L5: one public step rule replaces the distinct-prefix rule (docs/limits.md)"
-```
 
 ## Code quality
 
 | Question | Command |
 |---|---|
 | Where do bugs likely hide? | `ripwire . --hotspots --legend=dict` |
-| Which functions are most complex? | `ripwire . --graph-query='ccx(kind(all,fn),15)' --legend=dict` (or `just complexity <package>`) |
+| Which functions are most complex? | `ripwire . --graph-query='ccx(kind(all,fn),15)' --legend=dict` |
 | Which complex code has no test? | `ripwire . --metrics --legend=dict --top-k=2000` |
 | A full quality report (no gate) | `ripwire . --quality-panel=default --legend=dict` |
 | Delta Maintainability Model score for a diff | `ripwire . --dmm=BASE..HEAD --legend=dict` (or `--dmm=BASE..` / `--dmm`) |
@@ -274,5 +252,5 @@ size: use it to choose where to look, not as a verdict.
 - `.pyi` stub `dead-code`, Python mixin `self.` overrides, and
   `short-horizon-churn` on review fixes are tracked upstream in
   https://github.com/redhat-et/ripwire/issues/1064.
-- Ripwire shows structure. It does not replace `just check` or
-  `just verify`.
+- Ripwire shows structure. It does not replace `just check`, `just lint`,
+  or `just test`.
