@@ -1,21 +1,36 @@
-# Goal: Support lexicographical ordering <, <=, >, >= on list, tuple, and bytes
+# Goal: Order lists, tuples, and bytes with `<`, `<=`, `>`, `>=`, `sorted`, `min`, and `max`
 
 ## Goal Description
-Implement item-by-item lexicographical comparisons (<, <=, >, >=) on lists, tuples, and bytes matching CPython.
+Compare lists, tuples, and bytes item by item, as CPython does, for typed and
+`object` values. Use the same order in `sorted`, `list.sort`, `min`, and
+`max`, for items and for the results of `key=`. Then
+`sorted([(2, "b"), (1, "a")])`, `sorted(d.items())`, and
+`sorted(ws, key=lambda w: (-len(w), w))` work.
+
+`sorted` also accepts `bool` and `object` items. Two `str` compare by code
+point, so an emoji comes after `"\uFFFF"`.
+
+This goal needs the exact number rules of `object-number-equality`. Do not
+run it at the same time as `collection-pop-and-views` or `async-pool`.
 
 ## Dependencies & Execution Order
-- **Mode**: Independent (disjoint, parallelizable)
-- **Depends On**: none
-- **Sequence**: 45
+- **Mode**: Dependent (requires prerequisite goals)
+- **Depends On**: object-number-equality
+- **Sequence**: 46
 - **Shape**: ship
 - **Tier**: roadmap
 - **Memory Protocol**: required
 
 ## Files to Touch
 - Py2APK/compiler_j/compare.py
+- Py2APK/compiler_j/collections.py
+- Py2APK/compiler_j/lambdas.py
 - Py2APK/stdlib/py2apk.py
+- Py2APK/stdlib_cache.py
 - tests/idioms/sequence_ordering.py
 - tests/test_cli_compile_compare.py
+- tests/test_cli_compile_collections.py
+- tests/test_cli_compile_lambda.py
 - docs/covered.md
 - docs/not-covered.md
 
