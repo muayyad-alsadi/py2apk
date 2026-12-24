@@ -28,11 +28,20 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 31
-- 🟡 **Ready to Execute (Pending)**: 3 (3 independent ⚡, 0 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
+- 🔵 **In Progress (Claimed)**: 1
 - ⛔ **Blocked on Prerequisites**: 5
-- 🟢 **Implemented**: 23 (8 verified 📜, 15 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 23 (0 verified 📜, 23 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 28 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
 - 📋 **Execution Tasks Progress**: 429/589 completed (72%)
+
+---
+
+## 🔵 In Progress (Claimed Goals)
+
+| Goal Package | Tier | Mode | Agent | Status & Note | Started |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| [`object-number-equality`](object-number-equality/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@agent` | in progress | 2026-12-24 22:16Z |
 
 ---
 
@@ -41,7 +50,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | [`async-pool`](async-pool/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#21)` | - | A fast async pool: ready threads, a ceiling, no deadlock — Apps made with Py2APK must be fast on a small phone. Now each `async def` call t... | `/goal goals/async-pool/goal.md` |
-| [`object-number-equality`](object-number-equality/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#45)` | - | Compare boxed numbers by exact value, and stop the wraparound of literal `**` and `<<` — Make `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `index`, `remove`, and the keys of ... | `/goal goals/object-number-equality/goal.md` |
 | [`collection-pop-and-views`](collection-pop-and-views/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#47)` | - | Support `dict.popitem()`, `set.pop()`, and set operations on `dict.keys()` — Add `dict.popitem()` and `set.pop()`, and make `d.keys()` a full set operand: `|... | `/goal goals/collection-pop-and-views/goal.md` |
 | [`sequence-ordering`](sequence-ordering/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#46)` | Prereqs: object-number-equality | Order lists, tuples, and bytes with `<`, `<=`, `>`, `>=`, `sorted`, `min`, and `max` — Compare lists, tuples, and bytes item by item, as CPython does, for typed and `o... | `/goal goals/sequence-ordering/goal.md` |
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#48)` | Prereqs: object-number-equality, sequence-ordering, collection-pop-and-views | Close the small gaps between the compiler and CPython in one pass — One goal for all gaps that the reviews of 2026-12-25 found, and that do not fit ... | `/goal goals/compiler-gaps/goal.md` |
@@ -59,16 +67,16 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `72bb133` |
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
-| [`math-special-floats`](math-special-floats/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
-| [`print-eval-order`](print-eval-order/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
+| [`math-special-floats`](math-special-floats/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
+| [`print-eval-order`](print-eval-order/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`try-loop-local-reset`](try-loop-local-reset/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
-| [`builtin-next`](builtin-next/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
+| [`builtin-next`](builtin-next/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`list-iadd-inplace`](list-iadd-inplace/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
-| [`set-comparisons`](set-comparisons/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
+| [`set-comparisons`](set-comparisons/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`dict-merge-op`](dict-merge-op/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
-| [`chained-list-assign`](chained-list-assign/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
-| [`list-param-alias`](list-param-alias/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
-| [`dynamic-format-spec`](dynamic-format-spec/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
+| [`chained-list-assign`](chained-list-assign/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
+| [`list-param-alias`](list-param-alias/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
+| [`dynamic-format-spec`](dynamic-format-spec/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`closures`](closures/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `fb9dc00` |
 | [`call-forms`](call-forms/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`text-formats`](text-formats/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c164c0c` |
@@ -76,5 +84,5 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ae972e3` |
 | [`generator-close`](generator-close/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`async-with`](async-with/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d13c7a4` |
-| [`keyerror-message`](keyerror-message/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `b12cdbb` |
+| [`keyerror-message`](keyerror-message/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`const-format-templates`](const-format-templates/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |

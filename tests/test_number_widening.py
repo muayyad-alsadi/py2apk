@@ -235,6 +235,31 @@ class OverloadTests(unittest.TestCase):
             _ = _java_call("b.set(i, i)", methods)
 
 
+class LongArithmeticTests(unittest.TestCase):
+    def test_a_long_place_computes_int_arithmetic_in_64_bits(self) -> None:
+        source = (
+            "def run(n: int) -> long:\n"
+            "    whole = n * n\n"
+            "    held: long = {text}\n"
+            "    return held\n"
+        )
+        cases = (
+            ("n * n + n", ("lmul", "ladd"), ("imul", "iadd")),
+            ("-(n - 1)", ("lsub", "lneg"), ("isub", "ineg")),
+            ("~(n << 3)", ("lshl", "lxor"), ("ishl", "ixor")),
+            ("n ** 3", ("int_pow",), ("l2i",)),
+        )
+        for text, wide, narrow in cases:
+            with self.subTest(text=text):
+                body = _compiled_place(source.format(text=text))["Host.j"]
+                self.assertIn("imul", body.split("istore", 1)[0])
+                body = body.split("istore", 1)[1]
+                for opcode in wide:
+                    self.assertIn(opcode, body)
+                for opcode in narrow:
+                    self.assertNotIn(opcode, body)
+
+
 class NoMatchMessageTests(unittest.TestCase):
     def test_names_the_argument_types_and_what_is_accepted(self) -> None:
         init = ("demo/Builder", "<init>", "FF", "V", 0, "invokespecial", "")

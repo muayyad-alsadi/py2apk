@@ -12,6 +12,7 @@ from collections.abc import Mapping
 
 _UNFOLDABLE = object()
 _MAX_FOLD_SHIFT = 64
+_MAX_FOLD_BITS = 1000
 _MAX_FOLD_REPEAT = 10_000
 
 
@@ -62,7 +63,8 @@ def _eval_unary(op: ast.unaryop, value: object) -> object:
 
 def _eval_int_binop(op: ast.operator, left: int, right: int) -> object:
     if isinstance(op, ast.LShift):
-        return left << right if 0 <= right <= _MAX_FOLD_SHIFT else _UNFOLDABLE
+        fits = 0 <= right <= _MAX_FOLD_BITS - left.bit_length()
+        return left << right if fits else _UNFOLDABLE
     if isinstance(op, ast.RShift):
         return left >> right if 0 <= right <= _MAX_FOLD_SHIFT else _UNFOLDABLE
     if isinstance(op, ast.BitOr):
@@ -72,6 +74,16 @@ def _eval_int_binop(op: ast.operator, left: int, right: int) -> object:
     if isinstance(op, ast.BitAnd):
         return left & right
     return _UNFOLDABLE
+
+
+def _eval_power(left: int | float, right: int | float) -> object:
+    if not isinstance(right, int) or right < 0:
+        return _UNFOLDABLE
+    if isinstance(left, int):
+        small = left.bit_length() * right <= _MAX_FOLD_BITS
+    else:
+        small = right <= _MAX_FOLD_SHIFT
+    return left**right if small else _UNFOLDABLE
 
 
 def _eval_num_binop(
@@ -86,9 +98,7 @@ def _eval_num_binop(
     if isinstance(op, ast.Mod):
         return left % right if right != 0 else _UNFOLDABLE
     if isinstance(op, ast.Pow):
-        if isinstance(right, int) and 0 <= right <= _MAX_FOLD_SHIFT:
-            return left**right
-        return _UNFOLDABLE
+        return _eval_power(left, right)
     if isinstance(left, int) and isinstance(right, int):
         return _eval_int_binop(op, left, right)
     return _UNFOLDABLE
@@ -304,13 +314,42 @@ def _fold_function_defaults(
             node.args.kw_defaults[index] = folded
 
 
-def normalize_signatures(tree: ast.Module) -> ast.Module:
-    """Normalize function signatures in ``tree`` before type inference.
+class _FoldWidePowers(ast.NodeTransformer):
+    """Replace int arithmetic on literals that has ``**`` or ``<<``.
 
-    Folds constant default expressions (module constant names, constant
-    arithmetic, and literal tuples) in place. Idempotent and safe to run in
-    ``_read_tree`` without Pass 2.
+    The JVM computes it in 32 bits, so ``2 ** 40`` gives 0 there. The type of
+    the result, ``int`` or ``long``, comes from its value.
     """
+
+    def _fold(self, node: ast.expr) -> ast.AST:
+        parts = list(ast.walk(node))
+        if any(
+            isinstance(part, ast.BinOp) and isinstance(part.op, ast.Pow | ast.LShift)
+            for part in parts
+        ):
+            value = _eval_constant(node)
+            if isinstance(value, int) and not any(
+                isinstance(part, ast.Constant) and not isinstance(part.value, int)
+                for part in parts
+            ):
+                return ast.copy_location(ast.Constant(value), node)
+        return self.generic_visit(node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        return self._fold(node)
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+        return self._fold(node)
+
+
+def normalize_signatures(tree: ast.Module) -> ast.Module:
+    """Normalize literal powers and function signatures before type inference.
+
+    Folds literal ``**`` and ``<<``, and constant default expressions (module
+    constant names, constant arithmetic, and literal tuples) in place.
+    Idempotent and safe to run in ``_read_tree`` without Pass 2.
+    """
+    _ = _FoldWidePowers().visit(tree)
     constants = collect_module_constants(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):

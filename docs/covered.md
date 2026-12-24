@@ -44,6 +44,9 @@ def main(args: list[str]) -> None:
   object without them is true when it is not `None`.
 - `items[-1]` counts from the end, for a list, a tuple, a `str`, and `bytes`.
 - `==` compares lists, dicts, sets, tuples, and dataclasses by value.
+- Numbers compare by exact value, also in an `object`, in `T | None`, in a
+  container, and as a key: `1 == 1.0 == True`, `[1] == [1.0]`,
+  `{1: "a"}[1.0]`, and `{1, 1.0}` has one item in a `set[object]`.
 - A list, a dict, or a set can mix types. An item with a mixed type is an
   `object`, as is a value from `json.loads`. Its methods, its operators, and
   its items work at run time. `isinstance` gives it a type, and so does a
@@ -168,6 +171,11 @@ only when the loop ends without `break`. `a + b`, `a - b`, `a * b`,
 `float`. `/` is true division and returns `float`, including `count / 2`.
 `//` and `%` round down, as in Python, also for negative numbers. `a ** b`
 compiles too. `a, b = b, a + b` evaluates the right side first.
+
+`**` and `<<` on literals have the type of the result. `2 ** 3` is an `int`,
+and `2 ** 40` is a `long`. A result of more than 64 bits is a compile error.
+In a place that holds a `long`, int arithmetic runs in 64 bits, so
+`area: long = width * height` does not wrap around.
 
 `|`, `&`, `^`, `~`, `<<`, and `>>` compile on `int`.
 
@@ -790,11 +798,26 @@ def requestLocation(self) -> None:
 ```
 
 `==` and `!=` compare numbers and objects. `int` and `bool` use
-`if_icmp`. `long`, `float`, and `double` widen to one width and then
-compare. Two objects use a null-safe `equals`: a null left side is equal
-only when the right side is null, and otherwise the call is
-`Object.equals`. Two lists use `Arrays.equals`. `x == 1` and `1 == x` both
-push the constant first. `name == "a"` and `"a" == name` are both
+`if_icmp`. Other numbers widen to one width that holds both, and then
+compare. An `int` and a `float` compare as `double`. A `long` beside a
+`float` or a `double` uses `py2apk.whole_order`, because a `double` cannot
+hold each `long`.
+
+Two references use `py2apk.same` when Java `equals` can give a wrong result:
+for an `object`, for different number types, for `float` and `double` items,
+and for dicts. It compares numbers by exact value, and containers item by
+item. Other references use a null-safe `Object.equals`: a null left side is
+equal only when the right side is null. Two `list[int]` or `list[str]` use
+`Arrays.equals`.
+
+Java gives `1` and `1.0` different hashes. So a lookup in a dict or a set
+calls `py2apk.find_key` first when the key is an `object`, or a number of
+another type than the keys. It returns the form that the container holds. An
+insert does the same when the key type is `object`. All other lookups call
+Java directly.
+
+`x == 1` and `1 == x` both push the constant first. `name == "a"` and
+`"a" == name` are both
 `"a".equals(name)`. The constant is never null, so there is no test for null.
 `x == None` is `x is None`.
 

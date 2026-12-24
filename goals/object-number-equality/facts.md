@@ -90,3 +90,4 @@
 
 ## Git Pin Points
 - goal created: `d4331db`
+- goal claimed: `0ac6c66`

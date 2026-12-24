@@ -8,6 +8,54 @@ from _compile_helpers import (
 
 from Py2APK.compiler_j import JasminCompilerError
 
+_SAME = "py2apk/same(Ljava/lang/Object;Ljava/lang/Object;)Z"
+
+
+def _test_body(parameters: str, test: str) -> str:
+    source = f"def run({parameters}) -> bool:\n    return {test}\n"
+    return _compiled_class(source, collections=True)
+
+
+class NumberEqualityTests(unittest.TestCase):
+    def test_uses_same_only_when_java_equals_is_wrong(self) -> None:
+        cases = (
+            ("a: object, b: object", "a == b", True),
+            ("a: object, b: int", "a != b", True),
+            ("a: int | None, b: float", "a == b", True),
+            ("a: float | None, b: float | None", "a == b", True),
+            ("a: list[int], b: list[float]", "a == b", True),
+            ("a: list[float], b: list[float]", "a == b", True),
+            ("a: set[int], b: set[float]", "a == b", True),
+            ("a: object, b: object", "a == b == 1", True),
+            ("a: int, b: int", "a == b", False),
+            ("a: str, b: str", "a == b", False),
+            ("a: int | None, b: int", "a == b", False),
+            ("a: list[int], b: list[int]", "a == b", False),
+            ("a: set[str], b: set[str]", "a == b", False),
+        )
+        for parameters, test, wanted in cases:
+            with self.subTest(parameters=parameters, test=test):
+                self.assertEqual(_SAME in _test_body(parameters, test), wanted)
+
+    def _check_long_order(self, test: str, helper: str, jump: str) -> None:
+        body = _test_body("a: long, b: double", test)
+        self.assertIn(f"invokestatic py2apk/{helper}\n    {jump} ", body)
+        self.assertNotIn("l2d", body)
+
+    def test_a_long_never_becomes_a_double(self) -> None:
+        self._check_long_order("a == b", "whole_order(JD)I", "ifne")
+        self._check_long_order("b == a", "real_order(DJ)I", "ifne")
+        self._check_long_order("a < b", "whole_order(JD)I", "ifge")
+        self._check_long_order("a <= b", "whole_order(JD)I", "ifgt")
+        self._check_long_order("a > b", "real_order(DJ)I", "ifge")
+        self._check_long_order("a >= b", "real_order(DJ)I", "ifgt")
+
+    def test_an_int_and_a_float_compare_as_double(self) -> None:
+        body = _test_body("a: int, b: float", "a < b")
+        self.assertIn("i2d", body)
+        self.assertIn("dcmpg", body)
+        self.assertIn("fcmpl", _test_body("a: int, b: float", "b > 0"))
+
 
 class AliasLoweringTests(unittest.TestCase):
     def test_lowers_identity_checks(self) -> None:

@@ -32,7 +32,10 @@ from Py2APK.compiler_j.types import (
     _internal_name,
     _list_element,
     _literal_int,
+    _numeric,
     _optional_descriptor,
+    _unboxed,
+    _wide_literal,
 )
 
 _MAP = "java/util/Map"
@@ -54,9 +57,10 @@ def _is_empty_kind(node: ast.expr, literal: type[ast.expr], name: str) -> bool:
 class _Method:
     """One container method: the Java call, its arguments, and its result.
 
-    An argument letter is ``x`` for an item, ``k`` and ``v`` for a key and a
-    value, ``i`` for int, ``s`` for str, ``b`` for bytes, and ``c`` for the
-    same container type. ``default`` is the text to push for a missing one.
+    An argument letter is ``x`` for a new item, ``k`` and ``v`` for a new key
+    and its value, ``f`` for an item or a key to find, ``i`` for int, ``s`` for
+    str, ``b`` for bytes, ``c`` for the same container type, and ``l`` for any
+    items. ``default`` is the text to push for a missing one.
     """
 
     call: str
@@ -74,9 +78,9 @@ _LIST_METHODS = {
     ("pop", 0): _Method(_helper("list_pop", _LIST + "I", _OBJECT), "", "x", "iconst_m1"),
     ("pop", 1): _Method(_helper("list_pop", _LIST + "I", _OBJECT), "i", "x"),
     ("insert", 2): _Method(_helper("list_insert", _LIST + "I" + _OBJECT, "V"), "ix"),
-    ("remove", 1): _Method(_helper("list_remove", _LIST + _OBJECT, "V"), "x"),
-    ("index", 1): _Method(_helper("list_index", _LIST + _OBJECT, "I"), "x", "I"),
-    ("count", 1): _Method(_helper("list_count", _LIST + _OBJECT, "I"), "x", "I"),
+    ("remove", 1): _Method(_helper("list_remove", _LIST + _OBJECT, "V"), "f"),
+    ("index", 1): _Method(_helper("list_index", _LIST + _OBJECT, "I"), "f", "I"),
+    ("count", 1): _Method(_helper("list_count", _LIST + _OBJECT, "I"), "f", "I"),
     ("clear", 0): _Method("invokevirtual java/util/ArrayList/clear()V"),
     ("reverse", 0): _Method("invokestatic java/util/Collections/reverse(Ljava/util/List;)V"),
     ("copy", 0): _Method(_helper("list_copy", _LIST, _LIST), "", "c"),
@@ -87,8 +91,8 @@ _SET = _HASH_SET
 _COLLECTION = "Ljava/util/Collection;"
 _SET_METHODS = {
     ("add", 1): _Method("invokevirtual java/util/HashSet/add(Ljava/lang/Object;)Z", "x", "pop"),
-    ("discard", 1): _Method("invokevirtual java/util/HashSet/remove(Ljava/lang/Object;)Z", "x", "pop"),
-    ("remove", 1): _Method(_helper("set_remove", _SET + _OBJECT, "V"), "x"),
+    ("discard", 1): _Method("invokevirtual java/util/HashSet/remove(Ljava/lang/Object;)Z", "f", "pop"),
+    ("remove", 1): _Method(_helper("set_remove", _SET + _OBJECT, "V"), "f"),
     ("clear", 0): _Method("invokevirtual java/util/HashSet/clear()V"),
     ("copy", 0): _Method(_helper("set_copy", _SET, _SET), "", "c"),
     ("union", 1): _Method(_helper("set_union", _SET + _SET, _SET), "c", "c"),
@@ -105,10 +109,10 @@ _SET_METHODS = {
 }
 _DICT = "Ljava/util/Map;"
 _DICT_METHODS = {
-    ("get", 1): _Method(f"invokeinterface {_MAP}/get({_OBJECT}){_OBJECT} 2", "k", "?"),
-    ("get", 2): _Method(_helper("dict_get", _DICT + _OBJECT + _OBJECT, _OBJECT), "kd", "d"),
-    ("pop", 1): _Method(_helper("dict_pop", _DICT + _OBJECT, _OBJECT), "k", "v"),
-    ("pop", 2): _Method(_helper("dict_take", _DICT + _OBJECT + _OBJECT, _OBJECT), "kd", "d"),
+    ("get", 1): _Method(f"invokeinterface {_MAP}/get({_OBJECT}){_OBJECT} 2", "f", "?"),
+    ("get", 2): _Method(_helper("dict_get", _DICT + _OBJECT + _OBJECT, _OBJECT), "fd", "d"),
+    ("pop", 1): _Method(_helper("dict_pop", _DICT + _OBJECT, _OBJECT), "f", "v"),
+    ("pop", 2): _Method(_helper("dict_take", _DICT + _OBJECT + _OBJECT, _OBJECT), "fd", "d"),
     ("setdefault", 2): _Method(_helper("dict_setdefault", _DICT + _OBJECT + _OBJECT, _OBJECT), "kv", "v"),
     ("update", 1): _Method(f"invokeinterface {_MAP}/putAll({_DICT})V 2", "c"),
     ("clear", 0): _Method(f"invokeinterface {_MAP}/clear()V 1"),
@@ -371,13 +375,19 @@ class _ContainersMixin(_CompilerBase):
             "b": "[B",
             "c": receiver,
         }
+        held, hashed = self._held_by(receiver)
         for letter, argument in zip(method.arguments, arguments, strict=True):
+            if letter == "f":
+                self._emit_lookup(argument, held, hashed=hashed)
+                continue
             if letter == "l":
                 self._emit_collection(argument, receiver)
-                continue
-            self._emit_as(argument, kinds[letter])
+            else:
+                self._emit_as(argument, kinds[letter])
             if letter in "xkvd":
                 self._box(kinds[letter])
+            if hashed and held == _OBJECT:
+                self._emit_held_form(letter, argument, receiver)
         if method.default:
             self._instruction(method.default)
         self._instruction(method.call)
@@ -385,6 +395,63 @@ class _ContainersMixin(_CompilerBase):
             self._instruction("pop")
         elif method.result in {"x", "k", "v", "d", "?"}:
             self._restore(result)
+
+    def _held_by(self, receiver: str) -> tuple[str, bool]:
+        """Return the type of the items or keys, and whether Java hashes them."""
+        if self._is_map(receiver):
+            return _map_items(receiver)[0], True
+        return self._item_of(receiver), receiver == _HASH_SET
+
+    def _emit_held_form(self, letter: str, argument: ast.expr, receiver: str) -> None:
+        """Give the new keys on the stack the forms that ``receiver`` holds."""
+        if letter in "xk":
+            self._emit_find_key(self._type_of(argument))
+        elif letter in "lc":
+            self._emit_align(receiver)
+
+    def _emit_find_key(self, actual: str) -> None:
+        """Change the key on the stack to the form that the dict or set below holds.
+
+        Java gives ``1`` and ``1.0`` different hashes, and Python one hash. A
+        key of a type ``actual`` that is never a number stays as it is.
+        """
+        if actual != _OBJECT and not _numeric(_unboxed(actual)):
+            return
+        self._instruction("dup2")
+        self._instruction(_helper("find_key", _OBJECT + _OBJECT, _OBJECT))
+        self._instruction("swap")
+        self._instruction("pop")
+
+    def _emit_align(self, container: str) -> None:
+        """Give the keys on the stack the forms that the dict or set below holds."""
+        self._instruction("dup2")
+        if self._is_map(container):
+            self._instruction(_helper("align_dict", _OBJECT + _DICT, _LINKED_HASH_MAP))
+        else:
+            self._instruction(_helper("align_set", _OBJECT + _COLLECTION, _SET))
+        self._instruction("swap")
+        self._instruction("pop")
+
+    def _emit_lookup(self, node: ast.expr, held: str, *, hashed: bool) -> None:
+        """Push the item or the key ``node``, to find it among ``held`` values."""
+        if self._direct_key(node, held):
+            self._emit_as(node, held)
+            self._box(held)
+            return
+        self._emit_as(node, _OBJECT)
+        if hashed:
+            self._emit_find_key(self._type_of(node))
+
+    def _direct_key(self, node: ast.expr, held: str) -> bool:
+        """Return whether ``node`` has the Java type of the ``held`` values."""
+        actual = self._type_of(node)
+        if _OBJECT in {actual, held}:
+            return False
+        source, target = _unboxed(actual), _unboxed(held)
+        if source == target or not (_numeric(source) and _numeric(target)):
+            return True
+        exact = source == "I" and target in {"J", "D"}
+        return exact or _wide_literal(node, target) is not None
 
     def _restore(self, descriptor: str) -> None:
         """Change the ``Object`` on the stack to ``descriptor``."""
@@ -483,8 +550,7 @@ class _ContainersMixin(_CompilerBase):
             self._instruction(_helper("item", _OBJECT + _OBJECT, _OBJECT))
             return _OBJECT
         key = _map_items(container)[0]
-        self._emit_as(node.slice, key)
-        self._box(key)
+        self._emit_lookup(node.slice, key, hashed=True)
         self._instruction(_helper("dict_item", _DICT + _OBJECT, _OBJECT))
         self._restore(result)
         return result
@@ -515,6 +581,8 @@ class _ContainersMixin(_CompilerBase):
         _ = self._expression(target.value)
         self._emit_as(target.slice, key)
         self._box(key)
+        if key == _OBJECT:
+            self._emit_find_key(self._type_of(target.slice))
         self._load_local(held)
         self._box(item)
         self._instruction(
@@ -695,6 +763,9 @@ class _ContainersMixin(_CompilerBase):
             if emit:
                 _ = self._expression(node.left)
                 _ = self._expression(node.right)
+                items = (self._item_of(left), self._item_of(right))
+                if _OBJECT in items or items[0] != items[1]:
+                    self._emit_align(left)
                 self._instruction(_helper(f"set_{name}", _SET + _SET, _SET))
             return left
         element = None if left == "[B" else self._sequence_element(left)
@@ -799,6 +870,8 @@ class _ContainersMixin(_CompilerBase):
             for operand in operands:
                 self._instruction("dup")
                 _ = self._expression(operand)
+                if key_type == _OBJECT:
+                    self._emit_align(_LINKED_HASH_MAP)
                 self._instruction(
                     "invokevirtual java/util/LinkedHashMap/putAll(Ljava/util/Map;)V"
                 )

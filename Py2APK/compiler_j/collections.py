@@ -910,6 +910,8 @@ class _CollectionsMixin(_CompilerBase):
             self._instruction("dup")
             self._emit_as(item, element)
             self._box(element)
+            if owner == _HASH_SET_OWNER and element == _OBJECT:
+                self._emit_find_key(self._type_of(item))
             self._invoke(add, "add")
             self._instruction("pop")
 
@@ -967,12 +969,16 @@ class _CollectionsMixin(_CompilerBase):
             self._instruction("dup")
             if key is None:
                 _ = self._expression(value)
+                if key_type == _OBJECT:
+                    self._emit_align(_LINKED_HASH_MAP)
                 self._instruction(
                     f"invokevirtual {_LINKED_HASH_MAP_OWNER}/putAll(Ljava/util/Map;)V"
                 )
                 continue
             self._emit_as(key, key_type)
             self._box(key_type)
+            if key_type == _OBJECT:
+                self._emit_find_key(self._type_of(key))
             self._emit_as(value, value_type)
             self._box(value_type)
             self._invoke(put, "put")

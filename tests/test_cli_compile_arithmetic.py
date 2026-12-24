@@ -128,6 +128,29 @@ class ArithmeticLoweringTests(unittest.TestCase):
         self.assertNotIn("Math/floor", body)
         self.assertNotIn("fdiv", body)
 
+    def test_literal_power_and_shift_take_the_type_of_the_result(self) -> None:
+        pushed = {
+            "2 ** 3": "bipush 8",
+            "2 ** 31 - 1": "ldc 2147483647",
+            "2 ** 31": "ldc2_w 2147483648",
+            "1 << 40": "ldc2_w 1099511627776",
+            "-(2 ** 63)": "ldc2_w -9223372036854775808",
+        }
+        lines = [f"        x{at} = {text}" for at, text in enumerate(pushed)]
+        source = "\n".join(("class Host:", "    def run(self) -> None:", *lines, ""))
+        body = _method(_compiled_class(source), "run").splitlines()
+        found = [line.strip() for line in body if "push" in line or "ldc" in line]
+        self.assertEqual(found, list(pushed.values()))
+
+    def test_rejects_an_int_above_64_bits(self) -> None:
+        for text in ("2 ** 63", "2 ** 100", "2 ** 5000", "1 << 63", "1 << 5000"):
+            source = f"class Host:\n    def run(self) -> None:\n        x = {text}\n"
+            with (
+                self.subTest(text=text),
+                self.assertRaisesRegex(JasminCompilerError, "does not fit in 64 bits"),
+            ):
+                _ = _compiled_class(source)
+
     def test_rejects_non_numeric_binop(self) -> None:
         with self.assertRaises(JasminCompilerError) as raised:
             _ = _compiled_class(

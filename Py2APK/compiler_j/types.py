@@ -123,7 +123,7 @@ _DATACLASS_DECORATOR = "dataclasses/dataclass"
 
 _DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "D", "Z"})
 
-_MODULE_CONSTANT_TYPES = frozenset({_STRING, "I", "F", "D", "Z", "[B"})
+_MODULE_CONSTANT_TYPES = frozenset({_STRING, "I", "J", "F", "D", "Z", "[B"})
 
 _JSON_MODULE = "json"
 
@@ -757,6 +757,10 @@ def _fits_int(value: int) -> bool:
     return -(2**31) <= value < 2**31
 
 
+def _fits_long(value: int) -> bool:
+    return -(2**63) <= value < 2**63
+
+
 def _negated_literal(node: ast.expr) -> ast.Constant | None:
     """Return the constant ``-n`` for the literal ``-n``."""
     if not isinstance(node, ast.UnaryOp) or not isinstance(node.op, ast.USub):
@@ -777,7 +781,7 @@ def _wide_literal(node: ast.expr, wanted: str) -> str | None:
     node = _negated_literal(node) or node
     if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
         return None
-    if wanted == "J" and isinstance(node.value, int):
+    if wanted == "J" and isinstance(node.value, int) and _fits_long(node.value):
         return str(node.value)
     if wanted == "D" and isinstance(node.value, int | float):
         value = float(node.value)

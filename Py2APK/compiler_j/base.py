@@ -40,6 +40,7 @@ from Py2APK.compiler_j.types import (
     _converts_box,
     _descriptor,
     _fits_int,
+    _fits_long,
     _float_text,
     _function_type,
     _internal_name,
@@ -446,6 +447,8 @@ class _CompilerCore:
             self._instruction("iconst_1" if value else "iconst_0")
             return "Z"
         if isinstance(value, int):
+            if not _fits_long(value):
+                raise self.error(node, "this int does not fit in 64 bits")
             if not _fits_int(value):
                 self._instruction(f"ldc2_w {value}")
                 return "J"
@@ -699,12 +702,7 @@ class _CompilerCore:
             return placed
         if isinstance(node, ast.BoolOp) and wanted == "Z":
             return self._condition_as_bool(node)
-        literal = _wide_literal(node, wanted)
-        if literal is not None:
-            if wanted == "D":
-                self._emit_float_const(float(literal), "D")
-            else:
-                self._instruction(f"ldc2_w {literal}")
+        if self._wide_number(node, wanted):
             return wanted
         actual = self._widen(self._expression_expected(node, wanted), wanted)
         if wanted == _OBJECT and actual in _BOX_METHODS:
@@ -713,6 +711,20 @@ class _CompilerCore:
         if actual == _OBJECT and wanted not in {_OBJECT, "V"}:
             return self._from_object(wanted)
         return self._fit_list(node, actual, wanted)
+
+    def _wide_number(self, node: ast.expr, wanted: str) -> bool:
+        """Emit a literal or int arithmetic with 64 bits, if ``wanted`` has them."""
+        literal = _wide_literal(node, wanted)
+        if literal is None:
+            if _unboxed(wanted) != "J" or not self._long_arithmetic(node):
+                return False
+            _ = self._widen("J", wanted)
+            return True
+        if wanted == "D":
+            self._emit_float_const(float(literal), "D")
+        else:
+            self._instruction(f"ldc2_w {literal}")
+        return True
 
     def _fit_list(self, node: ast.AST, actual: str, wanted: str) -> str:
         """Change the list on the stack between ``ArrayList`` and an array."""
@@ -1288,6 +1300,12 @@ class _CompilerCore:
     def _item_of(self, receiver: str) -> str:
         raise NotImplementedError(receiver)
 
+    def _emit_find_key(self, actual: str) -> None:
+        raise NotImplementedError(actual)
+
+    def _emit_align(self, container: str) -> None:
+        raise NotImplementedError(container)
+
     def _special_item(self, node: ast.Subscript) -> str | None:
         raise NotImplementedError(node)
 
@@ -1457,6 +1475,9 @@ class _CompilerCore:
 
     def _fit_conditional(self, node: ast.expr, result: str) -> None:
         raise NotImplementedError((node, result))
+
+    def _long_arithmetic(self, node: ast.expr) -> bool:
+        raise NotImplementedError(node)
 
     def _condition_as_bool(self, node: ast.expr) -> str:
         raise NotImplementedError(node)

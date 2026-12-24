@@ -30,7 +30,17 @@ password)`, and a streamed download to a file.
 
 These forms compile, but the result is not the same. Read this list first.
 
-- An `int` has 32 bits. `2 ** 40` wraps around, and gives no error.
+- An `int` has 32 bits. `n * n` and `2 ** n` with `int` names wrap around, and
+  give no error. Use a place of type `long`, as in `area: long = n * n`. A
+  literal `2 ** 40` is a `long`.
+- An untyped `int` result of more than 64 bits wraps around too.
+- `n in [n]` is `False` when `n` is NaN. CPython finds the same object.
+- A lookup of `-0.0` does not find `0.0` in a `set[float]` or in a dict with
+  `float` keys, and `{0.0, -0.0}` has two items.
+- A name of type `float` and a name of type `double` compare the Java values,
+  so `0.1 == 0.1` can be `False` for them. As `object` values they are equal.
+- `{1} & {1.0}` keeps the item of the left set.
+- A list and a tuple with equal items are equal.
 - A `float` is the Java `float`, with about 7 digits. Write `double` as the
   type when you need more.
 - A name or a field keeps one number type. An `int` that goes to a `float`

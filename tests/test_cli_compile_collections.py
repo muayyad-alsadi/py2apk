@@ -15,6 +15,32 @@ from Py2APK.compiler_j import JasminCompilerError, compile_py2j
 from Py2APK.jar_index import JarCatalog
 
 
+class NumberKeyTests(unittest.TestCase):
+    def test_finds_the_form_of_a_key_only_when_types_can_differ(self) -> None:
+        cases = (
+            ("d: dict[object, int], k: object", "d[k]", True),
+            ("d: dict[object, int], k: object", "d.get(k)", True),
+            ("d: dict[int, int], k: float", "d.get(k)", True),
+            ("d: dict[int, int], k: object", "k in d", True),
+            ("d: set[int], k: float", "k in d", True),
+            ("d: set[object], k: int", "d.add(k)", True),
+            ("d: dict[object, int], k: object", "{k: 1, **d}", True),
+            ("d: dict[object, int], k: str", "d[k]", False),
+            ("d: dict[int, int], k: int", "d[k]", False),
+            ("d: dict[str, int], k: str", "d.get(k, 0)", False),
+            ("d: set[int], k: int", "k in d", False),
+            ("d: set[int], k: int", "d.add(k)", False),
+            ("d: dict[double, int], k: int", "d[k]", False),
+        )
+        for parameters, text, wanted in cases:
+            with self.subTest(parameters=parameters, text=text):
+                source = f"def run({parameters}) -> None:\n    print({text})\n"
+                if ".add(" in text:
+                    source = source.replace(f"print({text})", text)
+                body = _compiled_class(source, collections=True)
+                self.assertEqual("py2apk/find_key(" in body, wanted)
+
+
 class AliasLoweringTests(unittest.TestCase):
     def test_lowers_lists_and_maps(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

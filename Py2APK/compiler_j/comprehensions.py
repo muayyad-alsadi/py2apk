@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
-from Py2APK.compiler_j.generic import _items_of, _tuple_items
+from Py2APK.compiler_j.generic import _items_of, _map_items, _tuple_items
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _HASH_SET,
@@ -20,6 +20,8 @@ from Py2APK.compiler_j.types import (
     _internal_name,
     _jvm_descriptor,
     _list_element,
+    _numeric,
+    _unboxed,
 )
 
 _OBJECT = "Ljava/lang/Object;"
@@ -224,9 +226,12 @@ class _ComprehensionsMixin(_CompilerBase):
 
         def add_item() -> None:
             self._load_local(out)
-            for item, expected in zip(items, types, strict=True):
+            for index, (item, expected) in enumerate(zip(items, types, strict=True)):
                 self._emit_as(item, expected)
                 self._box(_jvm_descriptor(expected))
+                keyed = index == 0 and not isinstance(node, ast.ListComp)
+                if keyed and expected == _OBJECT:
+                    self._emit_find_key(self._type_of(item))
             self._instruction(f"invokevirtual {owner}/{add}")
             self._instruction("pop")
 
@@ -247,12 +252,18 @@ class _ComprehensionsMixin(_CompilerBase):
         if call is not None:
             _ = self._expression(call)
             return
-        test = self._container_test(self._type_of(right))
+        container = self._type_of(right)
+        test = self._container_test(container)
         held = self._hold_value(left)
         if test is not None:
             _ = self._expression(right)
             self._load_local(held.id)
             self._box(self.locals[held.id][1])
+            if self._converts_key(self.locals[held.id][1], container):
+                if self._is_hashed(container):
+                    self._emit_find_key(self.locals[held.id][1])
+                else:
+                    test = f"invokestatic py2apk/contains({_OBJECT}{_OBJECT})Z"
             self._instruction(test)
             return
         found = self._label("found")
@@ -271,6 +282,26 @@ class _ComprehensionsMixin(_CompilerBase):
         self._instruction(f"{found}:", indented=False)
         self._instruction("iconst_1")
         self._instruction(f"{done}:", indented=False)
+
+    def _is_hashed(self, descriptor: str) -> bool:
+        """Return whether a dict or a set finds its items by their hash."""
+        if descriptor == _HASH_SET or self._is_map(descriptor):
+            return True
+        return self._related(self._owner_of(descriptor), "java/util/Set", set())
+
+    def _converts_key(self, actual: str, container: str) -> bool:
+        """Return whether ``container`` can hold the number in another Java type."""
+        if container in {_OBJECT, _STRING}:
+            return False
+        wanted = (
+            _map_items(container)[0]
+            if self._is_map(container)
+            else self._item_of(container)
+        )
+        if _OBJECT in {actual, wanted}:
+            return True
+        kinds = (_unboxed(actual), _unboxed(wanted))
+        return kinds[0] != kinds[1] and all(map(_numeric, kinds))
 
     def _container_test(self, descriptor: str) -> str | None:
         """Return the Java call that tests ``in``. ``None`` means a loop."""

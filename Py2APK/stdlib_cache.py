@@ -281,7 +281,7 @@ _CONTAINER_METHODS = (
     *_rows("java/util/LinkedHashSet", "invokevirtual", f"addAll({_COLLECTION})Z"),
     *_rows("java/util/HashSet", "invokespecial", "<init>()V"),
     *_rows("java/util/HashSet", "invokevirtual", f"add({_ANY})Z size()I"),
-    *_rows("java/util/Set", "invokeinterface", f"size()I containsAll({_COLLECTION})Z"),
+    *_rows("java/util/Set", "invokeinterface", f"size()I contains({_ANY})Z"),
 )
 
 _TLS = "javax/net/ssl"
@@ -312,6 +312,7 @@ _NETWORK_METHODS = (
     *_rows("java/lang/ArithmeticException", "invokespecial", f"<init>({_STRING})V"),
     *_rows("java/lang/Math", "invokestatic", "floor(D)D pow(DD)D"),
     *_rows("java/lang/Number", "invokevirtual", "floatValue()F longValue()J"),
+    *_rows("java/lang/Double", "invokevirtual", "longValue()J"),
     *_rows("java/lang/Float", "invokevirtual", "floatValue()F"),
     *_rows("java/util/ArrayList", "invokevirtual", f"set(I{_ANY}){_ANY}"),
     *_rows("java/lang/Integer", "invokestatic", f"valueOf({_STRING})Ljava/lang/Integer;"),

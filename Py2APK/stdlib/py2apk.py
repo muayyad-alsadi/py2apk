@@ -298,10 +298,12 @@ def list_slice_assign(
 
 
 def list_index(items: ArrayList, value: Object) -> int:
-    found = items.indexOf(value)
-    if found < 0:
-        raise IllegalArgumentException(represent(value) + " is not in list")
-    return found
+    found = 0
+    while found < items.size():
+        if same(items.get(found), value):
+            return found
+        found += 1
+    raise IllegalArgumentException(represent(value) + " is not in list")
 
 
 def list_remove(items: ArrayList, value: Object) -> None:
@@ -414,7 +416,7 @@ def set_isdisjoint(left: HashSet, right: Collection) -> bool:
 
 def set_le(a: Object, b: Object) -> bool:
     if isinstance(a, Set) and isinstance(b, Set):
-        return a.size() <= b.size() and b.containsAll(a)
+        return a.size() <= b.size() and _has_all(b, a)
     if isinstance(a, Set) or isinstance(b, Set):
         raise ClassCastException("an order needs two sets")
     return order(a, b) <= 0
@@ -422,26 +424,77 @@ def set_le(a: Object, b: Object) -> bool:
 
 def set_lt(a: Object, b: Object) -> bool:
     if isinstance(a, Set) and isinstance(b, Set):
-        return a.size() < b.size() and b.containsAll(a)
+        return a.size() < b.size() and _has_all(b, a)
     if isinstance(a, Set) or isinstance(b, Set):
         raise ClassCastException("an order needs two sets")
     return order(a, b) < 0
 
 
 def set_ge(a: Object, b: Object) -> bool:
-    if isinstance(a, Set) and isinstance(b, Set):
-        return a.size() >= b.size() and a.containsAll(b)
-    if isinstance(a, Set) or isinstance(b, Set):
-        raise ClassCastException("an order needs two sets")
-    return order(a, b) >= 0
+    return set_le(b, a)
 
 
 def set_gt(a: Object, b: Object) -> bool:
-    if isinstance(a, Set) and isinstance(b, Set):
-        return a.size() > b.size() and a.containsAll(b)
-    if isinstance(a, Set) or isinstance(b, Set):
-        raise ClassCastException("an order needs two sets")
-    return order(a, b) > 0
+    return set_lt(b, a)
+
+
+def _has_all(items: Set, wanted: Set) -> bool:
+    return all(items.contains(find_key(items, value)) for value in wanted.toArray())
+
+
+def find_key(owner: Object, key: Object) -> Object:
+    """Return the form of the number ``key`` that a dict or a set holds.
+
+    Java gives ``1`` and ``1.0`` different hashes. The result is ``key`` when
+    ``owner`` does not hold the number, or when ``key`` is not a number.
+    """
+    if not _is_number(key):
+        return key
+    keys = owner.keySet() if isinstance(owner, Map) else cast(Set, owner)
+    if keys.contains(key):
+        return key
+    for form in _number_forms(_whole(key)).toArray():
+        if keys.contains(form) and _number_order(form, key) == 0:
+            return form
+    return key
+
+
+def _number_forms(number: Object) -> ArrayList:
+    """Return each Java number that can be equal to ``number``."""
+    found = ArrayList()
+    value = cast(Number, number)
+    near = value.doubleValue()
+    whole = value.longValue()
+    if -2147483648 <= whole <= 2147483647:
+        found.add(value.intValue())
+    found.add(whole)
+    found.add(near)
+    found.add(value.floatValue())
+    if isinstance(number, Float):
+        found.add(wide(number))
+    if whole == 0:
+        found.add(False)
+        found.add(double(-0.0))
+        found.add(-0.0)
+    if whole == 1:
+        found.add(True)
+    return found
+
+
+def align_set(owner: Object, items: Collection) -> HashSet:
+    """Return ``items`` as a set. A number has the form that ``owner`` holds."""
+    made = HashSet()
+    for value in items.toArray():
+        made.add(find_key(made, find_key(owner, value)))
+    return made
+
+
+def align_dict(owner: Object, items: Map) -> LinkedHashMap:
+    """Return ``items`` with the form of each number key that ``owner`` holds."""
+    made = LinkedHashMap()
+    for key in items.keySet().toArray():
+        made.put(find_key(made, find_key(owner, key)), items.get(key))
+    return made
 
 
 def dict_item(items: Map, key: Object) -> Object:
@@ -501,7 +554,7 @@ def is_array(value: Object) -> bool:
 def item(value: Object, key: Object) -> Object:
     """Return ``value[key]`` for a value that has no type at compile time."""
     if isinstance(value, Map):
-        return dict_item(value, key)
+        return dict_item(value, find_key(value, key))
     if not isinstance(key, Integer):
         raise ClassCastException("list indices must be integers")
     items = as_array(value)
@@ -707,10 +760,95 @@ def _whole(value: Object) -> Object:
 
 
 def order(left: Object, right: Object) -> int:
-    """Return a number below, equal to, or above zero for ``left`` and ``right``."""
+    """Return a number below, equal to, or above zero for ``left`` and ``right``.
+
+    NaN has no order. The result is then above zero, so test only ``< 0`` or
+    ``<= 0``, and change the sides for ``>`` and ``>=``.
+    """
     if isinstance(left, String) and isinstance(right, String):
         return left.compareTo(right)
-    return Double.compare(wide(_whole(left)), wide(_whole(right)))
+    return _number_order(left, right)
+
+
+def _is_number(value: Object) -> bool:
+    return isinstance(value, Number | Boolean)
+
+
+def _is_whole(value: Object) -> bool:
+    return isinstance(value, Integer | Long | Byte)
+
+
+def _number_order(left: Object, right: Object) -> int:
+    """Return -1, 0, or 1 for the exact values, or 2 when one of them is NaN."""
+    a = _whole(left)
+    b = _whole(right)
+    if not isinstance(a, Number):
+        raise ClassCastException("a number is needed, not " + represent(a))
+    if not isinstance(b, Number):
+        raise ClassCastException("a number is needed, not " + represent(b))
+    found = _plain_order(a, b)
+    if isinstance(a, Float) and _is_near(a, b):
+        return 0 if _plain_order(wide(a), b) == 0 else found
+    if isinstance(b, Float) and _is_near(b, a):
+        return 0 if _plain_order(a, wide(b)) == 0 else found
+    return found
+
+
+def _is_near(value: Float, other: Number) -> bool:
+    """Return whether ``other`` can have the digits that ``value`` shows.
+
+    ``0.1`` is one number in Python, but not as a ``Float`` and a ``Double``.
+    """
+    return not isinstance(other, Float) and other.floatValue() == value.floatValue()
+
+
+def _plain_order(left: Object, right: Object) -> int:
+    a = cast(Number, left)
+    b = cast(Number, right)
+    if not _is_whole(left):
+        if _is_whole(right):
+            return real_order(a.doubleValue(), b.longValue())
+        return _real_order(a.doubleValue(), b.doubleValue())
+    if not _is_whole(right):
+        return whole_order(a.longValue(), b.doubleValue())
+    first = a.longValue()
+    second = b.longValue()
+    if first == second:
+        return 0
+    return -1 if first < second else 1
+
+
+def _real_order(left: double, right: double) -> int:
+    if left < right:
+        return -1
+    if left > right:
+        return 1
+    return 0 if left == right else 2
+
+
+def whole_order(left: long, right: double) -> int:
+    """Return -1, 0, or 1 for ``left`` and ``right``, or 2 when ``right`` is NaN.
+
+    A ``double`` cannot hold each ``long``, so ``left`` never becomes one.
+    """
+    if Double.isNaN(right):
+        return 2
+    if right >= 9223372036854775808.0:
+        return -1
+    if right < -9223372036854775808.0:
+        return 1
+    whole = Double.valueOf(right).longValue()
+    if left < whole:
+        return -1
+    if left > whole:
+        return 1
+    return _real_order(double(whole), right)
+
+
+def real_order(left: double, right: long) -> int:
+    """Return -1, 0, or 1 for ``left`` and ``right``, or 2 when ``left`` is NaN."""
+    found = whole_order(right, left)
+    return found if found == 2 else -found
 
 
 def bitor(left: Object, right: Object) -> Object:
@@ -719,13 +857,13 @@ def bitor(left: Object, right: Object) -> Object:
         if not isinstance(right, Map):
             raise ClassCastException("unsupported operand type(s) for |")
         merged = LinkedHashMap(left)
-        merged.putAll(right)
+        merged.putAll(align_dict(left, right))
         return merged
     if isinstance(left, Set):
         if not isinstance(right, Set):
             raise ClassCastException("unsupported operand type(s) for |")
         union = LinkedHashSet(left)
-        union.addAll(right)
+        union.addAll(align_set(left, right))
         return union
     raise ClassCastException("unsupported operand type(s) for |")
 
@@ -754,12 +892,33 @@ def operate(left: Object, right: Object, name: str) -> Object:
         return special
     left = _whole(left)
     right = _whole(right)
+    if name == "**":
+        return _operate_power(left, right)
     real = isinstance(left, float) or isinstance(right, float)
-    if real or name == "/" or name == "**":
+    if real or name == "/":
         return _operate_real(wide(left), wide(right), name)
     if not isinstance(left, Number) or not isinstance(right, Number):
         raise ClassCastException("arithmetic needs two numbers")
     return _operate_whole(left.longValue(), right.longValue(), name)
+
+
+def _operate_power(left: Object, right: Object) -> Object:
+    if _is_whole(left) and _is_whole(right):
+        exponent = cast(Number, right).longValue()
+        if exponent >= 0:
+            return _small(int_pow(cast(Number, left).longValue(), exponent))
+    base = wide(left)
+    power = wide(right)
+    if base == 0 and power < 0:
+        raise ArithmeticException("0.0 cannot be raised to a negative power")
+    return Math.pow(base, power)
+
+
+def _small(value: long) -> Object:
+    """Return an ``int`` when ``value`` fits one, or a ``long``."""
+    if -2147483648 <= value <= 2147483647:
+        return Integer.valueOf(Long.toString(value))
+    return value
 
 
 def _operate_real(left: double, right: double, name: str) -> Object:
@@ -769,8 +928,6 @@ def _operate_real(left: double, right: double, name: str) -> Object:
         return left - right
     if name == "*":
         return left * right
-    if name == "**":
-        return Math.pow(left, right)
     if right == 0:
         raise ArithmeticException("division by zero")
     if name == "/":
@@ -793,24 +950,24 @@ def _operate_whole(left: long, right: long, name: str) -> Object:
     else:
         rest = left % right
         found = (left - rest) // right if name == "//" else rest
-    if -2147483648 <= found <= 2147483647:
-        return Integer.valueOf(Long.toString(found))
-    return found
+    return _small(found)
 
 
 def contains(value: Object, key: Object) -> bool:
     """Return ``key in value`` for a value that has no type at compile time."""
     if isinstance(value, Map):
-        return value.containsKey(key)
+        return value.containsKey(find_key(value, key))
     if isinstance(value, String):
         return value.contains(text(key))
+    if isinstance(value, Set) and not _is_sequence(key):
+        return value.contains(find_key(value, key))
     return any(same(found, key) for found in as_array(value))
 
 
 def put_item(owner: Object, key: Object, value: Object) -> None:
     """Do ``owner[key] = value`` for a value with no type at compile time."""
     if isinstance(owner, Map):
-        owner.put(key, value)
+        owner.put(find_key(owner, key), value)
         return
     if not isinstance(owner, ArrayList):
         raise ClassCastException("this value does not support item assignment")
@@ -831,16 +988,24 @@ def size(value: Object) -> int:
 
 
 def same(left: Object, right: Object) -> bool:
-    """Return ``left == right``. Python compares 1 and 1.0 by value."""
+    """Return ``left == right``. Python compares 1, 1.0, and True by value."""
     if left is None or right is None:
         return left is None and right is None
-    if isinstance(left, Number) and isinstance(right, Number):
-        return left.doubleValue() == right.doubleValue()
+    if _is_number(left) and _is_number(right):
+        return _number_order(left, right) == 0
     if isinstance(left, Map) and isinstance(right, Map):
         return _same_entries(left, right)
+    if isinstance(left, Set) and isinstance(right, Set):
+        return left.size() == right.size() and _has_all(right, left)
     if _is_sequence(left) and _is_sequence(right):
+        if _is_bytes(left) != _is_bytes(right):
+            return False
         return _same_items(as_array(left), as_array(right))
     return left.equals(right)
+
+
+def _is_bytes(value: Object) -> bool:
+    return is_array(value) and value.getClass().getComponentType() == Byte.TYPE
 
 
 def _is_sequence(value: Object) -> bool:
@@ -860,7 +1025,8 @@ def _same_entries(left: Map, right: Map) -> bool:
     if left.size() != right.size():
         return False
     for key in left:
-        if not right.containsKey(key) or not same(left.get(key), right.get(key)):
+        held = find_key(right, key)
+        if not right.containsKey(held) or not same(left.get(key), right.get(held)):
             return False
     return True
 

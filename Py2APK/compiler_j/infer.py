@@ -19,7 +19,7 @@ from Py2APK.compiler_j.generic import (
     _is_empty_container,
     is_constant_value,
 )
-from Py2APK.compiler_j.types import JasminCompilerError
+from Py2APK.compiler_j.types import JasminCompilerError, _fits_int
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _GROW_CALLS = frozenset(
@@ -71,7 +71,7 @@ _BUILTIN_RESULTS = {
     "ord": "int",
     "format": "str",
 }
-_NUMBERS = ("int", "float")
+_NUMBERS = ("int", "long", "float")
 _STR_RESULTS = frozenset(
     {
         "lower",
@@ -154,7 +154,10 @@ def _join(left: ast.expr | None, right: ast.expr | None) -> ast.expr | None:
         return _optional(left)
     if _text(_optional(left)) == _text(_optional(right)):
         return _optional(left)
-    if _text(left) in _NUMBERS and _text(right) in _NUMBERS:
+    kinds = {_text(left), _text(right)}
+    if kinds <= set(_NUMBERS):
+        if "long" in kinds:
+            return _named("double" if "float" in kinds else "long", left)
         return _named("float", left)
     return None
 
@@ -182,6 +185,8 @@ class _Reader:
     def _constant(self, node: ast.Constant) -> ast.expr | None:
         if node.value is None:
             return _none(node)
+        if isinstance(node.value, int) and not _fits_int(node.value):
+            return _named("long", node)
         for kind, name in _LITERALS:
             if isinstance(node.value, kind):
                 return _named(name, node)
@@ -217,7 +222,8 @@ class _Reader:
         if right is None or not {_text(left), _text(right)} <= set(_NUMBERS):
             return None
         if isinstance(node.op, ast.Div):
-            return _named("float", node)
+            wide = "long" in {_text(left), _text(right)}
+            return _named("double" if wide else "float", node)
         return None if isinstance(node.op, ast.Pow) else _join(left, right)
 
     def _container_binop(self, node: ast.BinOp) -> ast.expr | None:

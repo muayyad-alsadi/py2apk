@@ -677,6 +677,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             node.target, read_target, duplicate=True
         )
         self._emit_as(node.value, target_type)
+        if self._item_of(target_type) == _OBJECT:
+            self._emit_align(target_type)
         if isinstance(node.op, ast.BitOr):
             self._instruction(
                 "invokevirtual java/util/HashSet/addAll(Ljava/util/Collection;)Z"
@@ -736,6 +738,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             node.target, read_target, duplicate=True
         )
         _ = self._expression(node.value)
+        if dst_key == _OBJECT:
+            self._emit_align(target_type)
         self._instruction("invokeinterface java/util/Map/putAll(Ljava/util/Map;)V 2")
         self._finish_inplace_target(emitted_type, prop_info)
 

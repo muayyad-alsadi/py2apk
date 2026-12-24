@@ -15,12 +15,12 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _UNBOXED,
     _WIDEN,
-    _converts_box,
     _equality_width,
     _internal_name,
     _is_none,
     _jvm_descriptor,
     _list_element,
+    _literal_int,
     _MethodSignature,
     _numeric,
     _reference,
@@ -60,7 +60,17 @@ def _set_element_conflict(left: str, right: str) -> bool:
     first, second = left_items[0], right_items[0]
     if _OBJECT in {first, second}:
         return False
+    if _numeric(_unboxed(first)) and _numeric(_unboxed(second)):
+        return False
     return first != second or _conflict(first, second)
+
+
+def _small_literal(node: ast.AST) -> bool:
+    """Return whether one side of a comparison is an int that a float can hold."""
+    if not isinstance(node, ast.Compare) or len(node.ops) != 1:
+        return False
+    found = (_literal_int(side) for side in (node.left, *node.comparators))
+    return any(value is not None and abs(value) <= 2**24 for value in found)
 
 
 class _CompareMixin(_CompilerBase):
@@ -252,8 +262,6 @@ class _CompareMixin(_CompilerBase):
             )
             if _OBJECT in {left, right}:
                 return
-            if mixed and (left in _UNBOXED or right in _UNBOXED):
-                _ = self._boxed_side(node, left, right)
             if (left in {"I", "Z"} and right in {"I", "Z"}) or numeric or refs or mixed:
                 return
             raise self.error(node, "only integer/boolean comparisons are supported")
@@ -368,8 +376,11 @@ class _CompareMixin(_CompilerBase):
         if left == right == _STRING:
             self._instruction(f"invokevirtual java/lang/String/compareTo({_STRING})I")
         elif _numeric(left) and _numeric(right):
-            target = _equality_width(left, right)
             left_slot, right_slot = self._park_pair(left, right, swapped=False)
+            if self._mixes_long(left, right):
+                self._long_order_jump(op, (left_slot, left), (right_slot, right), label)
+                return
+            target = self._compare_width(node, left, right)
             self._load_widened(left_slot, left, target)
             self._load_widened(right_slot, right, target)
             # A comparison with NaN is false, so NaN must take the jump.
@@ -380,6 +391,43 @@ class _CompareMixin(_CompilerBase):
         else:
             raise self.error(node, _ORDER_ERROR)
         self._instruction(f"{opcode.replace('if_icmp', 'if')} {label}")
+
+    @staticmethod
+    def _mixes_long(left: str, right: str) -> bool:
+        """Return whether one number is a ``long`` and the other is a real one."""
+        pair = {left, right}
+        return "J" in pair and bool(pair & {"F", "D"})
+
+    @staticmethod
+    def _compare_width(node: ast.AST, left: str, right: str) -> str:
+        """Return a type that holds both numbers exactly."""
+        width = _equality_width(left, right)
+        whole = {left, right} & {"I", "Z"}
+        return "D" if width == "F" and whole and not _small_literal(node) else width
+
+    def _emit_long_order(self, *sides: tuple[int, str]) -> None:
+        """Leave -1, 0, or 1 for a ``long`` and a real number, or 2 for NaN.
+
+        Each side is the slot and the type of one number.
+        """
+        for slot, kind in sides:
+            self._load_widened(slot, kind, "J" if kind == "J" else "D")
+        whole_first = sides[0][1] == "J"
+        name = "whole_order(JD)I" if whole_first else "real_order(DJ)I"
+        self._instruction(f"invokestatic py2apk/{name}")
+
+    def _long_order_jump(
+        self,
+        op: ast.cmpop,
+        left: tuple[int, str],
+        right: tuple[int, str],
+        label: str,
+    ) -> None:
+        """Jump to ``label`` when the order is false. 2 (NaN) is never below."""
+        below = isinstance(op, ast.Lt | ast.LtE)
+        self._emit_long_order(*((left, right) if below else (right, left)))
+        strict = isinstance(op, ast.Lt | ast.Gt)
+        self._instruction(f"{'ifge' if strict else 'ifgt'} {label}")
 
     def _bool_jump_false(self, node: ast.BoolOp, label: str) -> None:
         """Jump to ``label`` when ``and`` or ``or`` is false. The right arm is skipped when it cannot change the result."""
@@ -406,14 +454,25 @@ class _CompareMixin(_CompilerBase):
         with self._narrowed(values[0], list(rest), emit=True):
             self._and_jump_false(rest, label)
 
-    def _boxed_side(self, node: ast.AST, left: str, right: str) -> str:
-        """Return the type that ``number | None == number`` compares."""
-        boxed, number = (left, right) if left in _UNBOXED else (right, left)
-        if not _converts_box(number, boxed):
-            raise self.error(
-                node, f"cannot compare {_unboxed(boxed)} | None with {number}"
-            )
-        return boxed
+    def _java_equals(self, left: str, right: str) -> bool:
+        """Return whether Java ``equals`` gives the Python result for two values."""
+        pair = {left, right}
+        if "null" in pair:
+            return True
+        if _OBJECT in pair or (self._is_map(left) and self._is_map(right)):
+            return False
+        kinds = (_unboxed(left), _unboxed(right))
+        if _numeric(kinds[0]) and _numeric(kinds[1]):
+            return kinds[0] == kinds[1] and kinds[0] not in {"F", "D"}
+        if _is_set(left) and _is_set(right):
+            return self._java_equals(self._item_of(left), self._item_of(right))
+        first, second = self._sequence_element(left), self._sequence_element(right)
+        if first is None or second is None:
+            return True
+        nested = self._sequence_element(first) and self._sequence_element(second)
+        if nested and not (first == second and first.startswith("[")):
+            return False
+        return self._java_equals(first, second)
 
     def _supports_truth(self, descriptor: str) -> bool:
         """Return whether a condition accepts the type. Each value has a truth."""
@@ -618,7 +677,15 @@ class _CompareMixin(_CompilerBase):
         swapped = isinstance(right_node, ast.Constant) and not isinstance(
             left_node, ast.Constant
         )
-        self._reload_pair(left_slot, left, right_slot, right, swapped)
+        if isinstance(op, ast.Eq | ast.NotEq) and self._boxes_link(left, right):
+            self._reload(left_slot, left)
+            self._box(left)
+            self._reload(right_slot, right)
+            self._box(right)
+            left = right = _UNTYPED
+            swapped = False
+        else:
+            self._reload_pair(left_slot, left, right_slot, right, swapped)
         if isinstance(op, ast.Eq):
             self._equality_jump(node, left, right, label, equal=True, swapped=swapped)
             return
@@ -636,6 +703,15 @@ class _CompareMixin(_CompilerBase):
             )
             return
         raise self.error(node, f"unsupported comparison {type(op).__name__}")
+
+    def _boxes_link(self, left: str, right: str) -> bool:
+        """Return whether a link of a chain compares two boxed values."""
+        if _numeric(left) and _numeric(right):
+            return False
+        one_box = (left in _UNBOXED and _numeric(right)) or (
+            right in _UNBOXED and _numeric(left)
+        )
+        return one_box or not self._java_equals(left, right)
 
     def _reload(self, slot: int, descriptor: str) -> None:
         self._instruction(f"{self._load_opcode(descriptor)} {slot}")
@@ -670,12 +746,17 @@ class _CompareMixin(_CompilerBase):
                 self._compare_operand_type(node.left),
                 self._compare_operand_type(node.comparators[0]),
             ]
-            if _OBJECT in types and any(map(_numeric, types)):
+            text = any(
+                isinstance(side, ast.Constant) and isinstance(side.value, str)
+                for side in (node.left, node.comparators[0])
+            )
+            numbers = all(map(_numeric, types))
+            if not numbers and not text and not self._java_equals(*types):
                 self._emit_as(node.left, _OBJECT)
                 self._emit_as(node.comparators[0], _OBJECT)
                 return _UNTYPED, _UNTYPED, False
-            if any(map(_numeric, types)) and any(kind in _UNBOXED for kind in types):
-                boxed = self._boxed_side(node, types[0], types[1])
+            boxed = next((kind for kind in types if kind in _UNBOXED), None)
+            if boxed is not None and any(map(_numeric, types)):
                 _ = self._expression_as(node.left, boxed)
                 _ = self._expression_as(node.comparators[0], boxed)
                 return boxed, boxed, False
@@ -704,7 +785,9 @@ class _CompareMixin(_CompilerBase):
             self._instruction(f"{opcode} {label}")
             return
         if _numeric(left) and _numeric(right):
-            self._numeric_equality(left, right, label, equal=equal, swapped=swapped)
+            self._numeric_equality(
+                node, left, right, label, equal=equal, swapped=swapped
+            )
             return
         if self._equality_call(node, left, right, swapped=swapped):
             self._instruction(f"{'ifeq' if equal else 'ifne'} {label}")
@@ -721,7 +804,7 @@ class _CompareMixin(_CompilerBase):
         self, node: ast.Compare, left: str, right: str, *, swapped: bool
     ) -> bool:
         """Compare with one call that leaves 1 or 0, or return ``False``."""
-        if left == _UNTYPED or (self._is_map(left) and self._is_map(right)):
+        if left == _UNTYPED:
             self._instruction(f"invokestatic py2apk/same({_OBJECT}{_OBJECT})Z")
             return True
         if self._sequence_element(left) and self._sequence_element(right):
@@ -796,6 +879,7 @@ class _CompareMixin(_CompilerBase):
 
     def _numeric_equality(
         self,
+        node: ast.Compare,
         left: str,
         right: str,
         label: str,
@@ -803,11 +887,14 @@ class _CompareMixin(_CompilerBase):
         equal: bool,
         swapped: bool,
     ) -> None:
-        target = _equality_width(left, right)
         left_slot, right_slot = self._park_pair(left, right, swapped)
-        self._load_widened(left_slot, left, target)
-        self._load_widened(right_slot, right, target)
-        self._instruction({"J": "lcmp", "F": "fcmpg", "D": "dcmpg"}[target])
+        if self._mixes_long(left, right):
+            self._emit_long_order((left_slot, left), (right_slot, right))
+        else:
+            target = self._compare_width(node, left, right)
+            self._load_widened(left_slot, left, target)
+            self._load_widened(right_slot, right, target)
+            self._instruction({"J": "lcmp", "F": "fcmpg", "D": "dcmpg"}[target])
         self._instruction(f"{'ifne' if equal else 'ifeq'} {label}")
 
     def _reference_equality(

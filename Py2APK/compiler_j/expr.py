@@ -215,6 +215,7 @@ class _ExprMixin(_CompilerBase):
         kinds = (_arithmetic_kind(left), _arithmetic_kind(right))
         if None in kinds:
             raise self.error(node, "arithmetic needs int or float")
+        self._check_power(node)
         whole = set(kinds) <= {"I", "J"}
         if type(op) in _BIT_OPCODES:
             if not whole:
@@ -228,6 +229,18 @@ class _ExprMixin(_CompilerBase):
             return _equality_width(kinds[0] or "I", kinds[1] or "I")
         raise self.error(node, "arithmetic needs int or float")
 
+    def _check_power(self, node: ast.AST) -> None:
+        """Reject ``2 ** 5000`` and ``1 << 5000``. Smaller ones are folded."""
+        if not isinstance(node, ast.BinOp):
+            return
+        if not isinstance(node.op, ast.Pow | ast.LShift):
+            return
+        base, count = _literal_int(node.left), _literal_int(node.right)
+        if base is None or count is None or count < 64:
+            return
+        if abs(base) > 1 or (base and isinstance(node.op, ast.LShift)):
+            raise self.error(node, "this int does not fit in 64 bits")
+
     @staticmethod
     def _is_negative(node: ast.AST) -> bool:
         """Return whether the exponent of ``node`` is a negative literal."""
@@ -239,6 +252,8 @@ class _ExprMixin(_CompilerBase):
         literal = _wide_literal(node, wanted)
         if literal is not None:
             self._instruction(f"ldc2_w {literal}")
+            return
+        if wanted == "J" and self._long_arithmetic(node):
             return
         if wanted in {"F", "D"}:
             const = _negated_literal(node) or node
@@ -255,6 +270,26 @@ class _ExprMixin(_CompilerBase):
         if kind is None:
             raise self.error(node, "arithmetic needs int or float")
         _ = self._widen(kind, wanted)
+
+    def _long_arithmetic(self, node: ast.expr) -> bool:
+        """Compute int arithmetic in 64 bits, for a place that holds a ``long``.
+
+        Return ``False``, and emit nothing, when ``node`` is something else.
+        """
+        if not isinstance(node, ast.BinOp | ast.UnaryOp):
+            return False
+        if self._type_of(node) != "I" or _literal_int(node) is not None:
+            return False
+        if isinstance(node, ast.BinOp):
+            _ = self._arithmetic(node, "J")
+            return True
+        self._operand(node.operand, "J")
+        if isinstance(node.op, ast.USub):
+            self._instruction("lneg")
+        if isinstance(node.op, ast.Invert):
+            self._instruction("ldc2_w -1")
+            self._instruction("lxor")
+        return True
 
     def _arithmetic(self, node: ast.BinOp, kind: str) -> str:
         """Emit the operation ``node``, which gives a ``kind``."""
