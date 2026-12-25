@@ -22,14 +22,14 @@ and a check of the host name. It did **not** have what is below.
 - **DNS.** `InetAddress.getByName` blocks. Run it on the pool.
   `android.net.DnsResolver` is there since API 29 only.
 - **Time limits,** for the connection and for each read.
-- **HTTP/1.1:** chunked replies, replies with no length, gzip, redirects,
-  and connections that are used again.
+- **HTTP/1.1:** chunked replies, replies with no length, and connections
+  that are used again. Gzip, redirects, and cookies are in `aiohttp.py`,
+  above `_exchange`, and stay.
 - **Writes** that wait when the socket is full.
 - **TLS on old Android.** The check of the host name with
   `setEndpointIdentificationAlgorithm` needs API 24. Our `ssl` has the same
   limit now.
-- **A cut reply** must be an error. `http_client.py` of the weather
-  template accepts it now.
+- **A cut reply** must be an error.
 - **A limit of connections.** CPython `aiohttp` has 100.
 
 ## Constraints
@@ -50,7 +50,7 @@ need the other way too. It was not tested.
 ## Non-Goals
 
 - Files and SQLite. They always block.
-- HTTP/2, WebSockets, and a server.
+- HTTP/2 and a server.
 
 ## Git Pin Points
 - goal created: `a84d388`

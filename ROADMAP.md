@@ -25,7 +25,7 @@ possible optimizer for that Smali, not part of the current pipeline.
 * Member indexes are SQLite files beside the cached jars. The project
   `jars/` directory holds dependency symlinks only.
 * The shared `Promise` runtime (`complete`, `fail`, `get`, `is_done`),
-  module helpers `resolved`/`rejected`, and a lazy cached daemon executor
+  module helpers `resolved`/`rejected`, and a pool of 4 to 16 daemon threads
   (`submit`) exist in `py2apk.py`. Primitive arguments to `Object`
   parameters box automatically. `async def` and `await` lower module
   functions and class methods to `Promise`-returning wrappers and

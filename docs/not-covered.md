@@ -130,9 +130,8 @@ keyword call of a function value do not compile.
   inside a `finally` block (in generators, async generators, and
   `@contextmanager` functions), and `yield from` in an `async def`,
   which CPython also rejects.
-- Generator `send()`, `throw()`, and `close()`. Abandoning a generator
-  at a pause (for example, a consumer `break` out of a `for` loop) does
-  not run `finally` or `__exit__` because `close()` is not implemented.
+- Generator `send()`. A named generator that is not closed does not run
+  its `finally` when it is garbage-collected. Call `close()`.
 - Two starred targets. CPython also rejects them.
 
 ## Text formats
@@ -241,7 +240,7 @@ with an async `__aenter__` and `__aexit__`; `asynccontextmanager`
 stays rejected (`aclosing` and `__aexit__(self, *args)` are supported), and
 there is no traceback object.
 `Promise`, awaiting a plain `Callable` value, `async def __init__`,
-decorated async definitions, nested async definitions, `yield from` in
+decorated async definitions, `yield from` in
 an async generator, `-> None` with `yield`, and a return value from an
 async generator stay rejected.
 `anext()` rejects keyword arguments, non-async iterators, and

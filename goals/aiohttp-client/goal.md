@@ -3,7 +3,7 @@
 ## Goal Description
 
 Make normal `aiohttp` client code compile, and run on the JVM and on
-Android. The same file runs on CPython with the same result:
+Android. The same file runs on CPython and prints the same:
 
 ```python
 async with aiohttp.request("GET", "https://httpbin.org/get", params={"q": "test"}) as resp:
@@ -19,50 +19,33 @@ async with aiohttp.ClientSession() as session:
 ```
 
 Ship `Py2APK/stdlib/aiohttp.py` with `request`, `ClientSession`,
-`ClientTimeout`, the client response class, and the exceptions. Every name in the
-module exists in CPython `aiohttp` 3. So there is no module-level `get`
-or `post`: use `aiohttp.request`, or a `ClientSession`.
+`ClientTimeout`, `BasicAuth`, `FormData`, the client response class, and the
+exceptions. A session keeps cookies, as in CPython. Every name in the module
+exists in CPython `aiohttp` 3. So there is no module-level `get` or `post`:
+use `aiohttp.request`, or a `ClientSession`.
 
-Also make `asyncio.TimeoutError` a name for `TimeoutError`, because
-`aiohttp` programs catch it.
+Three small parts of the compiler are missing, and this goal adds them:
 
-### This is not a real asyncio, and we know it
+- `await` and `gather` on a class with `__await__`, for
+  `await session.get(url)`.
+- `asyncio.TimeoutError`, because `aiohttp` programs catch it.
+- `StopAsyncIteration`, for a class with its own `__anext__`.
 
-Our `asyncio` has no event loop. Each `async def` call takes a real
-thread, and `await` blocks it. Real threads are expensive: 100 requests
-at one time used 428 threads in a test. We choose this for now:
+`requests` gets cookies, `auth=`, `files=`, and `proxies=` from the same
+helpers.
 
-- **Why not `java.nio.channels.Selector`?** Android has it. But Android
-  cannot pause a method at an `await` and continue it later. It has no
-  coroutines, and Dalvik bytecode has no instruction for it.
-  Three of the four threads of a request wait in `await`, not in the
-  socket, so `Selector` alone removes only one of four. A real event loop
-  needs `await` as a state machine in the compiler, as Kotlin has for
-  `suspend`. It also needs non-blocking TLS, DNS, and HTTP, because
-  `HttpURLConnection` always blocks. That is its own goal. It is possible
-  on Android, and the facts have a tested example in smali.
-- **Why not virtual threads?** They fit best: the same test used 33
-  threads, with only the pool replaced. But Android does not have them,
-  up to API 36.
-- **Why is it good enough?** An app sends a few requests at one time.
-  The names are those of CPython, so programs do not change when we
-  change the inside.
+### Threads
 
-The goal `async-pool` repairs the cost: four ready threads, a ceiling of
-16, and a queue. This goal needs it, so requests cannot make threads
-without a limit.
-
-[facts.md](facts.md#why-our-asyncio-uses-real-threads) has the numbers,
-the options, and when to decide again.
+A request blocks one pool thread while it is open. The pool of `async-pool`
+has 4 to 16 threads, so 16 requests can be open at one time, and the others
+wait in the queue. This is enough for an app. All network code is in one
+private function, so `async-suspend` can move it to an I/O pool, and
+`async-nio` can replace it. No program changes.
 
 ### Other goals
 
-This goal needs three other goals:
-
-- `async-pool` gives the ready threads. The user decided on 2026-12-20
-  that it is required: a request must not make its own thread.
-- `requests-client` gives the HTTP code.
-- `async-with` gives the `async with` statement and `asyncio.Semaphore`.
+All three goals that this one needs are done: `async-pool`,
+`requests-client`, and `async-with`. Do this goal before `async-suspend`.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
@@ -74,9 +57,13 @@ This goal needs three other goals:
 
 ## Files to Touch
 - Py2APK/compiler_j/async_await.py
+- Py2APK/compiler_j/base.py
+- Py2APK/compiler_j/types.py
 - Py2APK/stdlib/asyncio.py
+- Py2APK/stdlib/base64.py
 - Py2APK/stdlib/requests.py
 - Py2APK/stdlib/aiohttp.py
+- templates/weather_builtin/src/__PACKAGE__/http_client.py
 - ty-stubs/aiohttp.pyi
 - tests/_compile_helpers.py
 - tests/test_async_await.py

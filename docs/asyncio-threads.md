@@ -14,7 +14,7 @@ tested the important ones on an Android 35 emulator.
   compiler must cut each `async def` into pieces (a state machine).
   Kotlin does the same for `suspend`.
 - **The two together work.** We tested it with HTTPS. Py2APK does not do it
-  yet. It is planned in two goals: `async-suspend`, which is very
+  yet. It is planned in two goals: `async-suspend`, which is
   challenging, and `async-nio`.
 
 Until then, `await` keeps a real thread while it waits. The pool keeps 4
@@ -41,6 +41,26 @@ waits for a `Lock` or `Semaphore` still keeps its thread.
 | `android.net.http.HttpEngine` (API 34) | Not tested | It calls back, so it also needs the state machine. Our templates start at API 21 |
 | `HttpURLConnection`, `urlopen` | Blocks | One thread for each open request. It has no other mode |
 | OkHttp | Blocks | `enqueue` uses a thread pool too. `maxRequests` is 64 |
+
+## The options, with numbers
+
+Threads for 100 open requests. Each request is a chain of four `async def`
+calls.
+
+| Option | Pool threads | State |
+|---|---|---|
+| A. A pool with no limit, and `await` that blocks | 338 on Android | before `async-pool` |
+| B. 4 to 16 threads, a queue, and `await f()` on the same thread | 16 on OpenJDK | now |
+| C. Virtual threads | a few | Android does not have them |
+| D1. `await` as a state machine, and an I/O pool | 4, and the I/O pool | goal `async-suspend` |
+| D2. D1, with a `Selector` in place of the I/O pool | 1, and a helper | goal `async-nio` |
+
+- A on OpenJDK, with the weather client: 428 threads in the process and 91
+  MB for 100 requests. 302 of them waited in `Promise.get()`, and only 100
+  waited for the network. So the main cost was `await`, not the socket.
+- The price of B: 16 requests are open at one time, and the others wait.
+- D1 with code written by hand, on Android: 100 requests of 50 ms took 104
+  ms with 64 I/O threads, and 655 ms with 8.
 
 ## The test: HTTPS with no blocked thread
 

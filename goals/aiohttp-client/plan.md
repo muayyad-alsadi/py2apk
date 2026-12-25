@@ -1,131 +1,174 @@
 # Plan: Implement an aiohttp client on top of requests
 
 Read [facts.md](facts.md) first. It has the measured behavior behind
-each rule here.
+each rule here. All goals that this one needs are done.
 
-Start when `async-pool`, `requests-client`, and `async-with` are done.
+Do this goal before `async-suspend`. Both change
+`Py2APK/compiler_j/async_await.py` and `Py2APK/stdlib/asyncio.py`, so do
+not run them at the same time. The tests of this goal then protect the
+harder one.
 
-## Decided: real threads, not `java.nio` and not virtual threads
+Rules for the work:
 
-Do not change this in this goal. The reasons and the numbers are in
-[facts.md](facts.md#why-our-asyncio-uses-real-threads).
-
-| Choice | Why not now |
-|---|---|
-| `java.nio.channels.Selector` | Android cannot pause a method at `await`, and our compiler does not make a state machine for it yet. A callback of the selector has nothing to continue, so three of four threads still wait in `Promise.get()`. |
-| A full event loop | It needs a state machine for `await`, as Kotlin has for `suspend`. It also needs non-blocking TLS and DNS, an HTTP reader in pieces, timers, wake-up, cancellation, backpressure, and the Android lifecycle. This is its own goal. |
-| Virtual threads | Android does not have them, up to API 36. They are only in OpenJDK 21 and later. |
-| `http_client.py` of the weather template | It also blocks a thread. It has no time limit, `POST`, redirects, or gzip, so we would write the HTTP code two times and gain nothing. |
-
-What this means for the work here:
-
-- Keep all calls of `requests` in one private function of `aiohttp.py`.
-  An event loop must replace that function, and nothing else.
+- Keep the network in `_exchange`, the seam in
+  [facts.md](facts.md#decisions). Another goal must be able to replace it,
+  and nothing else.
 - Do not show a thread, a `Promise`, or a `requests` object in a public
   name.
-- Use few `async def` calls inside `aiohttp.py`. A call that is not
-  awaited at once goes to the queue of the pool.
 - Make no thread and no executor in `aiohttp.py` or `requests.py`.
 
 ## Phase 1 — The compiler and `asyncio`
 
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
       `aiohttp`, `Promise`, and `__await__`. Record each query and its
-      match count. Run `ripwire . --impact=_await_result`.
-- [ ] `await session.get(url)`: in `_await_result`, when the class has an
-      `__await__` method with a `Promise` result, wait for that result.
-      Other classes keep the same error as now. Add both cases to
-      `tests/test_async_await.py`.
-- [ ] `asyncio.TimeoutError` is `java.net.SocketTimeoutException`, the
-      same class as `TimeoutError`. The name lookup from
-      `requests-client` must find it.
+      match count. Run `ripwire . --impact=_await_result` and
+      `--impact=_reexported_type`.
+- [ ] `await` on a class with `__await__`. Write one helper that turns the
+      operand of `await` into a `Promise[T]`, and use it for the type and
+      for the code:
+      - `__await__` can have the result type `Promise[T]`, or
+        `Generator[Any, None, T]` as in CPython.
+      - `promise.__await__()` is the same `Promise`. So
+        `return self.load().__await__()` works here and on CPython.
+      - `gather(a, b)` and `gather(*items)` use the helper too.
+      - Another class keeps the error of now.
+- [ ] `asyncio.TimeoutError` is the same class as `TimeoutError`.
+      `_reexported_type` must also accept a Java class that exists. Test
+      `except asyncio.TimeoutError` and
+      `from asyncio import TimeoutError`. An unknown name, such as
+      `asyncio.Nope`, stays an error.
+- [ ] `StopAsyncIteration` is the class that ends `async for`. Test a class
+      with its own `__anext__` that raises it.
 
-## Phase 2 — `Py2APK/stdlib/aiohttp.py`
+## Phase 2 — `Py2APK/stdlib/requests.py`
 
-- [ ] Exceptions, and what `requests` raises:
+- [ ] Split `_send_once`. The new part sends one request and gives back the
+      raw reply, with the header lines as pairs. Private subclasses of
+      `ConnectionError` say what happened: unknown host, no connection, no
+      reply, or a cut body. The public behavior of `requests` stays.
+- [ ] Time limits: the new part takes a connect limit, a read limit, and a
+      deadline. Before the connection and before each block, it calculates
+      the time that is left. No time left is an error at once. It never
+      gives 0 to Java. `_read_stream` reads blocks of 8192 bytes.
+- [ ] Add what both clients need:
+      - Cookies: one `java.net.CookieManager` for each session, and
+        `cookies=`. Read each `Set-Cookie` line by itself. First check with
+        a small test that it works for `localhost`.
+      - `auth=(user, password)`. Add `Py2APK/stdlib/base64.py` with
+        `b64encode` and `b64decode`, because Android has
+        `java.util.Base64` only since API 26.
+      - `files=`: a `multipart/form-data` body in memory.
+      - `proxies=`: with `URL.openConnection(Proxy)`. A proxy with a
+        password is not supported.
 
-      | `requests` | `aiohttp` | Base |
-      |---|---|---|
-      | `Timeout` | `TimeoutError` | not a `ClientError` |
-      | `ConnectionError` | `aiohttp.ClientConnectionError` | `aiohttp.ClientError` |
-      | `SSLError` | `aiohttp.ClientSSLError` | `aiohttp.ClientConnectionError` |
-      | `InvalidURL`, `MissingSchema` | `aiohttp.InvalidURL` | `aiohttp.ClientError` |
-      | `TooManyRedirects` | `TooManyRedirects` | `aiohttp.ClientResponseError` |
-      | other `RequestException` | `aiohttp.ClientError` | `Exception` |
+## Phase 3 — `Py2APK/stdlib/aiohttp.py`
 
-      `ClientResponseError` has `status`, `message`, and `headers`.
-      `ContentTypeError` extends it.
-- [ ] `ClientTimeout(total: float | None = None)`. Zero and negative are
-      `ValueError`, as in `requests`. The default of a
-      session and of `aiohttp.request` is 300 seconds, so a server that
-      sends nothing cannot hold a thread for all time. `total` is for the
-      full request. Add a private limit to the read loop in `requests.py`:
-      before each read, check the time that is left, also after a
-      redirect. The docs say that one blocked read can add up to one more
-      `total`.
-- [ ] `ClientResponse`: `status`, `reason`, `ok`, `url`, `headers`,
-      `content_type`, `history`, `await read()`,
-      `await text(encoding=None)`, `await json()`, `release()`, `close()`,
-      `raise_for_status()`, and `async with`.
-      - `json(content_type="application/json")` raises `ContentTypeError`
-        for another type. `application/problem+json` passes. `None` skips
-        the check.
+- [ ] The exceptions of the table in
+      [facts.md](facts.md#measured-cpython-aiohttp-3143), and
+      `ClientResponseError` with `status`, `message`, and `headers`.
+      `ContentTypeError` and `TooManyRedirects` extend it. A `total`
+      timeout is `TimeoutError`. `ConnectionTimeoutError` and
+      `SocketTimeoutError` extend `ServerTimeoutError`.
+- [ ] `ClientTimeout(total=None, connect=None, sock_read=None,
+      sock_connect=None)`. `None`, 0, and a negative number mean no limit.
+      The default of a session and of `aiohttp.request` is
+      `total=300, sock_connect=30`. `total` is for the full request, with
+      all redirects. The docs say that one blocked read can go past
+      `total`, by not more than the time that was left when it started.
+- [ ] `_exchange`, and above it the redirect rules of `aiohttp`, not those
+      of `requests`. `max_redirects` is 10. `Authorization` does not go to
+      another host.
+- [ ] `ClientResponse`: `status`, `reason`, `ok`, `url`, `method`,
+      `headers`, `cookies`, `content_type`, `charset`, `history`,
+      `await read()`, `await text(encoding=None)`, `await json()`,
+      `release()`, `close()`, `raise_for_status()`, and `async with`.
+      - `headers` ignores the case of a name, and has `getall(name)`.
+      - `history` has `ClientResponse` objects.
+      - `json(content_type="application/json")` gives an `object`, as
+        `requests` does. The rules for the type and for an empty body are
+        in facts.
+      - `content` has `read(n)`, `readline()`, `iter_chunked(n)`, and
+        `iter_any()`, over the body in memory. The docs say so.
 - [ ] The object that a request returns keeps a `Promise[ClientResponse]`
       that has started. `__aenter__` waits for it. `ClientSession` gives a
       class with `__await__`. `aiohttp.request` gives a class without it,
-      as CPython does.
-- [ ] `ClientSession(headers=None, timeout=None, raise_for_status=False)`:
-      `request`, `get`, `post`, `put`, `patch`, `delete`, `head`,
-      `options`, `headers`, `closed`, `await close()`, and `async with`.
-      A header of the call wins. `timeout` is a `ClientTimeout`. `head`
-      does not follow redirects. A request after `close()` raises
-      `RuntimeError("Session is closed")`.
+      as CPython does. So `await aiohttp.request(...)` is a compile error
+      here, and a `TypeError` in CPython.
+- [ ] `ClientSession(base_url=None, headers=None, cookies=None, auth=None,
+      timeout=None, raise_for_status=False)`: `request`, `get`, `post`,
+      `put`, `patch`, `delete`, `head`, `options`, `headers`, `closed`,
+      `await close()`, and `async with`.
+      - Each request takes `params`, `data`, `json`, `headers`, `cookies`,
+        `auth`, `timeout`, `allow_redirects`, `max_redirects`,
+        `raise_for_status`, and `proxy`. `aiohttp.request` takes the same.
+      - `data` can be `str`, `bytes`, a `dict`, or `FormData`. `data` with
+        `json` is a `ValueError`.
+      - A header of the call wins. `head` does not follow redirects.
+      - `ClientSession(timeout=5)` is an error, as in CPython.
+      - Cookies are kept, but not for an IP address.
+      - A request after `close()` raises
+        `RuntimeError("Session is closed")`.
+- [ ] `BasicAuth(login, password="")`, and `FormData` with
+      `add_field(name, value, filename=None, content_type=None)`.
 - [ ] Module level: `request` is the only function. Add no name that
       CPython `aiohttp` 3 does not have.
 - [ ] Add `ty-stubs/aiohttp.pyi` with the names of this goal and the ones
       that `Py2APK/downloader.py` uses. Run `touch Py2APK/stdlib`.
+- [ ] Repair two faults in
+      `templates/weather_builtin/src/__PACKAGE__/http_client.py`: a body
+      that is shorter than `Content-Length` is an `OSError`, and `Host` has
+      the port when it is not 80 or 443.
 
-## Phase 3 — Verification
+## Phase 4 — Verification
 
 - [ ] `tests/test_aiohttp.py` with a local `ThreadingHTTPServer`. Move the
       server of `tests/test_requests.py` to `tests/_compile_helpers.py`,
       and use it in both. The `requests` tests already cover bodies, URLs,
-      redirects, and gzip. Test here only what `aiohttp` adds:
+      and gzip. Test here only what `aiohttp` adds:
       - The example of goal.md, with the local server.
       - `async with` and `await` for `session.get`. `await
-        aiohttp.request(...)` is a compile error.
-      - `aiohttp.get(url)` and `aiohttp.post(url)` are compile errors.
-        When the host `aiohttp` is installed, each public name of
-        `Py2APK/stdlib/aiohttp.py` is also in the host module.
-      - Two requests in `gather` are open at the same time: the server
-        answers only after it has both.
+        aiohttp.request(...)`, `aiohttp.get(url)`, and `aiohttp.post(url)`
+        are compile errors.
+      - Two requests in `gather`, with and without `*`, are open at the
+        same time: the server answers only after it has both.
       - `async with semaphore, session.get(url) as resp`, as in
         `Py2APK/downloader.py`.
-      - Each row of the exception table, and `except
-        asyncio.TimeoutError` for a slow server and for a server that
-        sends one byte at a time.
-      - `raise_for_status()`, the session option, the content-type error
-        class, and `json(content_type=None)`.
+      - Each row of the error table and of the redirect table, the limit of
+        10, and a loop of redirects.
+      - `except asyncio.TimeoutError` for a slow server, for a server that
+        sends one byte at a time, and for slow redirects that are too long
+        only together. `total=0` has no limit.
+      - `raise_for_status()`, the session option, and each `json` rule.
+      - A login: the server sets two cookies, one with `Expires`. The next
+        request sends both. An IP address sends none.
+      - `BasicAuth`, `FormData` with a file, `base_url`, and `proxy`.
       - An error in the body of `async with` goes out, and the session is
         closed.
-- [ ] Count the threads of the JVM when 1, 10, and 100
-      `async with session.get(url)` are started. Write the numbers in
-      `evidence.md` and in `docs/asyncio-threads.md`. The number of pool
-      threads is never more than the ceiling of `async-pool`, also with 100
-      requests. So the server must answer each one, and not wait for all.
-- [ ] Run the same checks against the host `aiohttp` when it is
-      installed. Skip when it is not.
-- [ ] Android check: one small app with the goal.md example, on an
-      emulator, with `adb reverse` to the local server. If no device can
-      start, write `Android: not run` in `evidence.md`.
+- [ ] In `tests/test_requests.py`: cookies, `auth=`, `files=`, and
+      `proxies=`. `b64encode` and `b64decode` print the same on CPython.
+- [ ] Run the same programs against the host `aiohttp` when it is
+      installed, and check that each public name of
+      `Py2APK/stdlib/aiohttp.py` is in the host module. Skip when it is not
+      installed. Skip `patch` on the JVM, and test it on the emulator.
+- [ ] Count the pool threads when 1, 10, and 100
+      `async with session.get(url)` are started. The number is never more
+      than the ceiling. The server must answer each one, and not wait for
+      all. Write the numbers in `evidence.md` and in
+      `docs/asyncio-threads.md`.
+- [ ] Android check: one small app with the goal.md example and `patch`,
+      with `adb reverse` to the local server. Start the emulator with API
+      35, and also the one with API 23. Write `Android: not run` only with
+      the error text of the emulator.
 - [ ] Docs: `docs/covered.md`, `docs/not-covered.md`, and the `java.net`
-      part of `ROADMAP.md`. Replace `aiohttp is not bundled` in each
-      place, and the advice to use `urlopen` or OkHttp for a time limit.
-      Say to use `ClientSession`, or `aiohttp.request`, for `get` and
-      `post`.
+      part of `ROADMAP.md`, which says that `aiohttp` can map to
+      kotlin-stdlib. Replace `aiohttp is not bundled` in each place, and
+      the advice to use `urlopen` or OkHttp for a time limit. Remove
+      `asyncio.TimeoutError` and the new parts of `requests` from the lists
+      of missing names.
       Run `ripwire . --doc-drift --legend=compact` until `drift="0"`.
 - [ ] Run `just check`, `just lint`, `just test` with
-      `tests/test_pythonic_types.py` and each test file of this goal, and
+      `tests/test_pythonic_types.py`, `tests/test_templates_compile.py`,
+      and each test file of this goal, and
       `ripwire . --quality-delta --format=lines`. Do not run the full
       suite. Fix all failures.
 - [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
@@ -136,7 +179,7 @@ What this means for the work here:
       nothing from this goal. Run `sila handoff "<summary>" --open="..."`
       and record the ID.
 
-## Phase 4 — Closure
+## Phase 5 — Closure
 
 - [ ] Check all completed tasks in `goals/aiohttp-client/plan.md`.
 - [ ] Run `sila gate` before the commit.

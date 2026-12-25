@@ -14,11 +14,14 @@ The order of the work:
 
 1. `asyncio.open_connection` on the `Selector`, with TLS. Then
    `templates/weather_builtin` is non-blocking with no change of its code.
-2. An HTTP client on these streams, for `aiohttp`. It replaces the one
-   private function in `aiohttp.py` that calls `requests`.
+2. An HTTP client on these streams, for `aiohttp`. It replaces `_exchange`,
+   the one private function in `aiohttp.py` that uses the network.
+3. What needs a long connection: a body that is read in pieces, and
+   `ws_connect`.
 
-After `async-pool`, 16 requests can be open at one time. After this goal,
-the limit is a number of connections, and not a number of threads.
+After `async-suspend`, 64 requests can be open at one time, each with a
+thread of the I/O pool. After this goal, the limit is a number of
+connections, and not a number of threads.
 
 `requests` and `urlopen` still block, as in CPython.
 

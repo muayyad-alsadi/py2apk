@@ -1,12 +1,9 @@
 # Goal: `await` gives its thread back (challenging)
 
-> **Difficulty: challenging.** It was "very challenging". Now a processor
-> of `ast-passes` writes each `async def` with `await` as a generator, so
-> the compiler uses the state machine of the generators and needs no
-> second one. A form written by hand ran on the JVM. Two parts stay hard:
-> a task that continues on another thread at the wrong moment, and
-> `await` in `finally`. Do Phase 1 first. Stop there if it does not work.
-> `async-pool` is useful without this goal.
+> **Difficulty: challenging.** The generators already have the state
+> machine, and a form written by hand ran on the JVM and on Android. Two
+> parts stay hard: a task that continues on another thread at the wrong
+> moment, and a pause in `finally`. Do Phase 1 first.
 > See [What is hard](facts.md#what-is-hard).
 
 ## Goal Description
@@ -26,35 +23,33 @@ compiler cuts each `async def` into pieces. It saves the locals in fields
 and returns. When the result is there, it jumps to the next piece. Kotlin
 does the same for `suspend`, and our compiler does it for `yield`.
 
-Here a processor of `ast-passes` writes each `await` as a `yield` of its
-`Promise`, before the compiler runs. So the code of the generators makes
-the pieces.
+Here a processor of `ast-passes` puts each `await` in a statement of its
+own, and the code of the generators makes the pieces. A call that does not
+wait stays as fast as now: it runs on the thread of the caller, with no
+queue.
 
 What we get:
 
-- The ceiling of the pool cannot lead to a deadlock, also when tasks wait
-  for a signal or sleep in a loop that never ends. This closes the first
-  two open cases of `async-pool`, and the regression with `Semaphore(0)`
-  and with a `Lock` that another task releases. The third case, a raw Java
-  `Future`, still keeps its thread.
+- The ceiling of the pool cannot lead to a deadlock when tasks wait for a
+  signal, or sleep in a loop that never ends. A raw Java `Future` still
+  keeps its thread.
 - A long `asyncio.sleep` costs no thread.
-- `async-nio` becomes possible. `asyncio.Event`, `Queue`, `wait_for`, and
-  `task.cancel()` also become possible, as their own goals.
+- `Event`, `Condition`, `Queue`, `task.cancel()`, `wait_for`, `timeout`,
+  `TaskGroup`, and `to_thread`. They need the pause, and they are small when
+  it is there, so they are part of this goal.
+- 64 requests can be open at one time, and not 16. Calls that block get
+  their own I/O pool.
+- A long loop in an `async def` gives other tasks a turn after 10 ms, if the
+  check is cheap enough.
+- `async-nio` becomes possible.
 
-A Java call that blocks, such as `urlopen`, still keeps its thread.
-
-Optional, after the rest works: a long loop in an `async def` gives other
-tasks a turn after 10 ms. This is Phase 3 of the plan. The goal can close
-without it, if the reason is written down.
-
-This goal needs `async-pool`. The pool, the queue, and the ceiling stay.
-It also needs `ast-passes`, `async-with` (whose lowered `async with`
-form uses `await` in `finally`), and `generator-try-except`, which makes
-`yield` work in `try` and `except`.
+This goal needs `async-pool`, `ast-passes`, `async-with`, and
+`generator-try-except`, which are done. It also needs `aiohttp-client`: both
+change the same files, and its tests protect this change.
 
 ## Dependencies & Execution Order
 - **Mode**: Dependent (requires prerequisite goals)
-- **Depends On**: async-pool, ast-passes, async-with, generator-try-except
+- **Depends On**: async-pool, ast-passes, async-with, generator-try-except, aiohttp-client
 - **Sequence**: 25
 - **Shape**: ship
 - **Tier**: roadmap
@@ -64,14 +59,24 @@ form uses `await` in `finally`), and `generator-try-except`, which makes
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/await_suspend.py
 - Py2APK/compiler_j/async_await.py
-- Py2APK/compiler_j/generators.py
+- Py2APK/compiler_j/calls.py
 - Py2APK/compiler_j/comprehensions.py
+- Py2APK/compiler_j/exceptions.py
+- Py2APK/compiler_j/generators.py
+- Py2APK/compiler_j/indexer.py
+- Py2APK/compiler_j/loops.py
+- Py2APK/compiler_j/module.py
 - Py2APK/stdlib/py2apk.py
 - Py2APK/stdlib/asyncio.py
+- Py2APK/stdlib/aiohttp.py
 - tests/idioms/await_suspend.py
+- tests/idioms/asyncio_tasks.py
+- tests/test_aiohttp.py
+- tests/test_ast_passes.py
 - tests/test_async_await.py
 - tests/test_async_generators.py
 - tests/test_async_runtime.py
+- docs/ast-passes.md
 - docs/asyncio-threads.md
 - docs/covered.md
 - docs/not-covered.md

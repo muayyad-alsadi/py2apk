@@ -1,281 +1,127 @@
 # Facts: Implement an aiohttp client on top of requests
 
-Each fact in "Measured" comes from a probe on 2026-12-20: OpenJDK
-25.0.5.1 and `aiohttp` 3.14.3. Where the text says Android, the probe ran
-on an emulator with Android 35. No phone was tested.
+Checked again on 2026-12-25, at commit `eab4ad8`: after `async-with`,
+`requests-client`, and `async-pool`. The compiler facts come from probes on
+OpenJDK 25.0.5.1. The library facts come from the real `aiohttp` 3.14.3.
 
 ## Measured: the compiler
 
-- `async with` does not compile now. `async-with` adds it.
+- `async with` compiles, also with two items:
+  `async with semaphore, C() as value`.
 - `await` on a class that has `__await__` is refused:
-  `await requires a Promise or Future`.
-- This pattern works now: a class keeps a `Promise[T]` field, and its
-  `async def __aenter__` returns `await self.task`.
+  `await requires a Promise or Future`. `_await_result` in
+  `Py2APK/compiler_j/async_await.py` makes this error. The method itself
+  compiles, with the result type `Promise[T]`.
+- `gather` is not a function. `_await_all` and `_await_each` put each item
+  in its own `await`, so `gather` refuses the same class.
+- `asyncio.TimeoutError` is a compile error:
+  `unknown type 'asyncio.TimeoutError'`. `_reexported_type` in
+  `Py2APK/compiler_j/base.py` accepts only a class of the project, and not
+  a Java class. `TimeoutError` alone works. It is
+  `java.net.SocketTimeoutException`.
+- `StopAsyncIteration` is a compile error: `unknown local`. So a class
+  with its own `__anext__` cannot be the same file for CPython. An async
+  generator ends with `java.util.NoSuchElementException`.
 - Two modules can have a class with the same name.
   `aiohttp.InvalidURL` and `requests.InvalidURL` stay apart.
-- `asyncio.TimeoutError` in `except` compiles, and then the program stops
-  with `NoClassDefFoundError`. `requests-client` repairs the name
-  lookup. `TimeoutError` alone works. It is
-  `java.net.SocketTimeoutException`.
 
 ## Measured: CPython `aiohttp` 3.14.3
 
+**Requests**
+
 - The module has `request`. It does not have `get`, `post`, `put`,
   `delete`, `head`, `options`, or `patch`. `ClientSession` has them all.
-- `await session.get(url)` works. `await aiohttp.request(...)` raises
-  `TypeError`.
-- A `total` timeout raises `TimeoutError`. It is **not** a `ClientError`.
-- `ClientSession(timeout=5)` raises `ValueError`. It takes a
-  `ClientTimeout`. The default is `total=300`.
-- `"nohost"` and `"http://"` raise `InvalidURL`. `"ftp://x/"` raises
-  another `ClientError`.
-- `await resp.json()` on `text/html` raises `ContentTypeError`.
-  `json(content_type=None)` skips the check.
+- `await session.get(url)` works, and so does
+  `gather(session.get(a), session.get(b))`. `await aiohttp.request(...)`
+  raises `TypeError`.
+- `data=` together with `json=` raises `ValueError`.
 - After `close()`, a request raises `RuntimeError("Session is closed")`.
 - `release()` and `close()` of a response are not async. `close()` of a
   session is.
+- `BasicAuth("u", "p")` sends `Authorization: Basic dTpw`.
+- A session keeps cookies. It does not keep them for a host that is an IP
+  address. So a cookie test must use `localhost`, and not `127.0.0.1`.
 
-## Current State
+**Time limits**
 
-- `async def` starts at the call, on a thread of a pool with no limit.
-  `await` blocks its thread in `Promise.get()`, which raises the first
-  error again. So a wait inside a wait cannot lock the pool. See "Why
-  our asyncio uses real threads" below.
-- `Py2APK/downloader.py` uses the host `aiohttp`. `ty` reads `ty-stubs/`
-  before the host package, so a new `ty-stubs/aiohttp.pyi` must also have
-  what that file uses.
-- `ROADMAP.md` says that `aiohttp` can map to kotlin-stdlib later. This
-  goal replaces that text.
+- The default is `ClientTimeout(total=300, sock_connect=30)`.
+- `total=0` and `total=-1` mean no limit. They are not an error.
+- `ClientSession(timeout=5)` raises `ValueError`.
+- A `total` timeout raises `TimeoutError`. It is **not** a `ClientError`.
+- `sock_connect` and `sock_read` raise `ConnectionTimeoutError` and
+  `SocketTimeoutError`. Both are a `ServerTimeoutError`, which is a
+  `ClientError` **and** a `TimeoutError`.
+
+**Redirects.** The limit is 10, and then `TooManyRedirects`.
+
+| Status | `POST` | `PUT`, `DELETE` |
+|---|---|---|
+| 301, 302 | becomes `GET`, no body | stays, with its body |
+| 303 | becomes `GET`, no body | becomes `GET`, no body |
+| 307 | stays, with its body | stays, with its body |
+
+`requests` is different: 302 makes each method a `GET`, and the limit is
+30. `history` has objects of `ClientResponse`.
+
+**Errors**
+
+| What happens | Class | Bases |
+|---|---|---|
+| Refused connection | `ClientConnectorError` | `ClientOSError`, `ClientConnectionError`, `ClientError` |
+| Unknown host | `ClientConnectorDNSError` | `ClientConnectorError` |
+| TLS | `ClientSSLError` | `ClientConnectorError` |
+| Server closes, no reply | `ServerDisconnectedError` | `ServerConnectionError`, `ClientConnectionError` |
+| Body is cut | `ClientPayloadError` | `ClientError` |
+| `"nohost"`, `"http://"` | `InvalidURL` | `ClientError` |
+| `"ftp://x/"` | `NonHttpUrlClientError` | `ClientError` |
+
+**Body**
+
+- `await resp.json()` on `text/html`, or with no `Content-Type`, raises
+  `ContentTypeError`. `application/problem+json` passes.
+  `json(content_type=None)` skips the check. An empty body gives `None`.
+- With no `Content-Type`, `resp.content_type` is
+  `application/octet-stream`.
+
+## Traps in `requests.py`
+
+- **A limit of 0 means no limit in Java.** This is true for
+  `setConnectTimeout` and `setReadTimeout`. So a remaining time of 0 must
+  be an error, and never go to Java.
+- `_read_stream` reads one byte in each turn. A look at the clock for each
+  byte is slow. Read blocks.
+- `_send_with_redirects` gives each hop the full time again.
+- `ConnectionError` is one class for "no connection", "no reply", and "the
+  body is cut". `aiohttp` has a class for each.
+- `_read_headers` joins equal names with `", "`. A cookie has a comma in
+  `Expires`, so two joined `Set-Cookie` lines cannot be split again.
+- `HttpURLConnection` on OpenJDK refuses `PATCH`. Android accepts it.
+- `HttpURLConnection` turns a `GET` with a body into a `POST`. So it stays
+  refused.
 
 ## Why our asyncio uses real threads
 
-[docs/asyncio-threads.md](../../docs/asyncio-threads.md) is the main
-record, with the latest results. This part has the details for this goal.
-D1 is the goal `async-suspend`, and D2 is the goal `async-nio`.
+[docs/asyncio-threads.md](../../docs/asyncio-threads.md) has the study, the
+numbers, and the options. In short:
 
-**What we have is not a real asyncio.** There is no event loop. Each
-call of an `async def` takes one operating system thread from a pool with
-no limit. `await` blocks the thread of the caller until the result is
-there. The sockets block too. The names are those of `asyncio`, but the
-work is done by threads, and threads are expensive.
-
-**One pool, and threads are used again.** The full program shares one
-`Executors.newCachedThreadPool`. The first `async def` call makes it. The
-pool starts empty. A call takes a free thread. If no thread is free, the
-pool makes a new one, with no limit. A thread that is free for 60 seconds
-ends. A normal `def` call uses no pool thread. Tested on OpenJDK:
-
-- 1000 calls, one after another, used 2 threads.
-- 50 calls at one time used 50 threads.
-
-So the cost is the number of calls that are **open at the same time**, not
-the number of all calls. A caller that waits in `await` still holds its
-thread, so each open `async def` in a chain counts.
-
-**The cost, measured.** The program sent N requests at one time with
-`templates/weather_builtin/src/__PACKAGE__/http_client.py`. The server
-answered only after it had all N. OpenJDK 25.0.5.1, 2026-12-20, not
-Android:
-
-| Program | 1 request | 10 | 100 | Memory, 1 to 100 |
-|---|---|---|---|---|
-| Template, pool threads (now) | 23 threads | 59 | 428 | 45 to 91 MB |
-| One `async def` with `urlopen` | 20 | 29 | 129 | 45 to 66 MB |
-| Template, virtual threads | 29 | 32 | 33 | 47 to 58 MB |
-
-- The template holds **four** pool threads while one request is open,
-  because four `async def` calls are open at that time: the caller,
-  `fetch_json`, `get`, and `reader.read`. The first three only wait.
-- With 100 requests, 302 threads waited in `Promise.get()`. Only 100
-  waited for the network.
-
-So the main cost is `await`, not the socket. This is the key fact for
-each option below.
-
-On an Android 35 emulator, a chain of four `async def` calls with a sleep
-of 50 ms in place of the network gave the same picture: 5, 41, and 338
-pool threads for 1, 10, and 100 chains. One `await` took 47.6 µs. The
-[facts of async-pool](../async-pool/facts.md) have all numbers.
-
-**What Android cannot do.** These are limits of the platform. No compiler
-can go around them:
-
-- **No virtual threads, green threads, or coroutines.** On Android 35,
-  `java.lang.VirtualThread` and `jdk.internal.vm.Continuation` do not
-  exist. The only thread is an operating system thread.
-- **No instruction that pauses a method.** Dalvik bytecode has no
-  `suspend`, `yield`, or `resume`. All 264 opcodes in the smali of apktool
-  3.0.3 were checked. A method can only return or throw, and then its
-  registers are lost. JVM bytecode has none either. OpenJDK does this
-  inside its runtime, and Android 35 does not.
-- **No nested main loop in the public API.** Code on the main thread
-  yields to the `Looper` in one way: it returns.
-- Work on this has started. The AOSP source has a `Continuation` class
-  since the Android 16 tag. It is internal, and `Thread.isVirtual()` still
-  always returns false in `main`. Check again with each new Android.
-
-**What a compiler can do.** It can cut the method into pieces. Before each
-pause, it saves the locals in fields, and then it **returns**. When the
-result is there, `run()` is called again, and a `packed-switch` jumps to
-the next piece. Kotlin does this for `suspend`, because of the same
-limits. Our compiler does it for `yield`, but not yet for `await`.
-
-This works on Android. `async def foo` with two `await sleep(200)` was
-written by hand in smali:
-[async-suspend-example.smali](../../docs/async-suspend-example.smali). On the
-Android 35 emulator:
-
-- 10000 copies waited at the same time on **one** pool thread, and one
-  timer thread. All were done in 467 ms.
-- The same code also ran on the main `Looper`, as a test only. It waited
-  1 second, and the `Looper` ran 189 other events. The longest gap was
-  6 ms.
-
-**Why not `java.nio.channels.Selector`?**
-
-- Java and Android have it. `Selector`, `SocketChannel`, and
-  `javax.net.ssl.SSLEngine` exist since API 1. One thread can watch many
-  sockets. `AsynchronousSocketChannel` exists since API 26.
-- The problem is the pause at `await`. Android cannot pause a method, and
-  our compiler does not cut it into pieces yet. When a socket is ready,
-  the loop must
-  continue the `async def` at the line where it stopped. Our compiled
-  `async def` is a normal `run()` method. It cannot stop in the middle,
-  give back its thread, and continue later.
-- So `Selector` alone removes only the 100 threads that wait for the
-  network. The 302 threads in `Promise.get()` stay.
-- `HttpURLConnection` blocks, and it has no non-blocking mode. So
-  `requests` cannot run **on** the loop thread. It can run on a small
-  separate I/O pool, and the loop continues the task when the result is
-  there. This is option D1 below. An older version of this file said that
-  `requests` cannot be used at all with an event loop. That was too
-  strong.
-- A full event loop with `Selector` (option D2) needs all of this:
-  1. **Compiler:** `await` becomes a stop point in a state machine.
-     Generators already work this way: `$state`, a `lookupswitch`, and
-     locals saved in fields (`_compile_generator_body` and `_emit_yield`
-     in `Py2APK/compiler_j/generators.py`). This is the part to use
-     again. But `yield` is a statement there. `await` can be inside an
-     expression, such as `f(await a, await b)`, so the half-done values
-     must be saved too.
-  2. **Runtime:** a loop with one thread, a queue of ready tasks, timers,
-     a wake-up from other threads, cancellation, and a `Promise` that
-     calls back.
-  3. **Network:** non-blocking connect, TLS by hand with `SSLEngine`, and
-     an HTTP/1.1 reader that takes the bytes in pieces. Also writes that
-     wait when the socket is full (backpressure), and DNS on a helper
-     thread, because `InetAddress.getByName` blocks.
-  4. **Android lifecycle:** who starts and stops the loop when a screen
-     opens and closes, and how a result goes to the main thread.
-  5. **Behavior:** a task would start later, not at the call. One slow
-     Java call in a task would stop all other tasks. Programs that work
-     now could hang.
-- **Kotlin shows the size of this work.** The Kotlin compiler changes
-  each `suspend` function into a state machine that can continue. It is
-  not only a thread pool. Also in Kotlin, blocking I/O still runs on a
-  pool of threads (`Dispatchers.IO`). Py2APK has no such layer for
-  `await`. So the event loop is its own compiler and runtime goal, and not
-  a local change in this client.
-- So both are true. Android has no cheap threads and no way to pause a
-  method. A compiler can still make `await` work with a state machine, and
-  ours does not do that yet.
-- **One thread that waits in `select` for all sockets is possible on
-  Android.** Tested on the emulator: one thread did 100 connections that
-  were open at one time. It is a good plan for the future.
-- Android `Selector` uses `poll(2)`, and OpenJDK on Linux uses `epoll`.
-  Tested on both. For the few sockets of an app, this makes no
-  difference.
-
-**Why not virtual threads?**
-
-- They are the best fit. A blocked virtual thread costs little memory
-  and no operating system thread. Our code does not have to change: in
-  the last row of the table, only the pool in `py2apk$ExecutorHolder`
-  was replaced.
-- **Android does not have them.** The SDK up to API 36 has no
-  `Thread.ofVirtual` and no `newVirtualThreadPerTaskExecutor`. It has
-  only `Thread.isVirtual()`, since API 36. Its
-  [documentation](https://developer.android.com/reference/java/lang/Thread)
-  says that it always returns false, "because virtual thread isn't
-  implemented on Android yet". A library cannot add them, because they
-  are part of the runtime.
-- OpenJDK has them since Java 21. We do not use them there only, because
-  the JVM tests must show what happens on Android.
-
-**The options, for a later decision:**
-
-| Option | Pool threads for 100 open requests | Work | Blocked by |
-|---|---|---|---|
-| A. Pool threads (now) | 338 | none | nothing |
-| B. `async-pool`: 4 ready threads, a ceiling, a queue, and `await f()` on the same thread | 8 in the test, 16 in the plan | medium, in the compiler and the pool | nothing |
-| C. Virtual threads | a few | very small: the pool | Android |
-| D1. `await` as a state machine, and a limited I/O pool | 4, and the limit of the I/O pool | large, in the compiler | nothing |
-| D2. D1, with a `Selector` in place of the I/O pool | 1, and a helper | very large | D1 |
-
-- A and B are measured on Android, with chains of four calls. D1 is
-  measured there too, but with a state machine written by hand. C is
-  measured on OpenJDK only. D2 is tested on Android, also with code written
-  by hand: 100 open HTTPS connections, one pool thread, and one `select`
-  thread.
-- **B** works because the caller only waits, so its own thread can do the
-  work. The price: 16 requests are open at one time, and the others wait
-  in the queue. With 8, 100 requests of 50 ms took 757 ms.
-- **D1** removes that price. An `await` gives its thread back, and an I/O
-  job never waits for another task, so the I/O pool can have its own
-  limit. `requests` stays the transport. No `SSLEngine` and no own HTTP
-  code are needed. Kotlin does this with `Dispatchers.Default` and
-  `Dispatchers.IO`. The price: when the I/O pool is full, requests wait.
-  100 requests of 50 ms took 104 ms with 64 I/O threads, and 655 ms with 8.
-- **D2** can come after D1, with no second change of the compiler.
-
-**Our choice: B first, in the goal `async-pool`.** An app sends a few
-requests at one time, so a small pool is enough. It starts with 4 threads
-and grows to 16 in a burst. The tests above used 8. A blocking call in an
-`async def` is safe for the screen, because no `async def` runs on the UI
-thread. The public names are those of CPython, so a program does not
-change when we change the inside.
-
-**Decide again when one of these is true:**
-
-- Android has virtual threads. Use C on those devices, and B on the old
-  ones.
-- A program needs more than 16 open connections at one time, or long ones,
-  such as WebSockets. Use D1, then D2.
-- We need `task.cancel()`, or `wait_for` for any task. A thread that
-  blocks in a socket cannot stop at the `await`. Use D1.
-
-B is cheap, and it does not stop C or D.
-
-## The weather client, and what it changes
-
-`templates/weather_builtin/src/__PACKAGE__/http_client.py` is an HTTP
-`GET` client in Python on `asyncio.open_connection`.
-
-- It looks non-blocking, but it is not. `open_connection` uses a
-  `java.net.Socket`, and `reader.read` blocks a pool thread.
-- **It does not change the choice for now.** It has only `GET`, and no
-  time limit, redirects, gzip, or kept connection. To use it in
-  `aiohttp.py` now, we must write all that a second time, and each request
-  still blocks threads.
-- It must still compile after this goal
-  (`tests/test_templates_compile.py`).
-- **It changes the plan for option D2.** Its code uses only the stream
-  interface. With a `Selector` under `open_connection`, this file works
-  with no change, but `aiohttp.py` on `requests` does not. So this file
-  is the start of the transport for option D2.
-- It has two faults, both tested. It accepts a cut reply: the server
-  said 100 bytes and sent 5, and the result was `200` and `ok`. It also
-  leaves the port out of the `Host` header. Do not copy these.
+- Android has no virtual threads, and no way to pause a method.
+- `async-pool` is done. The pool has 4 ready threads, a ceiling of 16, and
+  a queue. `await` of an `async def` stays on its thread.
+- So this goal uses `requests`, which blocks one pool thread for each open
+  request. `async-suspend` moves this call to an I/O pool. `async-nio`
+  replaces it with a `Selector`.
 
 ## Decisions
 
-- **Transport:** `aiohttp.py` calls `requests`, which blocks. This fits
-  options A and B, because the thread of the task waits in any case. Keep
-  all calls of `requests` in one private function. Option D1 can move it
-  to an I/O pool, and option D2 can replace it.
-- **Threads:** `async with session.get(url)` needs about three threads:
-  the task, the request, and `__aenter__`. After `async-pool`, about two,
-  and not more than 16 in total. These numbers are expected, not measured.
+- **The seam is one hop.** One private function of `aiohttp.py` sends one
+  request and gives back one raw reply:
+  `async def _exchange(method, url, headers, body, limits) -> _Reply`.
+  `_Reply` has the status, the reason, the header lines as pairs, and the
+  raw body. Redirects, cookies, `auth`, gzip, and errors are above it. So
+  `async-suspend` and `async-nio` change this function, and nothing else.
+- **No second copy of HTTP code.** `aiohttp.py` uses the helpers of
+  `requests.py`, such as `_prepare_url`, `_prepare_body`,
+  `_resolve_location`, and `_should_strip_auth`.
 - **Start:** a request starts at the call, as each `async def` does here.
   So `gather(session.get(a), session.get(b))` runs both at the same time.
 - **Body:** the full body is read before `__aenter__` returns. The
@@ -283,36 +129,43 @@ B is cheap, and it does not stop C or D.
 - **Names:** each public name exists in CPython `aiohttp` 3. The user
   decided on 2026-12-20 that there is no module-level `get` or `post`,
   because the real module does not have them.
+- **One base class.** Java allows only one. `ServerTimeoutError` extends
+  the class of `TimeoutError`, so `except TimeoutError` works, and `except
+  aiohttp.ClientError` does not catch it. `InvalidURL` is not a
+  `ValueError`. Write both in `docs/not-covered.md`.
+- **`requests` gets the same parts.** Cookies, `auth=`, `files=`, and
+  `proxies=` need the same helpers, so both clients get them in this goal.
 
 ## Constraints
 
-- All Java calls exist since Android API 1.
+- All Java calls exist since API 21. `java.util.Base64` needs API 26, so
+  it cannot be used. `java.net.CookieManager` is there since API 9.
+- Never call `CookieHandler.setDefault`. It changes the full process.
 - Tests run with no host `aiohttp` and no host `requests`.
 - Do not add a dependency, such as OkHttp or kotlin-stdlib.
+- `Py2APK/downloader.py` uses the host `aiohttp`. It does not change. `ty`
+  reads `ty-stubs/` first, so the new stub must have what that file uses.
 - Run `touch Py2APK/stdlib` after each edit there.
 
 ## Non-Goals
 
-Write these in `docs/not-covered.md`:
+Each one has its place or its reason. Write them in
+`docs/not-covered.md`.
 
-- Module-level `get`, `post`, `put`, `patch`, `delete`, `head`, and
-  `options`. CPython does not have them.
-- An event loop, `Selector`, virtual threads, `task.cancel()`, and
-  `wait_for`. The reasons are above.
-- Cookies, `auth`, proxies, connectors, TLS options, WebSockets, and the
-  server.
-- `resp.content`, `FormData`, and files.
-- `ClientTimeout` with a field other than `total`.
-- The redirect rules are those of `requests`. CPython `aiohttp` keeps
-  `PUT`, `PATCH`, and `DELETE` after a 302, and stops after 10 redirects,
-  not 30.
-- `resp.url` is a `str`, not a `yarl.URL`.
-- `RequestInfo`, the full constructors of the exceptions, and a Python
-  traceback object.
-
-Good next goals: cookies (after `requests` has them), and a streamed
-download.
+| Not here | Where, or why |
+|---|---|
+| `wait_for`, `timeout`, `task.cancel()` | `async-suspend`. A blocked thread cannot stop at an `await` |
+| A body that is read in pieces from the network | `async-nio`. An open body holds its thread now |
+| `ws_connect` | `async-nio`. A long connection holds its thread now |
+| `TCPConnector(limit=...)` | `async-nio`. Now the ceiling of the pool is the limit |
+| Module-level `get`, `post`, and the others | Never. CPython does not have them |
+| A server | Never. An Android app is a client |
+| `ssl=False`, `verify=False` | Never. It accepts each certificate |
+| `GET` with a body | Never. `HttpURLConnection` sends a `POST` |
+| `yarl.URL` | Never. `resp.url` is a `str`, and `str(resp.url)` works on both |
+| `RequestInfo`, `TraceConfig`, a Python traceback object | Never. No value for an app |
 
 ## Git Pin Points
 - goal created: `77101cb`
 - plan revised: `a84d388`
+- plan checked against the code after `async-pool`: `eab4ad8`

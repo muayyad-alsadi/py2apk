@@ -1310,7 +1310,7 @@ wraps task failures in `ExecutionException`, with the original failure
 as its cause. A `Future` result is `Object` unless an annotated
 assignment, `return`, call argument, or `typing.cast(...)` narrows it.
 
-`async def __init__`, decorated `async def`, nested async definitions,
+`async def __init__`, decorated `async def`,
 missing annotations, and storing a `None` await are rejected with
 source locations. Awaited `Callable` values stay out of scope.
 

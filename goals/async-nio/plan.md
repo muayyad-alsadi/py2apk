@@ -8,10 +8,9 @@ Read [facts.md](facts.md) first. Start when `async-suspend` and
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
       `Selector`, `SSLEngine`, and `HttpEngine`. Record each query and its
       match count.
-- [ ] Measure if it is worth it: 16, 30, and 100 requests with
-      `async-suspend` and the blocking `requests`, on a phone if possible.
-      Write the numbers in `evidence.md`. If apps do not need more than 16
-      open requests, stop here, and say so in `docs/asyncio-threads.md`.
+- [ ] Measure 16, 64, and 200 requests with the I/O pool of
+      `async-suspend`, on the emulator, with time, threads, and memory.
+      Write the numbers in `evidence.md`. They are the base for Phase 4.
 - [ ] Try `HttpEngine` in one small app. Write down what it saves, and
       what old devices need.
 
@@ -26,10 +25,17 @@ Read [facts.md](facts.md) first. Start when `async-suspend` and
 
 ## Phase 3 — HTTP for `aiohttp`
 
-- [ ] Replace the private function in `aiohttp.py`. All tests of
-      `aiohttp-client` still pass.
-- [ ] Add what facts lists: chunked, no length, gzip, redirects, a cut
-      reply, connections that are used again, and a limit of connections.
+- [ ] Replace `_exchange` in `aiohttp.py`. All tests of `aiohttp-client`
+      still pass.
+- [ ] Add what facts lists: chunked, no length, a cut reply, connections
+      that are used again, and a limit of connections with
+      `TCPConnector(limit=100)`.
+- [ ] `resp.content` reads from the network in pieces, so a large download
+      does not fill the memory. `release()` and the end of `async with`
+      close an unread body. `sock_read` is the limit for each piece.
+- [ ] `session.ws_connect(url)`: `send_str`, `send_bytes`, `receive`,
+      `async for`, ping and pong, and `close`. A server with text, bytes, a
+      message in several frames, and a close from each side.
 
 ## Phase 4 — Verification
 
