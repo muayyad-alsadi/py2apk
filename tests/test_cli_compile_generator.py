@@ -14,6 +14,7 @@ from _compile_helpers import (
     _compiled_named,
     _compiled_outputs,
     _compiled_with_stdlib,
+    _compiled_with_stdlib_outputs,
 )
 from test_print_call_and_bytes_text import _find_jvm_tools
 
@@ -388,16 +389,16 @@ class Host:
             r'\.field private "py2apk_for_exc_\d+" Ljava/lang/IllegalArgumentException;',
         )
 
-    def test_rejects_yield_in_finally_everywhere(self) -> None:
-        cases = (
+    def test_yield_in_finally_compiles_for_generators_and_rejects_cm(self) -> None:
+        valid_cases = (
             (
                 "sync_direct",
                 "from collections.abc import Iterator\n"
                 "def g() -> Iterator[int]:\n"
                 "    try:\n"
-                "        pass\n"
+                "        yield 1\n"
                 "    finally:\n"
-                "        yield 1\n",
+                "        yield 2\n",
             ),
             (
                 "sync_nested_if",
@@ -410,57 +411,20 @@ class Host:
                 "            yield 1\n",
             ),
             (
-                "sync_nested_for",
-                "from collections.abc import Iterator\n"
-                "def g() -> Iterator[int]:\n"
-                "    try:\n"
-                "        pass\n"
-                "    finally:\n"
-                "        for i in range(2):\n"
-                "            yield i\n",
-            ),
-            (
-                "sync_nested_while",
-                "from collections.abc import Iterator\n"
-                "def g() -> Iterator[int]:\n"
-                "    try:\n"
-                "        pass\n"
-                "    finally:\n"
-                "        while False:\n"
-                "            yield 1\n",
-            ),
-            (
-                "sync_nested_with",
-                "from collections.abc import Iterator\n"
-                "from contextlib import nullcontext\n"
-                "def g() -> Iterator[int]:\n"
-                "    try:\n"
-                "        pass\n"
-                "    finally:\n"
-                "        with nullcontext():\n"
-                "            yield 1\n",
-            ),
-            (
-                "sync_nested_try",
-                "from collections.abc import Iterator\n"
-                "def g() -> Iterator[int]:\n"
-                "    try:\n"
-                "        pass\n"
-                "    finally:\n"
-                "        try:\n"
-                "            yield 1\n"
-                "        except ValueError:\n"
-                "            pass\n",
-            ),
-            (
                 "async_direct",
                 "from collections.abc import AsyncIterator\n"
                 "async def g() -> AsyncIterator[int]:\n"
                 "    try:\n"
-                "        pass\n"
+                "        yield 1\n"
                 "    finally:\n"
-                "        yield 1\n",
+                "        yield 2\n",
             ),
+        )
+        for label, source in valid_cases:
+            with self.subTest(case=label):
+                outs = _compiled_with_stdlib_outputs(source)
+                self.assertIn("lookupswitch", "\n".join(outs.values()))
+        cm_cases = (
             (
                 "cm_only_yield_in_finally",
                 "from collections.abc import Iterator\n"
@@ -484,7 +448,7 @@ class Host:
                 "        yield 2\n",
             ),
         )
-        for label, source in cases:
+        for label, source in cm_cases:
             with (
                 self.subTest(case=label),
                 self.assertRaises(JasminCompilerError) as raised,

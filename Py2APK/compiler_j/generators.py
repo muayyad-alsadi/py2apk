@@ -891,6 +891,9 @@ def _compile_context_generator(
     self: _GeneratorsMixin, node: ast.FunctionDef | ast.AsyncFunctionDef
 ) -> None:
     self._reject_bad_yields(node)
+    for child in ast.walk(node):
+        if isinstance(child, ast.Try) and (found := _yield_in_finally(child)):
+            raise self.error(found, "yield in finally is not supported")
     before, yielded, after = self._split_context_body(node)
 
     def build_class(
@@ -1161,18 +1164,23 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
     ) -> None:
         _compile_sync_generator(self, node)
 
-    def _emit_generator_dispatch(self, internal: str, start_label: str) -> None:
-        self._instruction("aload_0")
-        self._instruction(f"getfield {internal}/$state I")
-        self._instruction("aload_0")
-        self._instruction("iconst_m1")
-        self._instruction(f"putfield {internal}/$state I")
-        self._instruction("lookupswitch")
-        self._instruction(f"0 : {start_label}")
+    def _generator_dispatch_lines(
+        self, internal: str, start_label: str
+    ) -> list[str]:
+        lines = [
+            "    aload_0",
+            f"    getfield {internal}/$state I",
+            "    aload_0",
+            "    iconst_m1",
+            f"    putfield {internal}/$state I",
+            "    lookupswitch",
+            f"    0 : {start_label}",
+        ]
         for index, label in enumerate(self.resume_labels, start=1):
-            self._instruction(f"{index} : {label}")
-        self._instruction(f"default : {self.generator_exhausted}")
-        self._instruction(f"{start_label}:", indented=False)
+            lines.append(f"    {index} : {label}")
+        lines.append(f"    default : {self.generator_exhausted}")
+        lines.append(f"{start_label}:")
+        return lines
 
     def _compile_generator_body(
         self,
@@ -1185,10 +1193,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         promise_elements: dict[str, str] | None = None,
         async_elements: dict[str, str] | None = None,
     ) -> tuple[list[str], int, list[tuple[str, str]]]:
-        yield_count = sum(
-            isinstance(child, ast.Expr) and isinstance(child.value, ast.Yield)
-            for child in ast.walk(node)
-        )
         saved = (
             self.instructions,
             self.locals,
@@ -1218,7 +1222,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.generator_internal, self.generator_element = internal, element
         self.generator_fields, self.generator_spill_marks = {}, []
         self.yield_cursor = 0
-        self.resume_labels = [self._label("gen") for _index in range(yield_count)]
+        self.resume_labels = []
         self.generator_exhausted = self._label("genend")
         self.in_async, self.discard_expression = in_async, False
         self.promise_elements = dict(promise_elements or {})
@@ -1237,7 +1241,6 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.lambda_body = "self" in self.locals
         try:
             load_mark = len(self.instructions)
-            self._emit_generator_dispatch(internal, start_label)
             body_start = self._label("genbody")
             body_end = self._label("genbodyend")
             stop_err = self._label("genstoperr")
@@ -1267,7 +1270,10 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             spill_lines = self._spill_generator_fields()
             for mark in reversed(self.generator_spill_marks):
                 self.instructions[mark:mark] = spill_lines
-            self.instructions[load_mark:load_mark] = self._reload_generator_fields()
+            prefix = self._reload_generator_fields() + self._generator_dispatch_lines(
+                internal, start_label
+            )
+            self.instructions[load_mark:load_mark] = prefix
             body = list(self.instructions)
             limit = self.next_local
             fields = [self.generator_fields[k] for k in sorted(self.generator_fields)]
@@ -1386,19 +1392,16 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 raise self.error(child, "yield from is unsupported")
             if isinstance(child, ast.Lambda) and _has_yield(child):
                 raise self.error(child, "yield inside a lambda is unsupported")
-            if isinstance(child, ast.Try) and (found := _yield_in_finally(child)):
-                raise self.error(found, "yield in finally is not supported")
 
     def _emit_yield(self, node: ast.Yield) -> None:
-        if self.generator_internal is None or self.generator_element is None:
-            raise self.error(node, "yield is only supported in a generator method")
-        if node.value is None:
-            raise self.error(node, "yield requires a value")
         if (
-            self.yield_cursor >= len(self.resume_labels)
+            self.generator_internal is None
+            or self.generator_element is None
             or self.generator_exhausted is None
         ):
             raise self.error(node, "yield is only supported in a generator method")
+        if node.value is None:
+            raise self.error(node, "yield requires a value")
         element = self.generator_element
         actual = self._expression_as(node.value, element)
         if actual != element:
@@ -1414,9 +1417,10 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 raise self.error(node, f"yield type {actual} does not match {element}")
         self._hold_named("$yield", actual)
         self.generator_spill_marks.append(len(self.instructions))
-        state = self.yield_cursor + 1
-        resume = self.resume_labels[self.yield_cursor]
-        self.yield_cursor += 1
+        resume = self._label("gen")
+        self.resume_labels.append(resume)
+        state = len(self.resume_labels)
+        self.yield_cursor = state
         self._instruction("aload_0")
         self._emit_int(state)
         self._instruction(f"putfield {self.generator_internal}/$state I")

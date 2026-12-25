@@ -319,15 +319,6 @@ _REJECTED_CASES = {
         "async def f() -> None:\n    yield 1\n",
         "async generator requires an element type",
     ),
-    "yield_in_finally": (
-        "from collections.abc import AsyncIterator\n\n"
-        "async def f() -> AsyncIterator[int]:\n"
-        "    try:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        yield 1\n",
-        "yield in finally is not supported",
-    ),
     "async_yield_from": (
         "async def f() -> int:\n    yield from g()\n",
         "yield from is unsupported",
