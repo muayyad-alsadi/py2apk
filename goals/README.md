@@ -29,10 +29,9 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 ## Summary
 - **Total Goals**: 31
 - 🟡 **Ready to Execute (Pending)**: 1 (0 independent ⚡, 1 unblocked 🔗)
-- ⛔ **Blocked on Prerequisites**: 1
-- 🟢 **Implemented**: 29 (1 verified 📜, 28 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 30 (1 verified 📜, 29 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 28 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 557/613 completed (90%)
+- 📋 **Execution Tasks Progress**: 592/613 completed (96%)
 
 ---
 
@@ -40,8 +39,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`async-suspend`](async-suspend/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#25)` | Deps met: async-pool, ast-passes, async-with, generator-try-except, aiohttp-client | `await` gives its thread back (challenging) — Now a task that waits keeps its thread. After this goal, a task that waits keeps... | `/goal goals/async-suspend/goal.md` |
-| [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP ⛔ Blocked (#26)` | Prereqs: async-suspend | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |
+| [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP 🔗 Ready (#26)` | Deps met: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |
 
 ---
 
@@ -77,4 +75,5 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`keyerror-message`](keyerror-message/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`const-format-templates`](const-format-templates/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `370ce6f` |
-| [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `737a96c` |
+| [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `737a96c` |
+| [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `d1a9472` |

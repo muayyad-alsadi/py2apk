@@ -207,4 +207,5 @@ for i in range(n):
 
 ## Git Pin Points
 - goal created: `a84d388`
-- plan checked against the code after `async-pool`: `eab4ad8`
+- goal first verification passed: `d1a9472`
+- goal last verification passed: `d1a9472`
