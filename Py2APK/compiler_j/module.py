@@ -74,6 +74,7 @@ from Py2APK.compiler_j.types import (
     ORDER_METHODS,
     JasminCompilerError,
     LocalType,
+    _await_generator_return,
     _constant_annotation_descriptor,
     _dataclass_default_message,
     _DefaultField,
@@ -295,9 +296,19 @@ class _ModuleBaseMixin(_CompilerBase):
             if has_promoted_list_return(node)
             else node.returns
         )
+        awaited = (
+            _await_generator_return(node.returns, self.imports)
+            if node.name == "__await__" and not _has_yield(node)
+            else None
+        )
+        ret_descriptor = (
+            _promise_type(self._annotation(awaited))
+            if awaited is not None
+            else self._annotation(ret_ann)
+        )
         return _MethodSignature(
             tuple(params),
-            self._annotation(ret_ann),
+            ret_descriptor,
             opcode=opcode,
             owner=owner,
             parameter_names=tuple(names),
@@ -1293,6 +1304,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             else:
                 signature = self._function_signature(function)
                 self._record_async_iter_return(function)
+                self._record_promise_return(function.name, signature.result)
             self.methods[function.name] = signature
         self.project.setdefault(
             self.class_internal,
@@ -1576,13 +1588,6 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if qualified in self.project:
             return qualified
         return name if name in self.project else None
-
-    def _java_class(self, internal: str) -> bool:
-        if self.catalog.super_of(internal) is not None or self.catalog.is_interface(
-            internal
-        ):
-            return True
-        return bool(self.catalog.methods_of(internal))
 
     def _missing_import(self, name: str) -> str:
         from Py2APK.module_resolve import describe_search
@@ -1894,9 +1899,16 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         else:
             signature = self._method_signature(item)
             self._record_async_iter_return(item)
+            self._record_promise_return(item.name, signature.result)
         return _rebind_signature_return(
             signature, signature.result, owner=self.class_internal
         )
+
+    def _record_promise_return(self, name: str, result: str) -> None:
+        if result == _descriptor(_PY2APK_PROMISE):
+            items = _items_of(result)
+            if items:
+                self.promises[name] = items[0]
 
     def _emit_class_constructors(
         self,

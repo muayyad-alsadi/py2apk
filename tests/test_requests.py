@@ -6,167 +6,11 @@ installed. Both outputs must match the fixed text in this file.
 
 from __future__ import annotations
 
-import gzip
-import subprocess
-import sys
 import textwrap
-import time
 import unittest
-from collections.abc import Generator
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock, Thread
-from typing import cast
 
+from _compile_helpers import _host_module_output, _serving
 from test_python_idioms import _run_program
-
-_SERVER_LOCK = Lock()
-
-
-class _Server(ThreadingHTTPServer):
-    daemon_threads = True
-
-    def __init__(self) -> None:
-        super().__init__(("127.0.0.1", 0), _Handler)
-        self.seen: list[tuple[str, str, str, str, str]] = []
-
-    @property
-    def port(self) -> int:
-        return int(self.server_address[1])
-
-    def record(self, method: str, path: str, auth: str, ctype: str, body: str) -> None:
-        with _SERVER_LOCK:
-            self.seen.append((method, path, auth, ctype, body))
-
-    def hits(self, path: str) -> int:
-        with _SERVER_LOCK:
-            return sum(1 for entry in self.seen if entry[1] == path)
-
-
-class _Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        return
-
-    def _body(self) -> bytes:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        return self.rfile.read(length) if length > 0 else b""
-
-    def _send(self, code: int, body: bytes, headers: list[tuple[str, str]]) -> None:
-        self.send_response(code)
-        for name, value in headers:
-            self.send_header(name, value)
-        if code not in (204, 304):
-            self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if self.command == "HEAD" or code in (204, 304):
-            return
-        try:
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            return
-
-    def _handle(self) -> None:
-        server = cast(_Server, self.server)
-        raw = self._body()
-        body_text = raw.decode("utf-8", "replace")
-        ctype = self.headers.get("Content-Type", "-")
-        auth = self.headers.get("Authorization", "-")
-        server.record(self.command, self.path, auth, ctype, body_text)
-        path = self.path.split("?", 1)[0]
-        parts = path.split("/")
-        if path == "/close" and self.command == "POST":
-            self.close_connection = True
-            return
-        if path == "/slow":
-            time.sleep(2)
-            self._send(200, b"late", [])
-            return
-        if path == "/gzip":
-            packed = gzip.compress(b"packed text")
-            self._send(
-                200, packed, [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")]
-            )
-            return
-        if path == "/head-gzip":
-            self._send(
-                200, b"", [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")]
-            )
-            return
-        if path == "/empty204":
-            self._send(204, b"", [])
-            return
-        if path == "/latin1":
-            self._send(
-                200,
-                b"caf\xe9",
-                [("Content-Type", "text/plain; charset=iso-8859-1")],
-            )
-            return
-        if path == "/dup":
-            self._send(
-                200,
-                b"ok",
-                [("Content-Type", "text/plain"), ("X-Dup", "a"), ("X-Dup", "b")],
-            )
-            return
-        if path == "/json":
-            self._send(
-                200,
-                b'{"a": 1, "b": [2, 3]}',
-                [("Content-Type", "application/json")],
-            )
-            return
-        if len(parts) == 3 and parts[1] == "status":
-            code = int(parts[2])
-            self._send(code, f"error {code}".encode(), [("Content-Type", "text/plain")])
-            return
-        if path == "/loop":
-            self._send(302, b"", [("Location", "/loop")])
-            return
-        if path == "/gofile":
-            self._send(302, b"", [("Location", "file:///etc/hostname")])
-            return
-        if len(parts) == 4 and parts[1] == "go":
-            # /go/<code>/echo: relative Location to /echo
-            self._send(int(parts[2]), b"", [("Location", "/" + parts[3])])
-            return
-        if len(parts) == 4 and parts[1] == "goabs":
-            # /goabs/<code>/<port>: absolute Location to another port
-            location = f"http://127.0.0.1:{parts[3]}/echo"
-            self._send(int(parts[2]), b"", [("Location", location)])
-            return
-        sent_type = ctype if ctype == "application/json" else "-"
-        if path == "/badgzip":
-            self._send(
-                200,
-                b"not gzip data",
-                [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")],
-            )
-            return
-        line = f"{self.command}|{self.path}|{sent_type}|{auth}|{body_text}"
-        self._send(200, line.encode("utf-8"), [("Content-Type", "text/plain; charset=utf-8")])
-
-    do_GET = _handle
-    do_POST = _handle
-    do_PUT = _handle
-    do_PATCH = _handle
-    do_DELETE = _handle
-    do_HEAD = _handle
-    do_OPTIONS = _handle
-
-
-@contextmanager
-def _serving() -> Generator[_Server]:
-    server = _Server()
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def _program(port: int) -> str:
@@ -310,23 +154,7 @@ def _expected(port: int) -> str:
 
 
 def _host_output(source: str) -> str | None:
-    """Run the program with CPython and the host requests, or None if absent."""
-    probe = subprocess.run(
-        [sys.executable, "-c", "import requests"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if probe.returncode != 0:
-        return None
-    run = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", source + "\nmain([])\n"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=120,
-    )
-    return run.stdout
+    return _host_module_output("requests", source)
 
 
 class RequestsModuleTests(unittest.TestCase):
@@ -487,6 +315,48 @@ class RequestsModuleTests(unittest.TestCase):
             "GET|/echo|-|-|\nGET|/echo|-|Bearer t|\n",
         )
         self.assertEqual(other[-1][2], "-")
+
+    def test_cookies_auth_files_proxies_and_base64(self) -> None:
+        with _serving() as server, _serving() as proxy:
+            base = f"http://127.0.0.1:{server.port}"
+            proxy_url = f"http://127.0.0.1:{proxy.port}"
+            source = (
+                "import base64\n"
+                "import requests\n"
+                "def main(args: list[str]) -> None:\n"
+                '    enc = base64.b64encode(b"hello world!")\n'
+                '    dec = base64.b64decode(enc)\n'
+                '    print("b64", enc.decode("utf-8"), dec.decode("utf-8"))\n'
+                '    dec2 = base64.b64decode("dTpw")\n'
+                '    print("b64str", dec2.decode("utf-8"))\n'
+                f'    base = "{base}"\n'
+                "    with requests.Session() as s:\n"
+                '        s.get(base + "/login")\n'
+                '        r = s.get(base + "/cookies")\n'
+                '        print("cookies", r.text)\n'
+                '        r = s.get(base + "/cookies", cookies={"extra": "1"})\n'
+                '        print("cookies-extra", r.text)\n'
+                '    r = requests.get(base + "/echo", auth=("u", "p"))\n'
+                '    print("auth", r.text)\n'
+                '    r = requests.post(base + "/multipart", data={"k": "v"}, files={"up": ("a.txt", b"data123", "text/plain")})\n'
+                '    print("files", r.text.startswith("True|"), "a.txt" in r.text, "data123" in r.text, "name=\\"k\\"" in r.text)\n'
+                f'    r = requests.get(base + "/echo", proxies={{"http": "{proxy_url}"}})\n'
+                '    print("proxy", r.text.startswith("PROXY|GET|"))\n'
+            )
+            jvm_out = _run_program(self, source)
+            expected = (
+                "b64 aGVsbG8gd29ybGQh hello world!\n"
+                "b64str u:p\n"
+                "cookies sid=abc; tok=xyz\n"
+                "cookies-extra extra=1; sid=abc; tok=xyz\n"
+                "auth GET|/echo|-|Basic dTpw|\n"
+                "files True True True True\n"
+                "proxy True\n"
+            )
+            self.assertEqual(jvm_out, expected)
+            host = _host_output(source)
+            if host is not None:
+                self.assertEqual(host, expected)
 
 
 if __name__ == "__main__":

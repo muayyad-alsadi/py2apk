@@ -248,6 +248,14 @@ class _AsyncIteratorMixin(_CompilerBase):
         return self._call_promise_element(node)
 
     def _call_promise_element(self, node: ast.Call) -> str | None:
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "__await__"
+            and not node.args
+            and not node.keywords
+            and self._type_of(node.func.value) == _PROMISE_DESCRIPTOR
+        ):
+            return self._promise_element(node.func.value)
         py2apk_name = self._py2apk_call_name(node)
         if py2apk_name == "resolved":
             argument = self._single_call_argument(node)
@@ -594,11 +602,49 @@ class _AsyncMixin(_AsyncIteratorMixin):
     def _awaited_type(self, node: ast.Await, expected: str | None) -> str:
         return self._await_result(node, expected, emit=False)
 
+    def _awaitable_promise(self, expr: ast.expr) -> ast.expr | None:
+        """Turn an object with ``__await__`` into a ``Promise`` call, or None."""
+        actual = self._type_of(expr)
+        if not (actual.startswith("L") and actual.endswith(";")):
+            return None
+        internal = _internal_name(actual)
+        for current in self._owner_chain(internal):
+            methods = (
+                self.methods
+                if current == self.class_internal
+                else (
+                    self.project[current].methods
+                    if current in self.project
+                    else None
+                )
+            )
+            if methods is None or "__await__" not in methods:
+                continue
+            sig = methods["__await__"]
+            if (
+                sig.opcode == "invokevirtual"
+                and not sig.parameters
+                and sig.result == _PROMISE_DESCRIPTOR
+            ):
+                attr = ast.copy_location(
+                    ast.Attribute(value=expr, attr="__await__", ctx=ast.Load()),
+                    expr,
+                )
+                return ast.copy_location(ast.Call(func=attr, args=[], keywords=[]), expr)
+            return None
+        return None
+
+    def _await_promise_or_type(
+        self, node: ast.Await, expr: ast.expr, expected: str | None, *, emit: bool
+    ) -> str:
+        if emit:
+            return self._await_promise(node, expr, expected)
+        return self._promise_awaited_type(node, expr, expected)
+
     def _await_result(
         self, node: ast.Await, expected: str | None, *, emit: bool
     ) -> str:
-        waits = self.in_async or isinstance(node, _Run)
-        if emit and not waits:
+        if emit and not (self.in_async or isinstance(node, _Run)):
             raise self.error(node, "await is only supported inside async def")
         if emit and isinstance(node, _Run):
             self._instruction("invokestatic py2apk/check_run_thread()V")
@@ -607,13 +653,16 @@ class _AsyncMixin(_AsyncIteratorMixin):
             return self._await_all(expr, emit=emit)
         actual = self._type_of(expr)
         if actual == _PROMISE_DESCRIPTOR:
-            if emit:
-                return self._await_promise(node, expr, expected)
-            return self._promise_awaited_type(node, expr, expected)
+            return self._await_promise_or_type(node, expr, expected, emit=emit)
         if self._is_future_type(actual):
-            if emit:
-                return self._await_future(node, expr, expected)
-            return self._future_awaited_type(node, expected)
+            return (
+                self._await_future(node, expr, expected)
+                if emit
+                else self._future_awaited_type(node, expected)
+            )
+        awaited = self._awaitable_promise(expr)
+        if awaited is not None:
+            return self._await_promise_or_type(node, awaited, expected, emit=emit)
         raise self.error(node, "await requires a Promise or Future")
 
     def _await_all(self, node: ast.Call, *, emit: bool) -> str:
@@ -642,7 +691,14 @@ class _AsyncMixin(_AsyncIteratorMixin):
 
     def _await_each(self, node: ast.Call, source: ast.expr, *, emit: bool) -> str:
         started = _listed(source)
-        items = _items_of(self._sequence_element(self._type_of(started)) or "")
+        element_type = self._sequence_element(self._type_of(started)) or ""
+        items = _items_of(element_type)
+        if not items and element_type.startswith("L") and element_type.endswith(";"):
+            awaited_elem = self._promises_for_owner(
+                _internal_name(element_type), "__await__"
+            )
+            if awaited_elem is not None:
+                items = (awaited_elem,)
         if items == ("V",):
             if emit:
                 self._each_value(
@@ -1152,7 +1208,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
             "    aload_0",
             f"    getfield {task_internal}/$promise Lpy2apk/Promise;",
             "    aload_0",
-            f"    invokespecial {task_internal}/$body(){_jvm_descriptor(element)}",
+            f"    invokevirtual {task_internal}/$body(){_jvm_descriptor(element)}",
         ]
         if element == "V":
             lines.append("    aconst_null")

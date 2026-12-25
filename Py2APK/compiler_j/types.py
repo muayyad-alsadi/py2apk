@@ -1368,6 +1368,7 @@ BUILTIN_CLASSES = {
     "FileNotFoundError": "java/io/FileNotFoundException",
     "AttributeError": "java/lang/NullPointerException",
     "StopIteration": "java/util/NoSuchElementException",
+    "StopAsyncIteration": "java/util/NoSuchElementException",
     "GeneratorExit": "py2apk/GeneratorExit",
     "UnicodeDecodeError": "java/nio/charset/CharacterCodingException",
     "ConnectionError": "java/net/SocketException",
@@ -1450,6 +1451,32 @@ def _yielded_type(node: ast.Subscript) -> ast.expr | None:
     if len(items) != 3 or not all(_is_none(item) for item in items[1:]):
         return None
     return items[0]
+
+
+def _await_generator_return(
+    node: ast.expr | None, imports: dict[str, str]
+) -> ast.expr | None:
+    """Return ``T`` from ``Generator[Any, None, T]`` for ``__await__``."""
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            parsed = ast.parse(node.value, mode="eval").body
+        except SyntaxError:
+            return None
+        if not isinstance(parsed, ast.expr):
+            return None
+        return _await_generator_return(parsed, imports)
+    if (
+        not isinstance(node, ast.Subscript)
+        or not isinstance(node.value, ast.Name)
+        or imports.get(node.value.id) != _JAVA_ITERATOR
+        or not isinstance(node.slice, ast.Tuple)
+        or len(node.slice.elts) != 3
+        or not _is_none(node.slice.elts[1])
+    ):
+        return None
+    return node.slice.elts[2]
 
 
 def _static_matches(signature: _MethodSignature, static: bool) -> bool:

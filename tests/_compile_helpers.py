@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import gzip
 import io
+import json
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import redirect_stdout
+from collections.abc import Generator, Iterable, Iterator, Mapping
+from contextlib import contextmanager, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import ClassVar, Generic, TypeVar
+from threading import Barrier, BrokenBarrierError, Lock, Thread
+from typing import ClassVar, Generic, TypeVar, cast
 
 from Py2APK.cli_compile import compile_project
 from Py2APK.compiler_j import (
@@ -457,6 +463,8 @@ def _alias_catalog(database: Path) -> None:
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        ("java/net/SocketTimeoutException", "<init>", "", "V", 0, "invokespecial"),
+        ("java/net/SocketTimeoutException", "<init>", string, "V", 0, "invokespecial"),
         ("java/util/LinkedHashMap", "get", "Ljava/lang/Object;", "Ljava/lang/Object;", 0, "invokevirtual"),
         ("java/lang/Throwable", "getMessage", "", string, 0, "invokevirtual"),
         ("java/lang/Object", "getClass", "", "Ljava/lang/Class;", 0, "invokevirtual"),
@@ -470,6 +478,9 @@ def _alias_catalog(database: Path) -> None:
         "INSERT OR IGNORE INTO classes (internal, super_internal, is_interface) VALUES (?, ?, ?)",
         (
             ("java/lang/Exception", "java/lang/Throwable", 0),
+            ("java/io/IOException", "java/lang/Exception", 0),
+            ("java/io/InterruptedIOException", "java/io/IOException", 0),
+            ("java/net/SocketTimeoutException", "java/io/InterruptedIOException", 0),
             ("java/lang/reflect/InvocationTargetException", "java/lang/Exception", 0),
             ("java/lang/reflect/Method", "java/lang/Object", 0),
             ("java/lang/RuntimeException", "java/lang/Exception", 0),
@@ -798,3 +809,282 @@ def _promise_catalog(database: Path) -> None:
         _ = connection.executemany(sql, rows)
     connection.commit()
     connection.close()
+
+
+_HTTP_SERVER_LOCK = Lock()
+
+
+class _HttpTestServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _HttpTestHandler)
+        self.seen: list[tuple[str, str, str, str, str]] = []
+        self.barrier = Barrier(2)
+
+    @property
+    def port(self) -> int:
+        return int(self.server_address[1])
+
+    def record(self, method: str, path: str, auth: str, ctype: str, body: str) -> None:
+        with _HTTP_SERVER_LOCK:
+            self.seen.append((method, path, auth, ctype, body))
+
+    def hits(self, path: str) -> int:
+        with _HTTP_SERVER_LOCK:
+            return sum(1 for entry in self.seen if entry[1] == path)
+
+
+class _HttpTestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+    def _body(self) -> bytes:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _send(
+        self,
+        code: int,
+        body: bytes,
+        headers: list[tuple[str, str]],
+        *,
+        send_length: bool = True,
+    ) -> None:
+        self.send_response(code)
+        for name, value in headers:
+            self.send_header(name, value)
+        if send_length and code not in (204, 304):
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command == "HEAD" or code in (204, 304):
+            return
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+    def _handle(self) -> None:  # noqa: C901
+        server = cast(_HttpTestServer, self.server)
+        raw = self._body()
+        body_text = raw.decode("utf-8", "replace")
+        ctype = self.headers.get("Content-Type", "-")
+        auth = self.headers.get("Authorization", "-")
+        server.record(self.command, self.path, auth, ctype, body_text)
+        if self.path.startswith("http://"):
+            line = f"PROXY|{self.command}|{self.path}|{auth}|{body_text}"
+            self._send(200, line.encode("utf-8"), [("Content-Type", "text/plain")])
+            return
+        path, _, query = self.path.partition("?")
+        parts = path.split("/")
+        if path == "/close":
+            self.close_connection = True
+            return
+        if path == "/cut":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            try:
+                self.wfile.write(b"short")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            self.close_connection = True
+            return
+        if path == "/slow":
+            time.sleep(2)
+            self._send(200, b"late", [])
+            return
+        if path == "/trickle":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "20")
+            self.end_headers()
+            for _ in range(20):
+                try:
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                time.sleep(0.12)
+            return
+        if len(parts) == 3 and parts[1] == "delay":
+            time.sleep(int(parts[2]) / 1000.0)
+            self._send(200, b"ok", [("Content-Type", "text/plain")])
+            return
+        if len(parts) == 3 and parts[1] == "slowgo":
+            n = int(parts[2])
+            time.sleep(0.25)
+            target = f"/slowgo/{n - 1}" if n > 1 else "/echo"
+            self._send(302, b"", [("Location", target)])
+            return
+        if path == "/barrier":
+            try:
+                server.barrier.wait(timeout=5.0)
+            except BrokenBarrierError:
+                self._send(500, b"barrier-timeout", [("Content-Type", "text/plain")])
+                return
+            self._send(200, b"both", [("Content-Type", "text/plain")])
+            return
+        if path == "/login":
+            self._send(
+                200,
+                b"logged-in",
+                [
+                    ("Content-Type", "text/plain"),
+                    ("Set-Cookie", "sid=abc; Path=/; Expires=Wed, 21 Oct 2037 07:28:00 GMT"),
+                    ("Set-Cookie", "tok=xyz; Path=/"),
+                ],
+            )
+            return
+        if path == "/cookies":
+            cookie_hdr = self.headers.get("Cookie", "-")
+            parts_c = sorted(p.strip() for p in cookie_hdr.split(";")) if cookie_hdr != "-" else ["-"]
+            self._send(200, "; ".join(parts_c).encode("utf-8"), [("Content-Type", "text/plain")])
+            return
+        if path == "/multipart":
+            is_mp = ctype.lower().startswith("multipart/form-data")
+            self._send(200, f"{is_mp}|{body_text}".encode(), [("Content-Type", "text/plain")])
+            return
+        if path == "/httpbin/get":
+            args_dict: dict[str, str] = {}
+            for pair in query.split("&"):
+                if "=" in pair:
+                    k, _, v = pair.partition("=")
+                    args_dict[k] = v
+            payload = json.dumps({"args": args_dict}).encode("utf-8")
+            self._send(200, payload, [("Content-Type", "application/json")])
+            return
+        if path == "/httpbin/post":
+            parsed = json.loads(body_text) if body_text else None
+            payload = json.dumps({"json": parsed}).encode("utf-8")
+            self._send(200, payload, [("Content-Type", "application/json")])
+            return
+        if path == "/gzip":
+            packed = gzip.compress(b"packed text")
+            self._send(
+                200, packed, [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")]
+            )
+            return
+        if path == "/head-gzip":
+            self._send(
+                200, b"", [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")]
+            )
+            return
+        if path == "/empty204":
+            self._send(204, b"", [])
+            return
+        if path == "/latin1":
+            self._send(
+                200,
+                b"caf\xe9",
+                [("Content-Type", "text/plain; charset=iso-8859-1")],
+            )
+            return
+        if path == "/dup":
+            self._send(
+                200,
+                b"ok",
+                [("Content-Type", "text/plain"), ("X-Dup", "a"), ("X-Dup", "b")],
+            )
+            return
+        if path == "/json":
+            self._send(
+                200,
+                b'{"a": 1, "b": [2, 3]}',
+                [("Content-Type", "application/json")],
+            )
+            return
+        if path == "/json-problem":
+            self._send(
+                200,
+                b'{"title": "oops"}',
+                [("Content-Type", "application/problem+json")],
+            )
+            return
+        if path == "/json-empty":
+            self._send(200, b"", [("Content-Type", "application/json")])
+            return
+        if path == "/html":
+            self._send(200, b"<h1>hi</h1>", [("Content-Type", "text/html")])
+            return
+        if path == "/no-ctype":
+            self._send(200, b'{"a": 1}', [])
+            return
+        if path == "/lines":
+            self._send(200, b"line1\nline2\nline3", [("Content-Type", "text/plain")])
+            return
+        if len(parts) == 3 and parts[1] == "status":
+            code = int(parts[2])
+            self._send(code, f"error {code}".encode(), [("Content-Type", "text/plain")])
+            return
+        if path == "/loop":
+            self._send(302, b"", [("Location", "/loop")])
+            return
+        if path == "/gofile":
+            self._send(302, b"", [("Location", "file:///etc/hostname")])
+            return
+        if len(parts) == 4 and parts[1] == "go":
+            self._send(int(parts[2]), b"", [("Location", "/" + parts[3])])
+            return
+        if len(parts) == 4 and parts[1] == "goabs":
+            location = f"http://127.0.0.1:{parts[3]}/echo"
+            self._send(int(parts[2]), b"", [("Location", location)])
+            return
+        if path == "/badgzip":
+            self._send(
+                200,
+                b"not gzip data",
+                [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")],
+            )
+            return
+        sent_type = ctype if ctype == "application/json" else "-"
+        line = f"{self.command}|{self.path}|{sent_type}|{auth}|{body_text}"
+        self._send(200, line.encode("utf-8"), [("Content-Type", "text/plain; charset=utf-8")])
+
+    do_GET = _handle
+    do_POST = _handle
+    do_PUT = _handle
+    do_PATCH = _handle
+    do_DELETE = _handle
+    do_HEAD = _handle
+    do_OPTIONS = _handle
+
+
+@contextmanager
+def _serving() -> Generator[_HttpTestServer]:
+    server = _HttpTestServer()
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _host_module_output(
+    module: str, source: str, *, fail_on_error: bool = False
+) -> str | None:
+    """Run ``source`` on CPython when ``module`` is installed, else None."""
+    probe = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", f"import {module}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        return None
+    run = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", source + "\nmain([])\n"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    if fail_on_error and run.returncode != 0:
+        raise AssertionError(f"host {module} failed:\n{run.stderr}\n{run.stdout}")
+    return run.stdout

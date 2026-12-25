@@ -146,6 +146,21 @@ to machine code for each processor type, a garbage collector, and JNI for
 each call of an Android class. That is a new product, and not a change of
 this one.
 
+## Measured with `aiohttp`
+
+On OpenJDK 25 with the 4-to-16 prefork pool (`async-pool`), starting 1, 10,
+and 100 concurrent `async with session.get(url)` calls against a local
+server that answers each request after 30 ms gives:
+
+| Concurrent requests | Completed | Pool threads |
+|---|---|---|
+| 1 | 1 | 5 |
+| 10 | 10 | 16 |
+| 100 | 100 | 16 |
+
+The pool never exceeds its ceiling of 16 threads; extra requests wait in the
+queue.
+
 ## What always needs a thread
 
 - **Real threads run all code, in each design.** Kotlin also uses real

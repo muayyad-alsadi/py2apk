@@ -317,6 +317,9 @@ class Promise(Runnable):
     def is_done(self) -> bool:
         return self.published.get()
 
+    def __await__(self) -> "Promise":
+        return self
+
 
 class _AnextDefaultTask(Runnable):
     source: Promise

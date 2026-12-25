@@ -62,5 +62,9 @@ class Map(Object):
     def size(self) -> int: ...
 
 
+class HashMap(Map):
+    def __init__(self, other: Map | None = None) -> None: ...
+
+
 class LinkedHashMap(Map):
     def __init__(self, other: Map | None = None) -> None: ...

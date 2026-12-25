@@ -19,6 +19,8 @@ from _compile_helpers import (
 )
 from test_print_call_and_bytes_text import _find_jvm_tools
 
+from Py2APK.compiler_j import JasminCompilerError
+
 _LOWER_SOURCE = """\
 from py2apk import Promise
 
@@ -972,6 +974,158 @@ def main(args: list[str]) -> None:
                 result = _run_verified_class(java_bin, classes, "Main")
                 self.assertEqual(result.stderr, "")
                 self.assertEqual(result.stdout.splitlines(), ["99"])
+
+    def test_awaitable_dunder_await_and_gather(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("JVM tools not available")
+        jasmin_jar, _, java_bin = tools
+        source = """\
+from collections.abc import Generator
+from typing import Any
+import asyncio
+from py2apk import Promise
+
+class BoxPromise:
+    val: int
+
+    def __init__(self, val: int) -> None:
+        self.val = val
+
+    async def load(self) -> int:
+        return self.val * 2
+
+    def __await__(self) -> Promise[int]:
+        return self.load().__await__()
+
+class BoxGen:
+    val: int
+
+    def __init__(self, val: int) -> None:
+        self.val = val
+
+    async def load(self) -> int:
+        return self.val + 10
+
+    def __await__(self) -> Generator[Any, None, int]:
+        return self.load().__await__()
+
+class VoidAwaitable:
+    async def run(self) -> None:
+        pass
+
+    def __await__(self) -> Generator[Any, None, None]:
+        return self.run().__await__()
+
+async def run() -> None:
+    a = await BoxPromise(3)
+    b = await BoxGen(4)
+    pair = await asyncio.gather(BoxPromise(5), BoxGen(6))
+    items = [BoxGen(1), BoxGen(2)]
+    many = await asyncio.gather(*items)
+    await VoidAwaitable()
+    voids = [VoidAwaitable(), VoidAwaitable()]
+    await asyncio.gather(*voids)
+    print(f"single:{a},{b}")
+    print(f"pair:{pair[0]},{pair[1]}")
+    print(f"many:{many[0]},{many[1]}")
+
+def main(args: list[str]) -> None:
+    asyncio.run(run())
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            classes = _compile_and_assemble(
+                Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+            )
+            result = _run_verified_class(java_bin, classes, "Main")
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout.splitlines(),
+                ["single:6,14", "pair:10,16", "many:11,12"],
+            )
+
+        bad_source = """\
+import asyncio
+
+class Plain:
+    pass
+
+async def run() -> None:
+    await Plain()
+"""
+        with self.assertRaisesRegex(
+            JasminCompilerError, "await requires a Promise or Future"
+        ):
+            _compiled_with_stdlib_outputs(bad_source)
+
+    def test_asyncio_timeout_error_and_stop_async_iteration(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("JVM tools not available")
+        jasmin_jar, _, java_bin = tools
+        source = """\
+import asyncio
+from asyncio import TimeoutError as AsyncTimeout
+
+class Counter:
+    cur: int
+    stop: int
+
+    def __init__(self, stop: int) -> None:
+        self.cur = 0
+        self.stop = stop
+
+    def __aiter__(self) -> Counter:
+        return self
+
+    async def __anext__(self) -> int:
+        if self.cur >= self.stop:
+            raise StopAsyncIteration
+        val = self.cur
+        self.cur = self.cur + 1
+        return val
+
+async def run() -> None:
+    try:
+        raise TimeoutError("slow")
+    except asyncio.TimeoutError:
+        print("caught_attr")
+    try:
+        raise asyncio.TimeoutError("again")
+    except AsyncTimeout:
+        print("caught_from")
+    seen: list[int] = []
+    async for n in Counter(3):
+        seen.append(n)
+    print(f"count:{len(seen)}:{seen[0]},{seen[1]},{seen[2]}")
+
+def main(args: list[str]) -> None:
+    asyncio.run(run())
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            classes = _compile_and_assemble(
+                Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+            )
+            result = _run_verified_class(java_bin, classes, "Main")
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout.splitlines(),
+                ["caught_attr", "caught_from", "count:3:0,1,2"],
+            )
+
+        bad_source = """\
+import asyncio
+
+def bad() -> None:
+    try:
+        pass
+    except asyncio.Nope:
+        pass
+"""
+        with self.assertRaisesRegex(
+            JasminCompilerError, "unknown type 'asyncio.Nope'"
+        ):
+            _compiled_with_stdlib_outputs(bad_source)
 
 
 if __name__ == "__main__":

@@ -396,10 +396,20 @@ _RUNTIME_CLASSES = (
     ("java/io/IOException", "java/lang/Exception", 0),
     ("java/io/InputStream", "java/lang/Object", 0),
     ("java/io/BufferedInputStream", "java/io/FilterInputStream", 0),
+    ("java/net/URI", "java/lang/Object", 0),
     ("java/net/URL", "java/lang/Object", 0),
     ("java/net/URLConnection", "java/lang/Object", 0),
     ("java/net/HttpURLConnection", "java/net/URLConnection", 0),
+    ("java/net/Proxy", "java/lang/Object", 0),
+    ("java/net/Proxy$Type", "java/lang/Enum", 0),
+    ("java/net/CookiePolicy", "java/lang/Object", 1),
+    ("java/net/CookieStore", "java/lang/Object", 1),
+    ("java/net/CookieHandler", "java/lang/Object", 0),
+    ("java/net/CookieManager", "java/net/CookieHandler", 0),
+    ("java/net/SocketException", "java/io/IOException", 0),
+    ("java/net/ConnectException", "java/net/SocketException", 0),
     ("java/net/UnknownHostException", "java/io/IOException", 0),
+    ("java/util/HashMap", "java/lang/Object", 0),
     ("java/net/InetAddress", "java/lang/Object", 0),
     ("java/net/SocketAddress", "java/lang/Object", 0),
     ("java/net/InetSocketAddress", "java/net/SocketAddress", 0),
@@ -431,6 +441,7 @@ _RUNTIME_CLASSES = (
 _RUNTIME_INTERFACES = (
     ("java/util/concurrent/ExecutorService", "java/util/concurrent/Executor"),
     ("java/lang/String", "java/lang/CharSequence"),
+    ("java/util/HashMap", "java/util/Map"),
     *_CONTAINER_INTERFACES,
 )
 
@@ -451,6 +462,9 @@ _RUNTIME_FIELDS = (
     ("java/lang/Double", "NEGATIVE_INFINITY", "D", 1),
     ("java/lang/Double", "NaN", "D", 1),
     ("java/math/BigInteger", "ONE", _BIG_INTEGER, 1),
+    ("java/net/Proxy$Type", "HTTP", "Ljava/net/Proxy$Type;", 1),
+    ("java/net/CookiePolicy", "ACCEPT_ORIGINAL_SERVER", "Ljava/net/CookiePolicy;", 1),
+    ("java/net/CookiePolicy", "ACCEPT_ALL", "Ljava/net/CookiePolicy;", 1),
     *_RUNTIME_REGEX_FIELDS,
 )
 
@@ -532,6 +546,15 @@ _RUNTIME_EXTRA_METHODS = (
     *_RUNTIME_DECIMAL_METHODS,
     ("java/net/URLConnection", "setConnectTimeout", "I", "V", 0, "invokevirtual"),
     ("java/net/URLConnection", "setReadTimeout", "I", "V", 0, "invokevirtual"),
+    ("java/io/InputStream", "read", "[BII", "I", 0, "invokevirtual"),
+    ("java/net/URI", "<init>", _STRING, "V", 0, "invokespecial"),
+    ("java/net/Proxy", "<init>", "Ljava/net/Proxy$Type;Ljava/net/SocketAddress;", "V", 0, "invokespecial"),
+    ("java/net/URL", "openConnection", "Ljava/net/Proxy;", "Ljava/net/URLConnection;", 0, "invokevirtual"),
+    ("java/net/CookieManager", "<init>", "", "V", 0, "invokespecial"),
+    ("java/net/CookieManager", "<init>", "Ljava/net/CookieStore;Ljava/net/CookiePolicy;", "V", 0, "invokespecial"),
+    ("java/net/CookieManager", "get", "Ljava/net/URI;Ljava/util/Map;", "Ljava/util/Map;", 0, "invokevirtual"),
+    ("java/net/CookieManager", "put", "Ljava/net/URI;Ljava/util/Map;", "V", 0, "invokevirtual"),
+    ("java/util/HashMap", "<init>", "", "V", 0, "invokespecial"),
 )
 
 _RUNTIME_SOCKET_METHODS = (

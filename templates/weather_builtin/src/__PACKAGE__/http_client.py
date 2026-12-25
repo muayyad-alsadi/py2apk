@@ -47,6 +47,10 @@ def parse_response(raw: bytes) -> Response:
         headers[name.strip().lower()] = value.strip()
     if headers.get("transfer-encoding", "").lower() == "chunked":
         body = join_chunks(body)
+    elif "content-length" in headers:
+        expected = int(headers["content-length"])
+        if len(body) < expected:
+            raise OSError("the server closed before sending the full body")
     return Response(int(found["status"]), body, headers)
 
 
@@ -57,7 +61,9 @@ async def get(url: str) -> Response:
     host = parsed.hostname
     if not host:
         raise ValueError(f"no host in {url!r}")
-    port = parsed.port or (443 if is_https else 80)
+    default_port = 443 if is_https else 80
+    port = parsed.port or default_port
+    host_header = host if port == default_port else f"{host}:{port}"
     path = parsed.path or "/"
     if parsed.query:
         path += f"?{parsed.query}"
@@ -67,7 +73,7 @@ async def get(url: str) -> Response:
     try:
         request = (
             f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}\r\n"
+            f"Host: {host_header}\r\n"
             "User-Agent: Python-asyncio\r\n"
             "Accept: application/json\r\n"
             "Connection: close\r\n\r\n"

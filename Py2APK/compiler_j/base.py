@@ -929,6 +929,13 @@ class _CompilerCore:
         decoded = tuple(self._annotation(item) for item in parameters)
         return _function_type(decoded, self._annotation(result))
 
+    def _java_class(self, internal: str) -> bool:
+        if self.catalog.super_of(internal) is not None or self.catalog.is_interface(
+            internal
+        ):
+            return True
+        return bool(self.catalog.methods_of(internal))
+
     def _reexported_type(self, owner: str, name: str) -> str | None:
         seen: set[tuple[str, str]] = set()
         current_owner, current_name = owner, name
@@ -940,7 +947,11 @@ class _CompilerCore:
             target = local.reexports.get(current_name)
             if target is None:
                 return None
-            if target in self.project:
+            if (
+                target in self.project
+                or target in BUILTIN_CLASSES.values()
+                or self._java_class(target)
+            ):
                 return target
             if "/" not in target:
                 return None

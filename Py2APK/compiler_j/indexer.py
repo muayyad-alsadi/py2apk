@@ -18,6 +18,7 @@ from Py2APK.compiler_j.generators import (
 )
 from Py2APK.compiler_j.generic import (
     _container_type,
+    _items_of,
     _map_type,
     _tuple_of,
     _Typed,
@@ -44,11 +45,13 @@ from Py2APK.compiler_j.types import (
     _PY2APK_ASYNC_ITERABLE,
     _PY2APK_ASYNC_ITERATOR,
     _PY2APK_CALLABLE,
+    _PY2APK_PROMISE,
     _STRING,
     BUILTIN_CLASSES,
     JasminCompilerError,
     LocalType,
     _async_interface_ref,
+    _await_generator_return,
     _callable_parts,
     _constant_annotation_descriptor,
     _dataclass_default_message,
@@ -429,6 +432,7 @@ def _index_function_type(
         result, serial = _indexed_generator(
             item, result, generators, internal, serial
         )
+        _record_indexed_promise(promises, item.name, result)
         methods[item.name] = _indexed_signature(
             cparams,
             result,
@@ -662,6 +666,7 @@ def _index_class_function(
     result, state.serial = _indexed_generator(
         item, result, state.generators, state.internal, state.serial
     )
+    _record_indexed_promise(state.promises, item.name, result)
     kind = method_kind(item)
     static = kind == "staticmethod"
     key = f"$set${item.name}" if kind == "setter" else item.name
@@ -671,6 +676,15 @@ def _index_class_function(
         state.internal,
         opcode="invokestatic" if static else "invokevirtual",
     )
+
+
+def _record_indexed_promise(
+    promises: dict[str, str], name: str, result: str
+) -> None:
+    if result == _descriptor(_PY2APK_PROMISE):
+        items = _items_of(result)
+        if items:
+            promises[name] = items[0]
 
 
 def _indexed_signature(
@@ -751,6 +765,12 @@ def _callable_result(
     internal: str,
     class_name: str,
 ) -> str:
+    if item.name == "__await__" and not _has_yield(item):
+        awaited = _await_generator_return(item.returns, imports)
+        if awaited is not None:
+            return _promise_type(
+                _type_from_expr(awaited, imports, internal, class_name)
+            )
     returns = (
         promote_list_annotation(item.returns)
         if item.returns is not None and has_promoted_list_return(item)

@@ -799,7 +799,9 @@ def main(args: list[str]) -> None:
 - Calls: `request`, `get`, `post`, `put`, `patch`, `delete`, `head`,
   `options`, and `session()`. `Session` has the same methods.
 - Arguments: `params`, `data`, `json`, `headers`, `timeout` (seconds, with
-  no value for no limit), and `allow_redirects`.
+  no value for no limit), `allow_redirects`, `cookies`, `auth=(user,
+  password)`, `files` (multipart in memory), and `proxies`.
+- `Session` keeps cookies in a per-session `java.net.CookieManager`.
 - `Response`: `status_code`, `reason`, `ok`, `url`, `headers`, `history`,
   `content`, `encoding`, `text`, `json()`, `raise_for_status()`,
   `close()`, and `with`.
@@ -808,6 +810,8 @@ def main(args: list[str]) -> None:
 - Exceptions work from `requests` and from `requests.exceptions`. Use
   `requests.exceptions.MissingSchema` in code that also runs on CPython.
 - `patch` works on Android. On the JVM it raises `RequestException`.
+- `base64.b64encode` and `base64.b64decode` compile from `Py2APK/stdlib`
+  without `java.util.Base64` (API 21 safe).
 
 On Android:
 
@@ -816,6 +820,49 @@ On Android:
   not a `RequestException`. Call `requests` in an `async def` instead.
 - Android 9 and later block `http://` by default. Use `https://`.
 - With no `timeout`, a call can wait with no end.
+
+## aiohttp
+
+`import aiohttp` compiles and runs on the JVM and on Android. The module is
+packaged in `Py2APK/stdlib/aiohttp.py` and routes each HTTP hop through one
+private `_exchange` function backed by `requests` over
+`java.net.HttpURLConnection`.
+
+- Module level: `request(...)` (returns an async context manager; `await
+  aiohttp.request(...)` is a compile error, as in CPython). There are no
+  module-level `get`, `post`, `put`, `patch`, `delete`, `head`, or `options`.
+- `ClientSession(base_url=None, headers=None, cookies=None, auth=None,
+  timeout=None, raise_for_status=False)` with `request`, `get`, `post`,
+  `put`, `patch`, `delete`, `head` (`allow_redirects=False`), `options`,
+  `headers`, `closed`, `await close()`, and `async with`. Session requests
+  support both `async with session.get(url) as resp:` and `resp = await
+  session.get(url)` (and `asyncio.gather`).
+- `ClientTimeout(total=None, connect=None, sock_read=None,
+  sock_connect=None)`. Default is `total=300, sock_connect=30`. `None`,
+  `0`, and negative values mean no limit. `total` covers all redirects; one
+  blocked read can go past `total` by at most the time left when it started.
+- `ClientResponse`: `status`, `reason`, `ok`, `url`, `method`, `headers`
+  (case-insensitive with `getall`), `cookies`, `content_type`, `charset`,
+  `history`, `content` (`read`, `readline`, `iter_chunked`, `iter_any` over
+  the body in memory), `await read()`, `await text(encoding=None)`, `await
+  json(content_type="application/json")`, `release()`, `close()`,
+  `raise_for_status()`, and `async with`. The full body is read before
+  `__aenter__` returns.
+- `BasicAuth(login, password="")` and `FormData` with `add_field(name,
+  value, filename=None, content_type=None)`.
+- Cookies persist per `ClientSession` for hostnames and are not stored for
+  IP-address hosts, matching CPython `aiohttp`.
+- Redirects follow CPython `aiohttp` rules (limit 10, `TooManyRedirects`;
+  301/302 rewrite `POST` to `GET` while keeping `PUT`/`DELETE` with body;
+  303 rewrites to `GET`; 307/308 preserve method and body; `Authorization`
+  is stripped across hosts/ports).
+- Exceptions: `ClientError`, `ClientConnectionError`, `ClientOSError`,
+  `ClientConnectorError`, `ClientConnectorDNSError`, `ClientSSLError`,
+  `ServerConnectionError`, `ServerDisconnectedError`, `ClientPayloadError`,
+  `InvalidURL`, `NonHttpUrlClientError`, `ClientResponseError`,
+  `ContentTypeError`, `TooManyRedirects`, `ServerTimeoutError`,
+  `ConnectionTimeoutError`, and `SocketTimeoutError`. `asyncio.TimeoutError`
+  and `StopAsyncIteration` also compile.
 
 ## Imports
 

@@ -49,3 +49,23 @@ class MissingSchema(RequestException):
 
 class InvalidSchema(RequestException):
     def __init__(self, message: str = "") -> None: ...
+
+
+class _UnknownHostError(ConnectionError):
+    def __init__(self, message: str = "") -> None: ...
+
+
+class _ConnectError(ConnectionError):
+    def __init__(self, message: str = "") -> None: ...
+
+
+class _DisconnectedError(ConnectionError):
+    def __init__(self, message: str = "") -> None: ...
+
+
+class _PayloadError(ConnectionError):
+    def __init__(self, message: str = "") -> None: ...
+
+
+class _TotalTimeoutError(Timeout):
+    def __init__(self, message: str = "") -> None: ...

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from base64 import b64encode as _b64encode
 from collections.abc import Iterator
 from gzip import decompress as _gzip_decompress
 from json import dumps as _json_dumps
@@ -15,16 +16,23 @@ from java.io import (
     InputStream,
     IOException,
 )
-from java.lang import Object, String, StringBuilder, Throwable
+from java.lang import Object, String, StringBuilder, System, Throwable
 from java.net import (
+    URI,
     URL,
+    ConnectException,
+    CookieManager,
+    CookiePolicy,
     HttpURLConnection,
+    InetSocketAddress,
     ProtocolException,
+    Proxy,
     SocketTimeoutException,
+    UnknownHostException,
 )
-from java.util import Collection, Map
+from java.util import ArrayList, Collection, HashMap, List, Map
 from javax.net.ssl import SSLException
-from py2apk import as_array, is_array, text
+from py2apk import as_array, bare, is_array, is_list, is_tuple, text
 from requests.exceptions import (
     ConnectionError as ConnectionError,  # noqa: A004
 )
@@ -60,6 +68,13 @@ from requests.exceptions import (
 )
 from requests.exceptions import (
     TooManyRedirects as TooManyRedirects,
+)
+from requests.exceptions import (
+    _ConnectError,
+    _DisconnectedError,
+    _PayloadError,
+    _TotalTimeoutError,
+    _UnknownHostError,
 )
 
 _SAFE_URL_CHARS = "!#$%&'()*+,/:;=?@[]~"
@@ -195,10 +210,9 @@ class Response:
         return f"<Response [{self.status_code}]>"
 
 
-def _charset_from_headers(headers: CaseInsensitiveDict) -> str:
-    content_type = headers.get("Content-Type")
+def _extract_charset(content_type: str | None) -> str | None:
     if content_type is None:
-        return "utf-8"
+        return None
     parts = content_type.split(";")
     index = 1
     while index < len(parts):
@@ -208,7 +222,12 @@ def _charset_from_headers(headers: CaseInsensitiveDict) -> str:
             if value:
                 return value
         index += 1
-    return "utf-8"
+    return None
+
+
+def _charset_from_headers(headers: CaseInsensitiveDict) -> str:
+    found = _extract_charset(headers.get("Content-Type"))
+    return found if found is not None else "utf-8"
 
 
 def _validate_url(url: str) -> None:
@@ -297,12 +316,27 @@ def _prepare_body(
     return body
 
 
-def _timeout_ms(timeout: float | None) -> int:
-    if timeout is None:
-        return 0
-    if timeout <= 0.0:
-        raise ValueError("timeout must be positive")
-    raw = timeout * 1000.0
+class _RawReply:
+    status: int
+    reason: str
+    headers: list[tuple[str, str]]
+    body: bytes
+
+    def __init__(
+        self,
+        status: int,
+        reason: str,
+        headers: list[tuple[str, str]],
+        body: bytes,
+    ) -> None:
+        self.status = status
+        self.reason = reason
+        self.headers = headers
+        self.body = body
+
+
+def _seconds_to_ms(value: float) -> int:
+    raw = value * 1000.0
     ms = int(raw)
     if float(ms) < raw:
         ms += 1
@@ -311,8 +345,227 @@ def _timeout_ms(timeout: float | None) -> int:
     return ms
 
 
-def _read_headers(connection: HttpURLConnection) -> CaseInsensitiveDict:
-    headers = CaseInsensitiveDict()
+def _timeout_ms(timeout: float | None) -> int:
+    if timeout is None:
+        return 0
+    if timeout <= 0.0:
+        raise ValueError("timeout must be positive")
+    return _seconds_to_ms(timeout)
+
+
+def _now_ms() -> int:
+    return int(System.currentTimeMillis())
+
+
+def _remaining_ms(has_deadline: bool, deadline_ms: int) -> int:
+    if not has_deadline:
+        return 0
+    left = deadline_ms - _now_ms()
+    if left <= 0:
+        raise _TotalTimeoutError("Request timed out")
+    return left
+
+
+def _deadline_expired(has_deadline: bool, deadline_ms: int) -> bool:
+    return has_deadline and (deadline_ms - _now_ms()) <= 0
+
+
+def _effective_ms(limit_ms: int, has_deadline: bool, deadline_ms: int) -> int:
+    rem = _remaining_ms(has_deadline, deadline_ms)
+    if limit_ms <= 0:
+        return rem
+    if rem <= 0:
+        return limit_ms
+    return rem if rem < limit_ms else limit_ms
+
+
+def _is_ip_host(host: str) -> bool:
+    if not host:
+        return False
+    if ":" in host:
+        return True
+    parts = host.split(".")
+    if len(parts) != 4:
+        return False
+    for part in parts:
+        if not part or len(part) > 3:
+            return False
+        for ch in part:
+            if ch < "0" or ch > "9":
+                return False
+        if int(part) > 255:
+            return False
+    return True
+
+
+def _basic_auth_header(login: str, password: str) -> str:
+    token = String(_b64encode((login + ":" + password).encode("utf-8")), "UTF-8").toString()
+    return "Basic " + token
+
+
+def _sequence_items(value: object) -> list[Object] | None:
+    unwrapped = bare(value)
+    if isinstance(unwrapped, Collection):
+        return unwrapped.toArray()
+    if is_array(unwrapped):
+        return as_array(unwrapped)
+    return None
+
+
+def _apply_auth(auth: object, headers: CaseInsensitiveDict) -> None:
+    if auth is None or "authorization" in headers:
+        return
+    items = _sequence_items(auth)
+    if items is None or len(items) != 2:
+        raise TypeError("auth must be a (user, password) pair")
+    headers["Authorization"] = _basic_auth_header(text(items[0]), text(items[1]))
+
+
+def _cookie_header_for(
+    cookie_manager: CookieManager | None,
+    url: str,
+    extra_cookies: Map | None,
+    skip_ip: bool,
+) -> str | None:
+    pieces: list[str] = []
+    seen_names: dict[str, bool] = {}
+    if extra_cookies is not None:
+        for key in extra_cookies.keySet().toArray():
+            name = text(key)
+            val = text(extra_cookies.get(key))
+            pieces.append(name + "=" + val)
+            seen_names[name] = True
+    if cookie_manager is not None:
+        host = urlsplit(url).hostname or ""
+        if not (skip_ip and _is_ip_host(host)):
+            got = cookie_manager.get(URI(url), HashMap())
+            cookie_val = got.get("Cookie")
+            if isinstance(cookie_val, List):
+                for item in cookie_val.toArray():
+                    entry = text(item)
+                    cname = entry.partition("=")[0].strip()
+                    if cname not in seen_names:
+                        pieces.append(entry)
+    if not pieces:
+        return None
+    return "; ".join(pieces)
+
+
+def _store_cookies(
+    cookie_manager: CookieManager | None,
+    url: str,
+    header_pairs: list[tuple[str, str]],
+    skip_ip: bool,
+) -> None:
+    if cookie_manager is None:
+        return
+    host = urlsplit(url).hostname or ""
+    if skip_ip and _is_ip_host(host):
+        return
+    set_cookies = ArrayList()
+    for name, value in header_pairs:
+        if name.lower() == "set-cookie":
+            set_cookies.add(value)
+    if set_cookies.size() == 0:
+        return
+    bag = HashMap()
+    bag.put("Set-Cookie", set_cookies)
+    cookie_manager.put(URI(url), bag)
+
+
+def _escape_disp(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _build_multipart(
+    parts: list[tuple[str, bytes, str | None, str | None]],
+) -> tuple[bytes, str]:
+    boundary = "----py2apkBoundary7MA4YWxkTrZu0gW"
+    out = ByteArrayOutputStream()
+    dash = ("--" + boundary + "\r\n").encode("ascii")
+    crlf = b"\r\n"
+    for name, payload, filename, content_type in parts:
+        out.write(dash, 0, len(dash))
+        disp = 'Content-Disposition: form-data; name="' + _escape_disp(name) + '"'
+        if filename is not None:
+            disp = disp + '; filename="' + _escape_disp(filename) + '"'
+        disp_bytes = (disp + "\r\n").encode("utf-8")
+        out.write(disp_bytes, 0, len(disp_bytes))
+        if content_type is not None:
+            ct_bytes = ("Content-Type: " + content_type + "\r\n").encode("utf-8")
+            out.write(ct_bytes, 0, len(ct_bytes))
+        out.write(crlf, 0, 2)
+        if len(payload) > 0:
+            out.write(payload, 0, len(payload))
+        out.write(crlf, 0, 2)
+    end = ("--" + boundary + "--\r\n").encode("ascii")
+    out.write(end, 0, len(end))
+    return out.toByteArray(), "multipart/form-data; boundary=" + boundary
+
+
+def _to_bytes(value: object) -> bytes:
+    if isinstance(value, String):
+        return cast(str, value).encode("utf-8")
+    if is_array(value):
+        return cast(bytes, value)
+    return text(value).encode("utf-8")
+
+
+def _multipart_from_files(
+    data: object, files: Map
+) -> tuple[bytes, str]:
+    parts: list[tuple[str, bytes, str | None, str | None]] = []
+    if isinstance(data, Map):
+        parts.extend(
+            (text(key), _to_bytes(data.get(key)), None, None)
+            for key in data.keySet().toArray()
+        )
+    for key in files.keySet().toArray():
+        field_name = text(key)
+        spec = files.get(key)
+        if is_tuple(spec) or is_list(spec):
+            seq = _sequence_items(spec)
+            if seq is None or len(seq) < 2:
+                raise ValueError("file tuple must have 2 or 3 items")
+            if len(seq) == 2:
+                parts.append((field_name, _to_bytes(seq[1]), text(seq[0]), None))
+            else:
+                ct = None if seq[2] is None else text(seq[2])
+                parts.append((field_name, _to_bytes(seq[1]), text(seq[0]), ct))
+        else:
+            parts.append((field_name, _to_bytes(spec), field_name, None))
+    return _build_multipart(parts)
+
+
+def _proxy_for_url(proxies: Map | None, url: str) -> str | None:
+    if proxies is None:
+        return None
+    scheme = urlsplit(url).scheme.lower()
+    chosen = proxies.get(scheme)
+    if chosen is None:
+        chosen = proxies.get("all")
+    if chosen is None:
+        return None
+    return text(chosen)
+
+
+def _parse_proxy(proxy_url: str) -> Proxy:
+    parts = urlsplit(proxy_url)
+    if "@" in parts.netloc:
+        raise RequestException("proxy authentication is not supported")
+    if parts.scheme != "http" and parts.scheme != "https":
+        raise InvalidSchema(f"unsupported proxy scheme in {proxy_url!r}")
+    host = parts.hostname
+    if not host:
+        raise InvalidURL(f"Invalid proxy URL {proxy_url!r}: No host supplied")
+    port = parts.port
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+
+
+def _read_header_pairs(connection: HttpURLConnection) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
     index = 0
     while True:
         key = connection.getHeaderFieldKey(index)
@@ -320,23 +573,61 @@ def _read_headers(connection: HttpURLConnection) -> CaseInsensitiveDict:
         if key is None and value is None:
             break
         if key is not None and value is not None:
-            existing = headers.get(key)
-            if existing is not None:
-                headers[key] = existing + ", " + value
-            else:
-                headers[key] = value
+            pairs.append((key, value))
         index += 1
+    return pairs
+
+
+def _headers_from_pairs(pairs: list[tuple[str, str]]) -> CaseInsensitiveDict:
+    headers = CaseInsensitiveDict()
+    for key, value in pairs:
+        existing = headers.get(key)
+        if existing is not None:
+            headers[key] = existing + ", " + value
+        else:
+            headers[key] = value
     return headers
 
 
-def _read_stream(stream: InputStream | None) -> bytes:
+_ZERO_64 = (
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+)
+
+
+def _alloc_chunk() -> bytes:
+    out = ByteArrayOutputStream()
+    i = 0
+    while i < 128:
+        out.write(_ZERO_64, 0, 64)
+        i += 1
+    return out.toByteArray()
+
+
+def _read_stream(
+    stream: InputStream | None,
+    connection: HttpURLConnection,
+    read_timeout_ms: int,
+    has_deadline: bool,
+    deadline_ms: int,
+) -> bytes:
     if stream is None:
         return b""
     buffered = BufferedInputStream(stream)
     buffer = ByteArrayOutputStream()
+    chunk = _alloc_chunk()
     try:
-        while (octet := buffered.read()) >= 0:
-            buffer.write(octet)
+        while True:
+            eff = _effective_ms(read_timeout_ms, has_deadline, deadline_ms)
+            if eff > 0:
+                connection.setReadTimeout(eff)
+            count = buffered.read(chunk, 0, 8192)
+            if count < 0:
+                break
+            if count > 0:
+                buffer.write(chunk, 0, count)
     finally:
         buffered.close()
     return buffer.toByteArray()
@@ -362,18 +653,49 @@ def _unpack_gzip(raw_body: bytes, headers: CaseInsensitiveDict) -> bytes:
         raise RequestException(str(exc))  # noqa: B904
 
 
+def _check_content_length(
+    method: str,
+    status: int,
+    pairs: list[tuple[str, str]],
+    raw_body: bytes,
+) -> None:
+    if method == "HEAD" or status == 204 or status == 304 or status < 200:
+        return
+    expected = -1
+    for name, value in pairs:
+        low = name.lower()
+        if low == "transfer-encoding" and "chunked" in value.lower():
+            return
+        if low == "content-length":
+            try:
+                expected = int(value.strip())
+            except ValueError:
+                return
+    if expected >= 0 and len(raw_body) < expected:
+        raise _PayloadError(
+            f"Response payload is not completed: expected {expected} bytes, got {len(raw_body)}"
+        )
+
+
 def _open_connection(
     method: str,
     url: str,
     headers: CaseInsensitiveDict,
     payload: bytes | None,
-    timeout_ms: int,
+    connect_ms: int,
+    read_ms: int,
+    proxy_url: str | None,
 ) -> HttpURLConnection:
-    connection = cast(HttpURLConnection, URL(url).openConnection())
+    target = URL(url)
+    if proxy_url is not None:
+        connection = cast(HttpURLConnection, target.openConnection(_parse_proxy(proxy_url)))
+    else:
+        connection = cast(HttpURLConnection, target.openConnection())
     connection.setInstanceFollowRedirects(False)
-    if timeout_ms > 0:
-        connection.setConnectTimeout(timeout_ms)
-        connection.setReadTimeout(timeout_ms)
+    if connect_ms > 0:
+        connection.setConnectTimeout(connect_ms)
+    if read_ms > 0:
+        connection.setReadTimeout(read_ms)
     try:
         connection.setRequestMethod(method)
     except ProtocolException as exc:
@@ -389,59 +711,173 @@ def _open_connection(
     return connection
 
 
-def _send_once(
-    method: str,
-    url: str,
-    headers: CaseInsensitiveDict,
-    body: bytes | None,
-    timeout: float | None = None,
-) -> Response:
-    timeout_ms = _timeout_ms(timeout)
-    payload = body
-    if payload is None and (method == "POST" or method == "PUT" or method == "PATCH"):
-        payload = b""
-    connection = _open_connection(method, url, headers, payload, timeout_ms)
+def _connect_or_raise(
+    connection: HttpURLConnection, has_deadline: bool, deadline_ms: int
+) -> None:
     try:
         connection.connect()
     except SocketTimeoutException as exc:
         connection.disconnect()
+        if _deadline_expired(has_deadline, deadline_ms):
+            raise _TotalTimeoutError(str(exc))  # noqa: B904
         raise ConnectTimeout(str(exc))  # noqa: B904
+    except UnknownHostException as exc:
+        connection.disconnect()
+        raise _UnknownHostError(str(exc))  # noqa: B904
     except SSLException as exc:
         connection.disconnect()
         raise SSLError(str(exc))  # noqa: B904
     except IOException as exc:
         connection.disconnect()
-        raise ConnectionError(str(exc))  # noqa: B904
+        raise _ConnectError(str(exc))  # noqa: B904
     except Throwable:
         connection.disconnect()
         raise
+
+
+def _read_head_or_raise(
+    connection: HttpURLConnection,
+    payload: bytes | None,
+    has_deadline: bool,
+    deadline_ms: int,
+) -> tuple[int, str, list[tuple[str, str]], InputStream | None]:
     try:
         if payload is not None:
             _write_body(connection, payload)
         status = connection.getResponseCode()
         raw_reason = connection.getResponseMessage()
         reason = "" if raw_reason is None else raw_reason
-        resp_headers = _read_headers(connection)
+        header_pairs = _read_header_pairs(connection)
         stream = (
             connection.getErrorStream()
             if status >= 400
             else connection.getInputStream()
         )
-        raw_body = _read_stream(stream)
     except SocketTimeoutException as exc:
         connection.disconnect()
+        if _deadline_expired(has_deadline, deadline_ms):
+            raise _TotalTimeoutError(str(exc))  # noqa: B904
+        raise ReadTimeout(str(exc))  # noqa: B904
+    except UnknownHostException as exc:
+        connection.disconnect()
+        raise _UnknownHostError(str(exc))  # noqa: B904
+    except ConnectException as exc:
+        connection.disconnect()
+        raise _ConnectError(str(exc))  # noqa: B904
+    except SSLException as exc:
+        connection.disconnect()
+        raise SSLError(str(exc))  # noqa: B904
+    except IOException as exc:
+        connection.disconnect()
+        raise _DisconnectedError(str(exc))  # noqa: B904
+    except Throwable:
+        connection.disconnect()
+        raise
+    if status < 0:
+        connection.disconnect()
+        raise _DisconnectedError("Server disconnected without a status line")
+    return status, reason, header_pairs, stream
+
+
+def _read_body_or_raise(
+    stream: InputStream | None,
+    connection: HttpURLConnection,
+    read_timeout_ms: int,
+    has_deadline: bool,
+    deadline_ms: int,
+) -> bytes:
+    try:
+        return _read_stream(
+            stream, connection, read_timeout_ms, has_deadline, deadline_ms
+        )
+    except _TotalTimeoutError:
+        connection.disconnect()
+        raise
+    except SocketTimeoutException as exc:
+        connection.disconnect()
+        if _deadline_expired(has_deadline, deadline_ms):
+            raise _TotalTimeoutError(str(exc))  # noqa: B904
         raise ReadTimeout(str(exc))  # noqa: B904
     except SSLException as exc:
         connection.disconnect()
         raise SSLError(str(exc))  # noqa: B904
     except IOException as exc:
         connection.disconnect()
-        raise ConnectionError(str(exc))  # noqa: B904
+        raise _PayloadError(str(exc))  # noqa: B904
     except Throwable:
         connection.disconnect()
         raise
-    content = _unpack_gzip(raw_body, resp_headers)
-    return Response(status, reason, url, resp_headers, content)
+
+
+def _send_raw(
+    method: str,
+    url: str,
+    headers: CaseInsensitiveDict,
+    body: bytes | None,
+    connect_timeout_ms: int = 0,
+    read_timeout_ms: int = 0,
+    has_deadline: bool = False,
+    deadline_ms: int = 0,
+    proxy_url: str | None = None,
+    cookie_manager: CookieManager | None = None,
+    extra_cookies: Map | None = None,
+    skip_ip_cookies: bool = False,
+) -> _RawReply:
+    eff_connect = _effective_ms(connect_timeout_ms, has_deadline, deadline_ms)
+    eff_read = _effective_ms(read_timeout_ms, has_deadline, deadline_ms)
+    send_headers = headers.copy()
+    if "cookie" not in send_headers:
+        cookie_hdr = _cookie_header_for(
+            cookie_manager, url, extra_cookies, skip_ip_cookies
+        )
+        if cookie_hdr is not None:
+            send_headers["Cookie"] = cookie_hdr
+    payload = body
+    if payload is None and (method == "POST" or method == "PUT" or method == "PATCH"):
+        payload = b""
+    connection = _open_connection(
+        method, url, send_headers, payload, eff_connect, eff_read, proxy_url
+    )
+    _connect_or_raise(connection, has_deadline, deadline_ms)
+    status, reason, header_pairs, stream = _read_head_or_raise(
+        connection, payload, has_deadline, deadline_ms
+    )
+    raw_body = _read_body_or_raise(
+        stream, connection, read_timeout_ms, has_deadline, deadline_ms
+    )
+    _check_content_length(method, status, header_pairs, raw_body)
+    _store_cookies(cookie_manager, url, header_pairs, skip_ip_cookies)
+    return _RawReply(status, reason, list(header_pairs), raw_body)
+
+
+def _send_once(
+    method: str,
+    url: str,
+    headers: CaseInsensitiveDict,
+    body: bytes | None,
+    timeout: float | None = None,
+    proxy_url: str | None = None,
+    cookie_manager: CookieManager | None = None,
+    extra_cookies: Map | None = None,
+) -> Response:
+    timeout_ms = _timeout_ms(timeout)
+    reply = _send_raw(
+        method,
+        url,
+        headers,
+        body,
+        timeout_ms,
+        timeout_ms,
+        False,
+        0,
+        proxy_url,
+        cookie_manager,
+        extra_cookies,
+        False,
+    )
+    resp_headers = _headers_from_pairs(reply.headers)
+    content = _unpack_gzip(reply.body, resp_headers)
+    return Response(reply.status, reply.reason, url, resp_headers, content)
 
 
 def _is_redirect(response: Response) -> bool:
@@ -557,6 +993,9 @@ def _send_with_redirects(
     body: bytes | None,
     timeout: float | None,
     allow_redirects: bool,
+    proxies: Map | None = None,
+    cookie_manager: CookieManager | None = None,
+    extra_cookies: Map | None = None,
 ) -> Response:
     history: list[Response] = []
     current_method = method
@@ -565,8 +1004,16 @@ def _send_with_redirects(
     current_body = body
     previous_fragment = urlsplit(current_url).fragment
     while True:
+        proxy_url = _proxy_for_url(proxies, current_url)
         response = _send_once(
-            current_method, current_url, current_headers, current_body, timeout
+            current_method,
+            current_url,
+            current_headers,
+            current_body,
+            timeout,
+            proxy_url,
+            cookie_manager,
+            extra_cookies,
         )
         if not allow_redirects or not _is_redirect(response):
             response.history = history.copy()
@@ -607,9 +1054,11 @@ def _send_with_redirects(
 
 class Session:
     headers: CaseInsensitiveDict
+    _cookie_manager: CookieManager
 
     def __init__(self) -> None:
         self.headers = CaseInsensitiveDict()
+        self._cookie_manager = CookieManager(None, CookiePolicy.ACCEPT_ORIGINAL_SERVER)
 
     def request(
         self,
@@ -621,13 +1070,25 @@ class Session:
         timeout: float | None = None,
         allow_redirects: bool = True,
         json: object = None,
+        cookies: Map | None = None,
+        auth: object = None,
+        files: Map | None = None,
+        proxies: Map | None = None,
     ) -> Response:
         verb = method.upper()
         prepared_url = _prepare_url(url, params)
         request_headers = self.headers.copy()
         if headers is not None:
             request_headers.update(headers)
-        body = _prepare_body(verb, data, json, request_headers)
+        _apply_auth(auth, request_headers)
+        if files is not None:
+            body, content_type = _multipart_from_files(data, files)
+            if "content-type" not in request_headers:
+                request_headers["Content-Type"] = content_type
+            if verb == "GET" or verb == "HEAD":
+                raise RequestException(f"{verb} request with a body is not supported")
+        else:
+            body = _prepare_body(verb, data, json, request_headers)
         return _send_with_redirects(
             verb,
             prepared_url,
@@ -635,6 +1096,9 @@ class Session:
             body,
             timeout,
             allow_redirects,
+            proxies,
+            self._cookie_manager,
+            cookies,
         )
 
     def get(
@@ -644,9 +1108,23 @@ class Session:
         headers: object = None,
         timeout: float | None = None,
         allow_redirects: bool = True,
+        cookies: Map | None = None,
+        auth: object = None,
+        proxies: Map | None = None,
     ) -> Response:
         return self.request(
-            "GET", url, params, None, headers, timeout, allow_redirects, None
+            "GET",
+            url,
+            params,
+            None,
+            headers,
+            timeout,
+            allow_redirects,
+            None,
+            cookies,
+            auth,
+            None,
+            proxies,
         )
 
     def post(
@@ -658,9 +1136,24 @@ class Session:
         headers: object = None,
         timeout: float | None = None,
         allow_redirects: bool = True,
+        cookies: Map | None = None,
+        auth: object = None,
+        files: Map | None = None,
+        proxies: Map | None = None,
     ) -> Response:
         return self.request(
-            "POST", url, params, data, headers, timeout, allow_redirects, json
+            "POST",
+            url,
+            params,
+            data,
+            headers,
+            timeout,
+            allow_redirects,
+            json,
+            cookies,
+            auth,
+            files,
+            proxies,
         )
 
     def put(
@@ -672,9 +1165,24 @@ class Session:
         headers: object = None,
         timeout: float | None = None,
         allow_redirects: bool = True,
+        cookies: Map | None = None,
+        auth: object = None,
+        files: Map | None = None,
+        proxies: Map | None = None,
     ) -> Response:
         return self.request(
-            "PUT", url, params, data, headers, timeout, allow_redirects, json
+            "PUT",
+            url,
+            params,
+            data,
+            headers,
+            timeout,
+            allow_redirects,
+            json,
+            cookies,
+            auth,
+            files,
+            proxies,
         )
 
     def patch(
@@ -686,9 +1194,24 @@ class Session:
         headers: object = None,
         timeout: float | None = None,
         allow_redirects: bool = True,
+        cookies: Map | None = None,
+        auth: object = None,
+        files: Map | None = None,
+        proxies: Map | None = None,
     ) -> Response:
         return self.request(
-            "PATCH", url, params, data, headers, timeout, allow_redirects, json
+            "PATCH",
+            url,
+            params,
+            data,
+            headers,
+            timeout,
+            allow_redirects,
+            json,
+            cookies,
+            auth,
+            files,
+            proxies,
         )
 
     def delete(
@@ -698,9 +1221,23 @@ class Session:
         headers: object = None,
         timeout: float | None = None,
         allow_redirects: bool = True,
+        cookies: Map | None = None,
+        auth: object = None,
+        proxies: Map | None = None,
     ) -> Response:
         return self.request(
-            "DELETE", url, params, None, headers, timeout, allow_redirects, None
+            "DELETE",
+            url,
+            params,
+            None,
+            headers,
+            timeout,
+            allow_redirects,
+            None,
+            cookies,
+            auth,
+            None,
+            proxies,
         )
 
     def head(
@@ -710,9 +1247,23 @@ class Session:
         headers: object = None,
         timeout: float | None = None,
         allow_redirects: bool = False,
+        cookies: Map | None = None,
+        auth: object = None,
+        proxies: Map | None = None,
     ) -> Response:
         return self.request(
-            "HEAD", url, params, None, headers, timeout, allow_redirects, None
+            "HEAD",
+            url,
+            params,
+            None,
+            headers,
+            timeout,
+            allow_redirects,
+            None,
+            cookies,
+            auth,
+            None,
+            proxies,
         )
 
     def options(
@@ -722,9 +1273,23 @@ class Session:
         headers: object = None,
         timeout: float | None = None,
         allow_redirects: bool = True,
+        cookies: Map | None = None,
+        auth: object = None,
+        proxies: Map | None = None,
     ) -> Response:
         return self.request(
-            "OPTIONS", url, params, None, headers, timeout, allow_redirects, None
+            "OPTIONS",
+            url,
+            params,
+            None,
+            headers,
+            timeout,
+            allow_redirects,
+            None,
+            cookies,
+            auth,
+            None,
+            proxies,
         )
 
     def close(self) -> None:
@@ -753,10 +1318,25 @@ def request(
     timeout: float | None = None,
     allow_redirects: bool = True,
     json: object = None,
+    cookies: Map | None = None,
+    auth: object = None,
+    files: Map | None = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
     return client.request(
-        method, url, params, data, headers, timeout, allow_redirects, json
+        method,
+        url,
+        params,
+        data,
+        headers,
+        timeout,
+        allow_redirects,
+        json,
+        cookies,
+        auth,
+        files,
+        proxies,
     )
 
 
@@ -766,9 +1346,14 @@ def get(
     headers: object = None,
     timeout: float | None = None,
     allow_redirects: bool = True,
+    cookies: Map | None = None,
+    auth: object = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
-    return client.get(url, params, headers, timeout, allow_redirects)
+    return client.get(
+        url, params, headers, timeout, allow_redirects, cookies, auth, proxies
+    )
 
 
 def post(
@@ -779,10 +1364,14 @@ def post(
     headers: object = None,
     timeout: float | None = None,
     allow_redirects: bool = True,
+    cookies: Map | None = None,
+    auth: object = None,
+    files: Map | None = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
-    return client.request(
-        "POST", url, params, data, headers, timeout, allow_redirects, json
+    return client.post(
+        url, data, json, params, headers, timeout, allow_redirects, cookies, auth, files, proxies
     )
 
 
@@ -794,10 +1383,14 @@ def put(
     headers: object = None,
     timeout: float | None = None,
     allow_redirects: bool = True,
+    cookies: Map | None = None,
+    auth: object = None,
+    files: Map | None = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
-    return client.request(
-        "PUT", url, params, data, headers, timeout, allow_redirects, json
+    return client.put(
+        url, data, json, params, headers, timeout, allow_redirects, cookies, auth, files, proxies
     )
 
 
@@ -809,10 +1402,14 @@ def patch(
     headers: object = None,
     timeout: float | None = None,
     allow_redirects: bool = True,
+    cookies: Map | None = None,
+    auth: object = None,
+    files: Map | None = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
-    return client.request(
-        "PATCH", url, params, data, headers, timeout, allow_redirects, json
+    return client.patch(
+        url, data, json, params, headers, timeout, allow_redirects, cookies, auth, files, proxies
     )
 
 
@@ -822,9 +1419,14 @@ def delete(
     headers: object = None,
     timeout: float | None = None,
     allow_redirects: bool = True,
+    cookies: Map | None = None,
+    auth: object = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
-    return client.delete(url, params, headers, timeout, allow_redirects)
+    return client.delete(
+        url, params, headers, timeout, allow_redirects, cookies, auth, proxies
+    )
 
 
 def head(
@@ -833,9 +1435,14 @@ def head(
     headers: object = None,
     timeout: float | None = None,
     allow_redirects: bool = False,
+    cookies: Map | None = None,
+    auth: object = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
-    return client.head(url, params, headers, timeout, allow_redirects)
+    return client.head(
+        url, params, headers, timeout, allow_redirects, cookies, auth, proxies
+    )
 
 
 def options(
@@ -844,6 +1451,11 @@ def options(
     headers: object = None,
     timeout: float | None = None,
     allow_redirects: bool = True,
+    cookies: Map | None = None,
+    auth: object = None,
+    proxies: Map | None = None,
 ) -> Response:
     client = session()
-    return client.options(url, params, headers, timeout, allow_redirects)
+    return client.options(
+        url, params, headers, timeout, allow_redirects, cookies, auth, proxies
+    )

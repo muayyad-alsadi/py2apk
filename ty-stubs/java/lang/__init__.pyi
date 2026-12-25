@@ -169,6 +169,8 @@ class AutoCloseable:
 class System:
     @staticmethod
     def currentTimeMillis() -> int: ...
+    @staticmethod
+    def nanoTime() -> int: ...
 
 
 class Thread:

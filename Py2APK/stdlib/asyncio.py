@@ -15,6 +15,7 @@ from ssl import SSLContext
 from java.io import BufferedInputStream, ByteArrayOutputStream, OutputStream
 from java.lang import Thread, Throwable
 from java.net import InetSocketAddress, Socket
+from java.net import SocketTimeoutException as TimeoutError  # noqa: A004, F401
 from java.util.concurrent import Semaphore as JavaSemaphore
 from java.util.concurrent.atomic import AtomicBoolean
 from py2apk import Promise

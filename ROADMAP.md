@@ -219,11 +219,10 @@ replacement, and inline flags.
 
 Prefer `java.net`: `Socket`, `URL`, `HttpURLConnection`, and
 `InetAddress`. Do not lower network code to OkHttp, and do not lower it
-to kotlin-stdlib by default. kotlin-stdlib is allowed only when
-`java.net` cannot express the API, or when the Kotlin surface is the
-cleaner mapping. `aiohttp` is the example. It is not a Python builtin.
-Its coroutine client is a poor match for blocking `HttpURLConnection`,
-so a later iteration may map that client onto kotlin-stdlib.
+to kotlin-stdlib by default. `aiohttp` is shipped in `Py2APK/stdlib/aiohttp.py`
+over `requests` and `HttpURLConnection`, with all network I/O behind one
+private `_exchange` seam so `async-suspend` and `async-nio` can replace it
+later without adding dependencies.
 
 For every alias that does ship, the Python spelling and the Java
 spelling compile to the same Jasmin. Skip an alias only when a name
@@ -243,8 +242,8 @@ backed by `function-defaults`), `read`, `headers.get`,
 follow-up slice is `urllib-errors` (`URLError` / `HTTPError`).
 
 The `requests` module is shipped too. It is a blocking client over
-`HttpURLConnection`, with redirects, sessions, and the CPython exception
-names. It has no cookies, no streaming, and no `auth=`. See
+`HttpURLConnection`, with redirects, sessions, cookies, `auth=`, `files=`,
+`proxies=`, and the CPython exception names. See
 [covered](docs/covered.md#requests) and
 [not covered](docs/not-covered.md#requests).
 

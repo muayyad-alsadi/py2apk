@@ -8,23 +8,36 @@ supported. [Python that compiles](covered.md) shows what works.
 
 These fail with no error message. Read them first:
 
-- Cookies. A `Session` does not keep the cookie of a login.
 - `stream=True` and `iter_content`. The full body is in memory.
 
 These are not in the module:
 
-- `auth=`, `files=`, `cookies=`, `proxies=`, `verify=`, `cert=`, `hooks`,
-  adapters, `PreparedRequest`, and a `(connect, read)` timeout.
+- `verify=`, `cert=`, `hooks`, adapters, `PreparedRequest`, proxy
+  authentication, and a `(connect, read)` timeout.
 - `deflate` and `br`. The body stays packed.
 - `elapsed`, `apparent_encoding`, `links`, and `Response.request`.
 - The exact text of CPython errors, and a Python traceback object.
-- HTTP methods that the platform does not know.
+- HTTP methods that the platform does not know (`PATCH` works on Android,
+  not on OpenJDK).
 - A second base class. `ConnectTimeout` is a `Timeout`, and it is not
   also a `ConnectionError`. `JSONDecodeError` is a `ValueError`, and it is
   not also a `RequestException`.
 
-The next goals, in this order: cookies in `Session`, `auth=(user,
-password)`, and a streamed download to a file.
+## aiohttp
+
+- One base class per exception: `ServerTimeoutError` extends `TimeoutError`
+  so `except TimeoutError` catches it, and `except aiohttp.ClientError`
+  does not. `InvalidURL` extends `ClientError` and is not a `ValueError`.
+- The full response body is read before `__aenter__` returns. `resp.content`
+  (`read`, `readline`, `iter_chunked`, `iter_any`) reads from memory, not
+  streamed network chunks.
+- One blocked read can go past `ClientTimeout.total` by at most the time
+  left when that read started.
+- Not supported: `wait_for`, `timeout`, `task.cancel()`, `ws_connect`,
+  `TCPConnector(limit=...)`, module-level `get`/`post` (not in CPython
+  either), HTTP servers, `ssl=False`, `GET` with a body, proxy
+  authentication, `yarl.URL` (`resp.url` is `str`), `RequestInfo`,
+  `TraceConfig`, and Python traceback objects.
 
 ## Results that differ from CPython
 
@@ -192,8 +205,8 @@ Android 7.0 (API 24).
 and `settimeout(seconds: int)`. `bind`, `listen`, `accept`, UDP, and
 `makefile` do not compile. `urllib.request.urlopen` sends a GET request, with
 `timeout=` in milliseconds. `Request`, POST, cookies, `URLError`, and
-`HTTPError` do not exist. `aiohttp` is not bundled. Use OkHttp, as in the
-`weather_okhttp_gson` template, or `asyncio`, as in `weather_builtin`.
+`HTTPError` do not exist. For full HTTP clients, use the bundled `requests`
+or `aiohttp` modules.
 
 `re` compiles, and [Python that compiles](covered.md) lists what it has.
 These parts of `re` do not compile:
@@ -290,13 +303,11 @@ exist.
   lose a change. In CPython, only one task runs between two `await`s.
 - No cancellation. There is no `task.cancel()` and no `CancelledError`. A task
   that started runs to its end, also after the screen closes.
-- No time limit. There is no `wait_for` and no `timeout`. If a server accepts
-  the connection and sends nothing, `read` waits with no end and keeps its
-  thread. When you need a limit, use `urllib.request.urlopen` with `timeout=`,
-  or OkHttp.
+- No time limit in `asyncio` itself (`wait_for` and `timeout` wait for
+  `async-suspend`). For HTTP time limits, use `aiohttp.ClientTimeout` or
+  `requests` with `timeout=`.
 - No `TaskGroup`, `Queue`, `Event`, `Condition`, `wait_for`, `task.cancel()`,
-  `asyncio.TimeoutError`, `to_thread`, `readexactly`, `readuntil`, or
-  `start_server`.
+  `to_thread`, `readexactly`, `readuntil`, or `start_server`.
 - `Semaphore` limits the tasks in the block, not the threads. Each wait
   keeps a real thread, as [Why our asyncio uses threads](asyncio-threads.md)
   says.
@@ -361,7 +372,7 @@ name wins. The host `.py` is used only when neither of those exists.
 does. `functools` has only `total_ordering`. `json` reads and writes `dict`, `list`, text, numbers, `bool`, and
 `None`. A dataclass with a list field or with another dataclass does not go
 to JSON. `heapq`, `difflib`, `argparse`, and
-`pprint` are not bundled. `aiohttp` is not bundled.
+`pprint` are not bundled.
 
 `contextlib` covers `@contextmanager`, `closing`, `nullcontext`, and
 `suppress`. These stay rejected:

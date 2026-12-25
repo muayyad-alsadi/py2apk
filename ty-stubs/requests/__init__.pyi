@@ -235,4 +235,56 @@ def options(
     headers: dict[str, str] | CaseInsensitiveDict | None = None,
     timeout: float | None = None,
     allow_redirects: bool = True,
+    cookies: dict[str, str] | None = None,
+    auth: object = None,
+    proxies: dict[str, str] | None = None,
 ) -> Response: ...
+
+
+class _RawReply:
+    status: int
+    reason: str
+    headers: list[tuple[str, str]]
+    body: bytes
+    def __init__(
+        self,
+        status: int,
+        reason: str,
+        headers: list[tuple[str, str]],
+        body: bytes,
+    ) -> None: ...
+
+
+def _now_ms() -> int: ...
+def _seconds_to_ms(value: float) -> int: ...
+def _extract_charset(content_type: str | None) -> str | None: ...
+def _basic_auth_header(login: str, password: str) -> str: ...
+def _build_multipart(
+    parts: list[tuple[str, bytes, str | None, str | None]],
+) -> tuple[bytes, str]: ...
+def _headers_from_pairs(pairs: list[tuple[str, str]]) -> CaseInsensitiveDict: ...
+def _prepare_body(
+    method: str,
+    data: object,
+    json_data: object,
+    headers: CaseInsensitiveDict,
+) -> bytes | None: ...
+def _prepare_url(url: str, params: Any = None) -> str: ...
+def _resolve_location(base_url: str, location: str) -> str: ...
+def _send_raw(
+    method: str,
+    url: str,
+    headers: CaseInsensitiveDict,
+    body: bytes | None,
+    connect_timeout_ms: int = 0,
+    read_timeout_ms: int = 0,
+    has_deadline: bool = False,
+    deadline_ms: int = 0,
+    proxy_url: str | None = None,
+    cookie_manager: Any = None,
+    extra_cookies: Any = None,
+    skip_ip_cookies: bool = False,
+) -> _RawReply: ...
+def _should_strip_auth(old_url: str, new_url: str) -> bool: ...
+def _to_bytes(value: object) -> bytes: ...
+def _unpack_gzip(raw_body: bytes, headers: CaseInsensitiveDict) -> bytes: ...
