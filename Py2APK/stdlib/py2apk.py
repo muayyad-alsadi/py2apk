@@ -264,6 +264,8 @@ class Promise:
         self._publish()
 
     def get(self) -> Object:
+        if not self.is_done():
+            check_not_ui_thread()
         self.sem.acquireUninterruptibly()
         self.sem.release()
         if self.error is not None:
@@ -2999,6 +3001,22 @@ def fmt_float_to_int(value: double) -> int:
 def fmt_f2d(value: float) -> double:
     """Widen a ``float`` through its shortest decimal text, as Python reads it."""
     return Double.parseDouble(Float.toString(value))
+
+
+def is_ui_thread() -> bool:
+    return False
+
+
+def check_not_ui_thread() -> None:
+    if is_ui_thread():
+        raise RuntimeError(
+            "asyncio.run() would block the UI thread. Call the async function"
+            " without waiting, and use runOnUiThread for the result"
+        )
+
+
+def check_run_thread() -> None:
+    check_not_ui_thread()
 
 
 def submit(task: Runnable) -> None:

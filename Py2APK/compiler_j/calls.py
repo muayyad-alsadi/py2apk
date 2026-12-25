@@ -1816,6 +1816,136 @@ class _CallsMixin(_CompilerBase):
                 return self._restore_yield_type(self.generator_elements[owner])
         return signature.result
 
+    def _emit_direct_async_call(
+        self, node: ast.Call, element: str
+    ) -> str | None:
+        direct_result = _jvm_descriptor(element)
+        func = node.func
+        if isinstance(func, ast.Name):
+            return self._emit_direct_named_async(node, func, element, direct_result)
+        if not isinstance(func, ast.Attribute):
+            return None
+        if self._is_super_call(func.value):
+            return self._emit_direct_super_async(node, func.attr, element, direct_result)
+        return self._emit_direct_attr_async(node, func, element, direct_result)
+
+    def _emit_direct_named_async(
+        self, node: ast.Call, func: ast.Name, element: str, direct_result: str
+    ) -> str | None:
+        if func.id in self.locals or self._is_type_reference(func):
+            return None
+        binding = self._named_call_owner(func)
+        if binding is None or not self._is_async_def(*binding):
+            return None
+        if not _has_vararg_target(self, node):
+            node = self._spread(node, emit=True)
+        bound = self._static_binding(func.id, self._argument_types(node), node)
+        if bound is None:
+            return None
+        owner, method, signature = bound
+        _emit_call_arguments(self, node, signature)
+        params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+        self._instruction(
+            f"invokestatic {owner}/{method}$direct({params}){direct_result}"
+        )
+        return element
+
+    def _emit_direct_super_async(
+        self, node: ast.Call, attr: str, element: str, direct_result: str
+    ) -> str | None:
+        if not self._is_async_def(self.super_internal, attr):
+            return None
+        if not _has_vararg_target(self, node):
+            node = self._spread(node, emit=True)
+        signature = self._find_method(
+            self.super_internal,
+            attr,
+            self._argument_types(node),
+            static=False,
+            call=node,
+        )
+        if signature is None:
+            raise self.error(
+                node, f"unknown super call {self.super_internal}.{attr}"
+            )
+        direct_sig = _MethodSignature(
+            signature.parameters,
+            direct_result,
+            signature.opcode,
+            signature.owner,
+        )
+        if self.lambda_body:
+            self._load_local("self")
+            _emit_call_arguments(self, node, signature)
+            bridge = _super_bridge(self, f"{attr}$direct", direct_sig)
+            self._instruction(
+                f"invokevirtual {self.class_internal}/{bridge}{direct_sig.descriptor}"
+            )
+            return element
+        self._instruction("aload_0")
+        _emit_call_arguments(self, node, signature)
+        self._instruction(
+            f"invokespecial {signature.owner or self.super_internal}/{attr}$direct{direct_sig.descriptor}"
+        )
+        return element
+
+    def _emit_direct_attr_async(
+        self, node: ast.Call, func: ast.Attribute, element: str, direct_result: str
+    ) -> str | None:
+        rebound = self._instance_static(node)
+        if rebound is not None:
+            node = rebound
+            if not isinstance(node.func, ast.Attribute):
+                return None
+            func = node.func
+        if self._is_type_reference(func.value):
+            owner = self._resolve_type_name(func.value)
+            if not self._is_async_def(owner, func.attr):
+                return None
+            if not _has_vararg_target(self, node):
+                node = self._spread(node, emit=True)
+            signature = self._find_method(
+                owner,
+                func.attr,
+                self._argument_types(node),
+                static=True,
+                call=node,
+            )
+            if signature is None:
+                return None
+            _emit_call_arguments(self, node, signature)
+            params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+            self._instruction(
+                f"invokestatic {signature.owner or owner}/{func.attr}$direct({params}){direct_result}"
+            )
+            return element
+        receiver_desc = self._type_of(func.value)
+        if not receiver_desc.startswith("L"):
+            return None
+        owner = _internal_name(receiver_desc)
+        if not self._is_async_def(owner, func.attr):
+            return None
+        if not _has_vararg_target(self, node):
+            node = self._spread(node, emit=True)
+        receiver_type = self._expression(func.value)
+        owner = _internal_name(receiver_type)
+        arguments = self._argument_types(node)
+        signature = self._find_method(
+            owner, func.attr, arguments, static=False, call=node
+        )
+        if signature is None:
+            types = _all_types(self, node)
+            raise self.error(
+                node, self._unknown_method(owner, func.attr, types, static=False)
+            )
+        _emit_call_arguments(self, node, signature)
+        declaring = signature.owner or owner
+        params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+        self._instruction(
+            f"invokevirtual {declaring}/{func.attr}$direct({params}){direct_result}"
+        )
+        return element
+
     def _emit_constructor(self, owner: str, node: ast.Call) -> str:
         if owner == _NULLCONTEXT and not node.args and not node.keywords:
             self._instruction(f"new {owner}")
@@ -1938,6 +2068,20 @@ class _CallsMixin(_CompilerBase):
         if self._is_type_reference(node.func):
             return _descriptor(self._resolve_type_name(node.func))
         if isinstance(node.func, ast.Attribute):
+            if self._is_super_call(node.func.value):
+                signature = self._find_method(
+                    self.super_internal,
+                    node.func.attr,
+                    self._argument_types(node),
+                    static=False,
+                    call=node,
+                )
+                if signature is None:
+                    raise self.error(
+                        node,
+                        f"unknown super call {self.super_internal}.{node.func.attr}",
+                    )
+                return signature.result
             return self._type_of_attribute_call(node, node.func)
         return None
 

@@ -60,6 +60,7 @@ class _AsyncIteratorMixin(_CompilerBase):
 
     def _init_async_state(self, project: dict[str, LocalType]) -> None:
         self.promises: dict[str, str] = {}
+        self.async_defs: set[str] = set()
         self.in_async: bool = False
         self.promise_elements: dict[str, str] = {}
         self.async_elements: dict[str, str] = {}
@@ -280,14 +281,54 @@ class _AsyncIteratorMixin(_CompilerBase):
                 return "V"
             if name == "__anext__":
                 return self.async_generator_elements[owner]
-        if owner == self.class_internal:
-            found = self.promises.get(name)
+        seen: set[str] = set()
+        current: str | None = owner
+        while current and current not in seen:
+            seen.add(current)
+            if current == self.class_internal:
+                found = self.promises.get(name)
+                if found is not None:
+                    return found
+                current = (
+                    self.super_internal
+                    if self.super_internal != "java/lang/Object"
+                    else None
+                )
+                continue
+            typed = self.project.get(current)
+            if typed is None:
+                break
+            found = typed.promises.get(name)
             if found is not None:
                 return found
-        typed = self.project.get(owner)
-        if typed is not None:
-            return typed.promises.get(name)
+            current = typed.base
         return None
+
+    def _is_async_def(self, owner: str, name: str) -> bool:
+        seen: set[str] = set()
+        current: str | None = owner
+        while current and current not in seen:
+            seen.add(current)
+            if current == self.class_internal:
+                if name in self.async_defs:
+                    return True
+                if name in self.methods:
+                    return False
+                current = (
+                    self.super_internal
+                    if self.super_internal != "java/lang/Object"
+                    else None
+                )
+                continue
+            typed = self.project.get(current)
+            if typed is None:
+                return False
+            if name in typed.async_defs:
+                return True
+            if name in typed.methods:
+                return False
+            current = typed.base
+        return False
 
     def _call_owner_name(self, node: ast.Call) -> tuple[str, str] | None:
         func = node.func
@@ -320,6 +361,8 @@ class _AsyncIteratorMixin(_CompilerBase):
 
     def _attribute_call_owner(self, func: ast.Attribute) -> tuple[str, str] | None:
         value = func.value
+        if self._is_super_call(value):
+            return self.super_internal, func.attr
         if isinstance(value, ast.Name) and value.id == "self" and value.id in self.locals:
             return self.class_internal, func.attr
         if self._is_type_reference(value):
@@ -543,6 +586,8 @@ class _AsyncMixin(_AsyncIteratorMixin):
         waits = self.in_async or isinstance(node, _Run)
         if emit and not waits:
             raise self.error(node, "await is only supported inside async def")
+        if emit and isinstance(node, _Run):
+            self._instruction("invokestatic py2apk/check_run_thread()V")
         expr = node.value
         if isinstance(expr, ast.Call) and _is_call_to(expr, {"asyncio.gather"}):
             return self._await_all(expr, emit=emit)
@@ -624,6 +669,10 @@ class _AsyncMixin(_AsyncIteratorMixin):
     ) -> str:
         element = self._promise_element(expr)
         if element is not None:
+            if not isinstance(node, _Run) and isinstance(expr, ast.Call):
+                direct = self._emit_direct_async_call(expr, element)
+                if direct is not None:
+                    return direct
             _ = self._expression(expr)
             self._instruction(
                 "invokevirtual py2apk/Promise/get()Ljava/lang/Object;"
@@ -656,6 +705,12 @@ class _AsyncMixin(_AsyncIteratorMixin):
         if expected == "V":
             raise self.error(node, "Future await cannot be used as a void value")
         _ = self._expression(expr)
+        done_label = self._label("future_done")
+        self._instruction("dup")
+        self._instruction("invokeinterface java/util/concurrent/Future/isDone()Z 1")
+        self._instruction(f"ifne {done_label}")
+        self._instruction("invokestatic py2apk/check_not_ui_thread()V")
+        self._instruction(f"{done_label}:")
         self._instruction(
             "invokeinterface java/util/concurrent/Future/get()Ljava/lang/Object; 1"
         )
@@ -792,6 +847,15 @@ class _AsyncMixin(_AsyncIteratorMixin):
             wrapper, wrapper_limit = self._emit_async_wrapper(
                 node, signature, capture_defs, task_internal, ctor_params, is_static
             )
+            direct, direct_limit = self._emit_async_direct(
+                node,
+                signature,
+                element,
+                capture_defs,
+                task_internal,
+                ctor_params,
+                is_static,
+            )
             body, body_limit = self._compile_async_body(
                 node, element, capture_defs, task_internal, is_static=is_static
             )
@@ -822,6 +886,9 @@ class _AsyncMixin(_AsyncIteratorMixin):
             ) = saved
         self._append_async_wrapper(
             node.name, signature, is_static, wrapper, wrapper_limit
+        )
+        self._append_async_direct(
+            node.name, signature, element, is_static, direct, direct_limit
         )
         text = self._async_task_class(
             task_internal, element, capture_defs, ctor_params, body, body_limit
@@ -859,6 +926,29 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self._instruction("areturn")
         return list(self.instructions), self.next_local
 
+    def _emit_async_direct(
+        self,
+        node: ast.AsyncFunctionDef,
+        signature: Any,
+        element: str,
+        capture_defs: list[tuple[str, str, str]],
+        task_internal: str,
+        ctor_params: str,
+        is_static: bool,
+    ) -> tuple[list[str], int]:
+        self._bind_parameters(node, signature, static=is_static)
+        direct_result = _jvm_descriptor(element)
+        self.method_result = direct_result
+        self._instruction(f"new {task_internal}")
+        self._instruction("dup")
+        self._instruction("aconst_null")
+        for _field_name, local_name, _capture_descriptor in capture_defs:
+            self._load_local(local_name)
+        self._instruction(f"invokespecial {task_internal}/<init>({ctor_params})V")
+        self._instruction(f"invokevirtual {task_internal}/$body(){direct_result}")
+        self._instruction(_return_opcode(direct_result))
+        return list(self.instructions), self.next_local
+
     def _append_async_wrapper(
         self,
         name: str,
@@ -872,6 +962,55 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.lines.append("    .limit stack 32")
         self.lines.append(f"    .limit locals {max(wrapper_limit, 1)}")
         self.lines.extend(wrapper)
+        self.lines.append(".end method")
+        self.lines.append("")
+
+    def _append_async_direct(
+        self,
+        name: str,
+        signature: Any,
+        element: str,
+        is_static: bool,
+        direct: list[str],
+        direct_limit: int,
+    ) -> None:
+        access = "public static" if is_static else "public"
+        direct_result = _jvm_descriptor(element)
+        params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+        self.lines.append(f".method {access} {name}$direct({params}){direct_result}")
+        self.lines.append("    .limit stack 32")
+        self.lines.append(f"    .limit locals {max(direct_limit, 1)}")
+        self.lines.extend(direct)
+        self.lines.append(".end method")
+        self.lines.append("")
+
+    def _emit_async_override_direct(
+        self,
+        node: ast.FunctionDef,
+        signature: Any,
+        element: str,
+    ) -> None:
+        direct_result = _jvm_descriptor(element)
+        params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+        saved = (self.instructions, self.next_local)
+        self.instructions = []
+        self._instruction("aload_0")
+        slot = 1
+        for descriptor in signature.parameters:
+            self._instruction(f"{self._load_opcode(descriptor)} {slot}")
+            slot += 2 if descriptor in {"D", "J"} else 1
+        self._instruction(
+            f"invokevirtual {self.class_internal}/{node.name}{signature.descriptor}"
+        )
+        self._instruction("invokevirtual py2apk/Promise/get()Ljava/lang/Object;")
+        _ = self._restore_awaited_type(element, node)
+        self._instruction(_return_opcode(direct_result))
+        body = list(self.instructions)
+        self.instructions, self.next_local = saved
+        self.lines.append(f".method public {node.name}$direct({params}){direct_result}")
+        self.lines.append("    .limit stack 32")
+        self.lines.append(f"    .limit locals {max(slot, 1)}")
+        self.lines.extend(body)
         self.lines.append(".end method")
         self.lines.append("")
 
@@ -958,9 +1097,10 @@ class _AsyncMixin(_AsyncIteratorMixin):
             )
         lines.append("")
         lines.extend(self._async_task_constructor(task_internal, capture_defs, ctor_params))
+        direct_result = _jvm_descriptor(element)
         lines.extend(
             (
-                f".method private $body(){element}",
+                f".method public $body(){direct_result}",
                 "    .limit stack 32",
                 f"    .limit locals {max(body_limit, 1)}",
             )
@@ -1017,7 +1157,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
             "    aload_0",
             f"    getfield {task_internal}/$promise Lpy2apk/Promise;",
             "    aload_0",
-            f"    invokespecial {task_internal}/$body(){element}",
+            f"    invokespecial {task_internal}/$body(){_jvm_descriptor(element)}",
         ]
         if element == "V":
             lines.append("    aconst_null")

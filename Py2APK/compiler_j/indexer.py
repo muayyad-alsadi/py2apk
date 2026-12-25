@@ -109,6 +109,11 @@ def index_project_types(
         with _errors_of(item.source):
             _index_parsed_source(item, found)
     for local in found.values():
+        if local.base and local.base not in found and "/" in local.base:
+            parent, _, leaf = local.base.rpartition("/")
+            if parent.rsplit("/", 1)[-1] == leaf and parent in found:
+                local.base = parent
+    for local in found.values():
         for name in local.inferred & set(local.fields):
             if _base_has_field(local, name, found):
                 del local.fields[name]
@@ -366,6 +371,7 @@ def _index_function_type(
     methods: dict[str, _MethodSignature] = {}
     generators: dict[str, str] = {}
     promises: dict[str, str] = {}
+    async_defs: set[str] = set()
     async_generators: dict[str, str] = {}
     async_iter_returns: dict[str, str] = {}
     serial = 0
@@ -397,6 +403,7 @@ def _index_function_type(
                     class_name,
                     opcode="invokestatic",
                 )
+                async_defs.add(item.name)
             continue
         result = _callable_result(item, imports, internal, class_name)
         sliced = _async_iterator_slice(item.returns, imports)
@@ -432,6 +439,7 @@ def _index_function_type(
         generators,
         static_fields=dict(static_fields or {}),
         promises=promises,
+        async_defs=async_defs,
         async_generators=async_generators,
         async_iter_returns=async_iter_returns,
         reexports=dict(reexports or {}),
@@ -453,6 +461,7 @@ class _ClassIndex:
     methods: dict[str, _MethodSignature] = field(default_factory=dict)
     generators: dict[str, str] = field(default_factory=dict)
     promises: dict[str, str] = field(default_factory=dict)
+    async_defs: set[str] = field(default_factory=set)
     async_generators: dict[str, str] = field(default_factory=dict)
     async_iter_returns: dict[str, str] = field(default_factory=dict)
     constructor: tuple[str, ...] = ()
@@ -492,6 +501,7 @@ def _local_type_from_class_index(
         constructor_default_fields=state.constructor_default_fields,
         is_dataclass=state.is_dataclass,
         promises=state.promises,
+        async_defs=state.async_defs,
         async_generators=state.async_generators,
         async_iter_returns=state.async_iter_returns,
         properties=state.properties,
@@ -613,6 +623,7 @@ def _index_class_async(
     )
     state.methods[item.name] = signature
     state.promises[item.name] = element
+    state.async_defs.add(item.name)
 
 
 def _index_class_function(

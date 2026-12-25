@@ -109,6 +109,7 @@ class LocalType:
     )
     is_dataclass: bool = False
     promises: dict[str, str] = field(default_factory=dict)
+    async_defs: set[str] = field(default_factory=set)
     # Synthetic ``Class$agen$N`` internal name -> yielded JVM element type.
     async_generators: dict[str, str] = field(default_factory=dict)
     # Sync method name -> element type for AsyncIterator[T]/AsyncIterable[T].

@@ -139,6 +139,7 @@ class _CompilerCore:
     TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {}
     UNARY_HANDLERS: ClassVar[dict[type[Any], tuple[str, str]]] = {}
     promises: dict[str, str]
+    async_defs: set[str]
     promise_elements: dict[str, str]
     async_elements: dict[str, str]
     async_generator_names: dict[str, str]
@@ -1192,6 +1193,25 @@ class _CompilerCore:
 
     def _compile_async_generator_method(self, node: ast.AsyncFunctionDef) -> None:
         raise NotImplementedError(node)
+
+    def _is_async_def(self, owner: str, name: str) -> bool:
+        raise NotImplementedError((owner, name))
+
+    def _promises_for_owner(self, owner: str, name: str) -> str | None:
+        raise NotImplementedError((owner, name))
+
+    def _named_call_owner(self, func: ast.Name) -> tuple[str, str] | None:
+        raise NotImplementedError(func)
+
+    def _emit_async_override_direct(
+        self, node: ast.FunctionDef, signature: Any, element: str
+    ) -> None:
+        raise NotImplementedError((node, signature, element))
+
+    def _emit_direct_async_call(
+        self, node: ast.Call, element: str
+    ) -> str | None:
+        raise NotImplementedError((node, element))
 
     def _compile_generator_body(
         self,

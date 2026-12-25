@@ -530,7 +530,12 @@ class AsyncAwaitCompileTests(unittest.TestCase):
         self.assertIn('.field private "$self" LHost/Host;', task)
         self.assertIn('.field private "promise" Lpy2apk/Promise;', task)
         self.assertIn('.field private "delta" I', task)
-        self.assertIn(".method private $body()I", task)
+        self.assertIn(".method public $body()I", task)
+        self.assertIn(".method public static pause$direct()V", module)
+        self.assertIn(
+            ".method public run$direct(Lpy2apk/Promise;I)I", owner
+        )
+        self.assertIn("invokestatic Host/pause$direct()V", task)
         self.assertIn(".catch java/lang/Throwable", task)
         self.assertIn("invokestatic py2apk/submit(Ljava/lang/Runnable;)V", owner)
         self.assertIn("py2apk/Promise/complete(Ljava/lang/Object;)V", task)
@@ -604,9 +609,9 @@ async def top() -> int:
             {"Helper.py": helper, "Main.py": caller}
         )
         self.assertIn(
-            "invokevirtual Helper/Worker/calc(I)Lpy2apk/Promise;", task_text
+            "invokevirtual Helper/Worker/calc$direct(I)I", task_text
         )
-        self.assertIn("invokestatic Helper/value()Lpy2apk/Promise;", task_text)
+        self.assertIn("invokestatic Helper/value$direct()I", task_text)
 
 
 class AsyncAwaitJvmTests(unittest.TestCase):
@@ -659,6 +664,313 @@ class AsyncAwaitJvmTests(unittest.TestCase):
             self.assertEqual(value, "2")
             self.assertGreaterEqual(elapsed, 250)
             self.assertLess(elapsed, 750)
+
+    def test_jvm_same_thread_chain_gather_overrides_and_deep_stack(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, _javac_bin, java_bin = tools
+        grand_mod = """\
+class GrandBase:
+    offset: int
+
+    def __init__(self, offset: int) -> None:
+        self.offset = offset
+
+    def sync_val(self, x: int) -> int:
+        return x + self.offset
+
+    async def ping(self) -> None:
+        return
+
+    async def compute(self, x: int) -> int:
+        return x + self.offset
+
+    async def only_base(self, x: int) -> int:
+        return x * 3
+"""
+        mid_mod = """\
+from GrandBase import GrandBase
+
+
+class MidBase(GrandBase):
+    def __init__(self, offset: int) -> None:
+        super().__init__(offset)
+
+    def sync_plus(self, x: int) -> int:
+        return super().sync_val(x) + 10
+"""
+        async_sub_mod = """\
+from MidBase import MidBase
+
+
+class AsyncSub(MidBase):
+    def __init__(self, offset: int) -> None:
+        super().__init__(offset)
+
+    async def compute(self, x: int) -> int:
+        await super().ping()
+        parent: int = await super().compute(x)
+        inherited: int = await self.only_base(parent)
+        return inherited + 1
+"""
+        sync_sub_mod = """\
+from MidBase import MidBase
+from py2apk import Promise, resolved
+
+
+class SyncPromiseSub(MidBase):
+    def __init__(self, offset: int) -> None:
+        super().__init__(offset)
+
+    def compute(self, x: int) -> Promise[int]:
+        return resolved(x + 1000)
+"""
+        main_mod = """\
+import asyncio
+from java.lang import Thread
+from java.util.concurrent import Semaphore as JavaSemaphore
+from GrandBase import GrandBase
+from AsyncSub import AsyncSub
+from SyncPromiseSub import SyncPromiseSub
+
+
+async def chain4(expected: Thread) -> int:
+    if Thread.currentThread() is not expected:
+        raise RuntimeError("wrong thread 4")
+    return 4
+
+
+async def chain3(expected: Thread) -> int:
+    if Thread.currentThread() is not expected:
+        raise RuntimeError("wrong thread 3")
+    return await chain4(expected) + 3
+
+
+async def chain2(expected: Thread) -> int:
+    if Thread.currentThread() is not expected:
+        raise RuntimeError("wrong thread 2")
+    return await chain3(expected) + 2
+
+
+async def chain1(expected: Thread) -> int:
+    if Thread.currentThread() is not expected:
+        raise RuntimeError("wrong thread 1")
+    return await chain2(expected) + 1
+
+
+async def barrier_task(
+    mine: JavaSemaphore, other: JavaSemaphore, val: int
+) -> int:
+    mine.release()
+    other.acquireUninterruptibly()
+    return val
+
+
+async def deep(n: int) -> int:
+    if n <= 0:
+        return 0
+    return 1 + await deep(n - 1)
+
+
+async def run_checks() -> None:
+    caller = Thread.currentThread()
+    total = await chain1(caller)
+    print(total)
+    print(True)
+
+    a_ready = JavaSemaphore(0)
+    b_ready = JavaSemaphore(0)
+    pair = await asyncio.gather(
+        barrier_task(a_ready, b_ready, 10),
+        barrier_task(b_ready, a_ready, 20),
+    )
+    print(pair[0] + pair[1])
+
+    a_sub = AsyncSub(5)
+    print(a_sub.sync_plus(2))
+    base_a: GrandBase = a_sub
+    print(await base_a.compute(4))
+
+    s_sub = SyncPromiseSub(5)
+    base_s: GrandBase = s_sub
+    print(await base_s.compute(4))
+    print(await s_sub.compute(4))
+
+    print(await deep(900))
+
+
+async def worker_thread() -> Thread:
+    return Thread.currentThread()
+
+
+def main(args: list[str]) -> None:
+    main_t = Thread.currentThread()
+    run_t = asyncio.run(worker_thread())
+    print(run_t is not main_t)
+    direct_promise = worker_thread()
+    bg_t = direct_promise.get()
+    print(bg_t is not main_t)
+    asyncio.run(run_checks())
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root,
+                {
+                    "GrandBase.py": grand_mod,
+                    "MidBase.py": mid_mod,
+                    "AsyncSub.py": async_sub_mod,
+                    "SyncPromiseSub.py": sync_sub_mod,
+                    "Main.py": main_mod,
+                },
+                jasmin_jar,
+                java_bin,
+            )
+            result = _run_verified_class(java_bin, classes, "Main")
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [
+                    "True",
+                    "True",
+                    "10",
+                    "True",
+                    "30",
+                    "17",
+                    "28",
+                    "1004",
+                    "1004",
+                    "900",
+                ],
+            )
+
+    def test_jvm_ui_thread_guard_with_fake_looper(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
+        main_src = """\
+import asyncio
+from java.util.concurrent.atomic import AtomicBoolean
+from py2apk import Promise, resolved
+
+
+async def side_effect(ran: AtomicBoolean) -> int:
+    ran.set(True)
+    return 7
+
+
+def main(args: list[str]) -> None:
+    ran = AtomicBoolean(False)
+    try:
+        val = asyncio.run(side_effect(ran))
+        print("run_ok:" + str(val))
+    except RuntimeError as err:
+        print("run_err:" + str(err))
+    print("ran:" + str(ran.get()))
+
+    pending = Promise()
+    try:
+        _ = pending.get()
+        print("get_ok")
+    except RuntimeError as err:
+        print("get_err:" + str(err))
+
+    done = resolved(42)
+    print("done:" + str(done.get()))
+"""
+        looper_main_java = """\
+package android.os;
+
+public class Looper {
+    private static final Looper MAIN = new Looper();
+    private static final Thread MAIN_THREAD = Thread.currentThread();
+
+    public static Looper getMainLooper() {
+        return MAIN;
+    }
+
+    public static Looper myLooper() {
+        return Thread.currentThread() == MAIN_THREAD ? MAIN : null;
+    }
+}
+"""
+        looper_null_java = """\
+package android.os;
+
+public class Looper {
+    public static Looper getMainLooper() {
+        return null;
+    }
+
+    public static Looper myLooper() {
+        return null;
+    }
+}
+"""
+        expected_msg = (
+            "asyncio.run() would block the UI thread. Call the async function"
+            " without waiting, and use runOnUiThread for the result"
+        )
+        # 1. Fake Looper with main thread active
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root, {"Main.py": main_src}, jasmin_jar, java_bin
+            )
+            looper_path = root / "android" / "os" / "Looper.java"
+            looper_path.parent.mkdir(parents=True, exist_ok=True)
+            _ = looper_path.write_text(looper_main_java, encoding="utf-8")
+            compiled = subprocess.run(  # noqa: S603
+                [javac_bin, str(looper_path), "-d", str(classes)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            result = _run_verified_class(java_bin, classes, "Main")
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [
+                    f"run_err:{expected_msg}",
+                    "ran:False",
+                    f"get_err:{expected_msg}",
+                    "done:42",
+                ],
+            )
+
+        # 2. Fake Looper returning null (dalvikvm64 case) + no-Looper check
+        null_src = """\
+import asyncio
+
+async def work() -> int:
+    return 99
+
+def main(args: list[str]) -> None:
+    print(asyncio.run(work()))
+"""
+        for with_null_looper in (True, False):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                classes = _compile_and_assemble(
+                    root, {"Main.py": null_src}, jasmin_jar, java_bin
+                )
+                if with_null_looper:
+                    looper_path = root / "android" / "os" / "Looper.java"
+                    looper_path.parent.mkdir(parents=True, exist_ok=True)
+                    _ = looper_path.write_text(looper_null_java, encoding="utf-8")
+                    compiled = subprocess.run(  # noqa: S603
+                        [javac_bin, str(looper_path), "-d", str(classes)],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(compiled.returncode, 0, compiled.stderr)
+                result = _run_verified_class(java_bin, classes, "Main")
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout.splitlines(), ["99"])
 
 
 if __name__ == "__main__":

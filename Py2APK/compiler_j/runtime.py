@@ -193,11 +193,20 @@ L_ordered:
 .end method
 """
 
+_IS_UI_THREAD = """.method public static is_ui_thread()Z
+    .limit stack 1
+    .limit locals 0
+    invokestatic py2apk$LooperHolder/isUiThread()Z
+    ireturn
+.end method
+"""
+
 RUNTIME_METHODS = {
     "order_with": _ORDER_WITH,
     "next_or": _NEXT_OR,
     "floor_div": _FLOOR_DIV,
     "floor_mod": _FLOOR_MOD,
     "truth": _TRUTH,
+    "is_ui_thread": _IS_UI_THREAD,
 }
 """The text that replaces each method of the same name in ``py2apk.py``."""

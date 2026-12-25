@@ -467,6 +467,7 @@ class _ModuleBaseMixin(_CompilerBase):
             (
                 ("py2apk$DaemonFactory.j", _DAEMON_FACTORY_JASMIN),
                 ("py2apk$ExecutorHolder.j", _EXECUTOR_HOLDER_JASMIN),
+                ("py2apk$LooperHolder.j", _LOOPER_HOLDER_JASMIN),
                 (
                     "AsyncIterator.j",
                     _async_interface_class("AsyncIterator", "__anext__()Lpy2apk/Promise;"),
@@ -1276,6 +1277,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 else:
                     signature, element = self._async_function_signature(function)
                     self.promises[function.name] = element
+                    self.async_defs.add(function.name)
             else:
                 signature = self._function_signature(function)
                 self._record_async_iter_return(function)
@@ -1291,6 +1293,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                     name: descriptor for name, descriptor, _val, _fin in constants
                 },
                 promises=dict(self.promises),
+                async_defs=set(self.async_defs),
                 async_iter_returns=dict(self.async_iter_returns),
             ),
         )
@@ -1304,6 +1307,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if module_type is not None:
             module_type.methods = dict(self.methods)
             module_type.promises = dict(self.promises)
+            module_type.async_defs = set(self.async_defs)
             module_type.async_generators = dict(self.async_generator_defs)
             module_type.async_iter_returns = dict(self.async_iter_returns)
         for function in functions:
@@ -1572,6 +1576,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.fields = {}
         self.methods = {}
         self.promises = {}
+        self.async_defs = set()
         self.async_serial = 0
         self.async_generator_names = {}
         self.async_generator_defs = {}
@@ -1865,6 +1870,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             else:
                 signature, element = self._async_method_signature(item)
                 self.promises[item.name] = element
+                self.async_defs.add(item.name)
         else:
             signature = self._method_signature(item)
             self._record_async_iter_return(item)
@@ -1974,6 +1980,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             constructor_defaults=dc_defaults,
             is_dataclass=True,
             promises=dict(self.promises),
+            async_defs=set(self.async_defs),
             async_iter_returns=dict(self.async_iter_returns),
             properties=known.properties if known is not None else set(),
             setters=known.setters if known is not None else set(),
@@ -2243,6 +2250,17 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.lines.extend(self.instructions)
         self.lines.append(".end method")
         self.lines.append("")
+        if (
+            not constructor
+            and isinstance(node, ast.FunctionDef)
+            and signature.opcode != "invokestatic"
+            and self.super_internal != "java/lang/Object"
+            and signature.result == "Lpy2apk/Promise;"
+            and self._is_async_def(self.super_internal, node.name)
+        ):
+            element = self._promises_for_owner(self.super_internal, node.name)
+            if element is not None:
+                self._emit_async_override_direct(node, signature, element)
 
     def _compile_chr_intrinsic(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
@@ -2625,6 +2643,88 @@ _EXECUTOR_HOLDER_JASMIN = """.source py2apk.py
     invokestatic java/util/concurrent/Executors/newCachedThreadPool(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;
     putstatic py2apk$ExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
     return
+.end method
+"""
+
+_LOOPER_HOLDER_JASMIN = """.source py2apk.py
+.class public py2apk$LooperHolder
+.super java/lang/Object
+
+.field private static final "getMain" Ljava/lang/reflect/Method;
+.field private static final "myLooper" Ljava/lang/reflect/Method;
+
+.method static <clinit>()V
+    .limit stack 4
+    .limit locals 3
+.catch java/lang/Throwable from L_try to L_end using L_catch
+    aconst_null
+    astore_0
+    aconst_null
+    astore_1
+L_try:
+    ldc "android.os.Looper"
+    invokestatic java/lang/Class/forName(Ljava/lang/String;)Ljava/lang/Class;
+    astore_2
+    aload_2
+    ldc "getMainLooper"
+    aconst_null
+    invokevirtual java/lang/Class/getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    astore_0
+    aload_2
+    ldc "myLooper"
+    aconst_null
+    invokevirtual java/lang/Class/getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    astore_1
+L_end:
+    goto L_store
+L_catch:
+    pop
+    aconst_null
+    astore_0
+    aconst_null
+    astore_1
+L_store:
+    aload_0
+    putstatic py2apk$LooperHolder/getMain Ljava/lang/reflect/Method;
+    aload_1
+    putstatic py2apk$LooperHolder/myLooper Ljava/lang/reflect/Method;
+    return
+.end method
+
+.method public static isUiThread()Z
+    .limit stack 3
+    .limit locals 2
+.catch java/lang/Throwable from L_try to L_end using L_catch
+    getstatic py2apk$LooperHolder/getMain Ljava/lang/reflect/Method;
+    astore_0
+    aload_0
+    ifnull L_false
+    getstatic py2apk$LooperHolder/myLooper Ljava/lang/reflect/Method;
+    astore_1
+    aload_1
+    ifnull L_false
+L_try:
+    aload_0
+    aconst_null
+    aconst_null
+    invokevirtual java/lang/reflect/Method/invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    astore_0
+    aload_0
+    ifnull L_false
+    aload_1
+    aconst_null
+    aconst_null
+    invokevirtual java/lang/reflect/Method/invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    aload_0
+    if_acmpne L_false
+    iconst_1
+    ireturn
+L_end:
+L_catch:
+    pop
+L_false:
+    iconst_0
+    ireturn
 .end method
 """
 
