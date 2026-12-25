@@ -1084,5 +1084,191 @@ public class SuiteRunner {
                     self.assertEqual(parts[7], 10000 * 10001 // 2)
 
 
+    def test_suspend_stress_ceilings_10k_and_fixed_seed_races(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
+        suite_src = """\
+import asyncio
+from py2apk import Promise, resolved
+
+async def ev_waiter(ev: asyncio.Event, idx: int, total: int) -> int:
+    if idx == total - 1:
+        ev.set()
+        return 1
+    await ev.wait()
+    return 1
+
+async def sem_waiter(sem: asyncio.Semaphore) -> int:
+    await sem.acquire()
+    return 1
+
+async def lock_releaser(lk: asyncio.Lock) -> None:
+    await asyncio.sleep(0.0)
+    lk.release()
+
+async def forever_sleep() -> None:
+    while True:
+        await asyncio.sleep(60.0)
+
+async def short_job() -> int:
+    await asyncio.sleep(0.0)
+    return 123
+
+async def sleep_waiter(i: int) -> int:
+    await asyncio.sleep(0.04)
+    return i
+
+async def pausing_val(x: int) -> int:
+    await asyncio.sleep(0.0)
+    return x + 5
+
+def sync_get(p: Promise[int]) -> int:
+    return p.get()
+
+async def race_child(mode: int) -> int:
+    if mode == 0:
+        return 10
+    if mode == 1:
+        await asyncio.sleep(0.0)
+        return 20
+    await asyncio.sleep(0.015)
+    return 30
+
+async def race_parent(mode: int) -> int:
+    return await race_child(mode)
+
+async def run_suite(run_10k: bool) -> str:
+    # 1. 100 tasks wait on Event set by last task
+    ev = asyncio.Event()
+    ev_tasks = [asyncio.create_task(ev_waiter(ev, i, 100)) for i in range(100)]
+    ev_sum = 0
+    for r in await asyncio.gather(*ev_tasks):
+        ev_sum += r
+
+    # 2. 20 tasks wait on Semaphore(0), released by another task
+    sem = asyncio.Semaphore(0)
+    sem_tasks = [asyncio.create_task(sem_waiter(sem)) for _ in range(20)]
+    async def release_20(s: asyncio.Semaphore) -> None:
+        await asyncio.sleep(0.0)
+        for _ in range(20):
+            s.release()
+    rel = asyncio.create_task(release_20(sem))
+    sem_sum = 0
+    for r in await asyncio.gather(*sem_tasks):
+        sem_sum += r
+    await rel
+
+    # 3. Another task releases Lock
+    lk = asyncio.Lock()
+    await lk.acquire()
+    t_lk = asyncio.create_task(lock_releaser(lk))
+    await lk.acquire()
+    lk.release()
+    await t_lk
+
+    # 4. Short task behind 100 infinite-sleep tasks
+    sleepers = [asyncio.create_task(forever_sleep()) for _ in range(100)]
+    short_res = await short_job()
+    for sp in sleepers:
+        sp.cancel()
+    for sp in sleepers:
+        try:
+            await sp
+        except asyncio.CancelledError:
+            pass
+
+    # 5. Normal def calling Promise.get() for a task that pauses
+    got = sync_get(pausing_val(37))
+
+    # 6. Fixed-seed race/cancel rounds (done before, during, after pause + cancel)
+    seed = 12345
+    race_ok = 0
+    for _ in range(40):
+        seed = (seed * 1103515245 + 12345) & 2147483647
+        mode = seed % 3
+        do_cancel = ((seed // 3) % 2) == 1
+        t = asyncio.create_task(race_parent(mode))
+        if do_cancel:
+            if mode == 2:
+                await asyncio.sleep(0.0)
+            t.cancel()
+        try:
+            _ = await t
+            race_ok += 1
+        except asyncio.CancelledError:
+            race_ok += 1
+
+    # 7. 10000 waiting tasks at the same time
+    ten_k = 0
+    if run_10k:
+        many = [asyncio.create_task(sleep_waiter(1)) for _ in range(10000)]
+        for v in await asyncio.gather(*many):
+            ten_k += v
+
+    return f"{ev_sum},{sem_sum},{short_res},{got},{race_ok},{ten_k}"
+
+def run_all(run_10k: bool) -> str:
+    return asyncio.run(run_suite(run_10k))
+"""
+        runner_java = """\
+import java.util.concurrent.ThreadPoolExecutor;
+
+public class StressRunner {
+    public static void main(String[] args) {
+        int ceiling = Integer.parseInt(args[0]);
+        boolean run10k = Boolean.parseBoolean(args[1]);
+        String out = Main.run_all(run10k);
+        ThreadPoolExecutor exec = (ThreadPoolExecutor) py2apk.executor();
+        int largest = exec.getLargestPoolSize();
+        System.out.println(out);
+        System.out.println("largest=" + largest);
+        if (largest > ceiling) {
+            throw new AssertionError("exceeded ceiling: " + largest + " > " + ceiling);
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root, {"Main.py": suite_src}, jasmin_jar, java_bin
+            )
+            runner = root / "StressRunner.java"
+            _ = runner.write_text(runner_java, encoding="utf-8")
+            compiled = subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(runner), "-d", str(classes)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            for ceiling, run_10k in ((1, True), (2, False), (16, True)):
+                res = subprocess.run(  # noqa: S603
+                    [
+                        java_bin,
+                        "-Xverify:all",
+                        f"-Dpy2apk.pool.max={ceiling}",
+                        "-cp",
+                        str(classes),
+                        "StressRunner",
+                        str(ceiling),
+                        str(run_10k).lower(),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(res.returncode, 0, f"ceiling={ceiling}\n{res.stderr}")
+                self.assertEqual(res.stderr, "")
+                lines = res.stdout.splitlines()
+                expected_10k = 10000 if run_10k else 0
+                self.assertEqual(
+                    lines[0], f"100,20,123,42,40,{expected_10k}"
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

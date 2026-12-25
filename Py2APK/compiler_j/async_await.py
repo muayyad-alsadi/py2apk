@@ -47,7 +47,7 @@ _AWAIT_UNKNOWN = "await:unknown"
 
 
 def _waited(node: ast.expr) -> ast.Await:
-    return ast.copy_location(ast.Await(node), node)
+    return ast.copy_location(_Suspend(node), node)
 
 
 def _tuple_of(items: list[ast.expr], node: ast.AST) -> ast.Tuple:
@@ -838,15 +838,21 @@ class _AsyncMixin(_AsyncIteratorMixin):
             if emit:
                 held_list = self._hold_value(started)
                 if self._can_suspend():
+                    item_name = self._cursor_name("gitem")
+                    loop = ast.fix_missing_locations(
+                        ast.copy_location(
+                            ast.For(
+                                ast.Name(item_name, ast.Store()),
+                                held_list,
+                                [ast.Expr(_waited(ast.Name(item_name, ast.Load())))],
+                                [],
+                            ),
+                            node,
+                        )
+                    )
                     self._emit_cancel_guard(
                         [held_list],
-                        lambda: self._each_value(
-                            node,
-                            held_list,
-                            lambda value: [
-                                ast.copy_location(ast.Expr(_waited(value)), node)
-                            ],
-                        ),
+                        lambda: self._statement(loop),
                         is_list=True,
                     )
                 else:
@@ -875,31 +881,38 @@ class _AsyncMixin(_AsyncIteratorMixin):
         out_desc = _Typed(_ARRAY_LIST, (item_type,))
         self._keep(out_name, out_desc, node)
 
-        def _append_step(value: ast.expr) -> list[ast.stmt]:
-            tmp_name = self._cursor_name("gval")
-            assign = ast.copy_location(
-                ast.Assign([ast.Name(tmp_name, ast.Store())], _waited(value)), node
-            )
-            append = ast.copy_location(
-                ast.Expr(
-                    ast.Call(
-                        ast.Attribute(
-                            ast.Name(out_name, ast.Load()), "append", ast.Load()
+        item_name = self._cursor_name("gitem")
+        tmp_name = self._cursor_name("gval")
+        loop = ast.fix_missing_locations(
+            ast.copy_location(
+                ast.For(
+                    ast.Name(item_name, ast.Store()),
+                    source,
+                    [
+                        ast.Assign(
+                            [ast.Name(tmp_name, ast.Store())],
+                            _waited(ast.Name(item_name, ast.Load())),
                         ),
-                        [ast.Name(tmp_name, ast.Load())],
-                        [],
-                    )
+                        ast.Expr(
+                            ast.Call(
+                                ast.Attribute(
+                                    ast.Name(out_name, ast.Load()),
+                                    "append",
+                                    ast.Load(),
+                                ),
+                                [ast.Name(tmp_name, ast.Load())],
+                                [],
+                            )
+                        ),
+                    ],
+                    [],
                 ),
                 node,
             )
-            return [
-                ast.fix_missing_locations(assign),
-                ast.fix_missing_locations(append),
-            ]
-
+        )
         self._emit_cancel_guard(
             [source],
-            lambda: self._each_value(node, source, _append_step),
+            lambda: self._statement(loop),
             is_list=True,
         )
         self._load_local(out_name)

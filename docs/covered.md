@@ -1308,17 +1308,20 @@ classes for the async lowering goals.
 
 ## async def and await
 
-An `async def` module function or class method compiles to a wrapper that
-returns `py2apk.Promise` and a `$direct` method that runs the body on the
-caller's pool thread with no `Promise` or queue. The wrapper creates a
-`Promise`, constructs a synthetic `Runnable` task class, schedules it on
-the shared pool, and returns the `Promise`. `await m(...)` calls
-`m$direct` when `m` is a known `async def` (including inherited methods
-and `super().m()`); `asyncio.run(...)` always runs on a pool thread.
-`async for` over an async generator runs each step and its implicit
-`aclose` directly on the caller's pool thread. A `super().method(...)`
-call in a synthetic task or generator body goes through a bridge on the
-owner class, so `invokespecial` runs from the right class.
+An `async def` module function or class method compiles to a suspending
+state-machine `Promise` subclass and an `$enter` entry method. The public
+wrapper schedules the task on the shared pool (4 ready daemon threads,
+ceiling 16) and returns the `Promise`. `await m(...)` calls `m$enter` for a
+known `async def` (including inherited methods and `super().m()`), running
+the first piece inline on the caller's thread with no queue when it does not
+pause; if it pauses, the caller registers itself with `Promise.then` and
+releases its thread. `asyncio.run(...)` always runs on a pool thread.
+`async for` over an async generator uses `$anext_enter` and `$aclose_enter`
+and never blocks a pool thread. A `super().method(...)` call in a synthetic
+task or generator body goes through a bridge on the owner class, so
+`invokespecial` runs from the right class. Awaiting inside a `with` on a
+`java.util.concurrent.locks.Lock` is a compile error that points to
+`asyncio.Lock`.
 
 ```python
 from py2apk import Promise
@@ -1378,13 +1381,28 @@ rejected.
 
 ### asyncio
 
-`asyncio` uses the same threads, with no event loop. A call to an
-`async def` starts at once, so `create_task(load())` is the same as `load()`.
-`Lock`, `Semaphore`, and `BoundedSemaphore` use fair Java semaphores.
-`Lock` raises `RuntimeError` on a double release without increasing the
-permit count. `Semaphore` and `BoundedSemaphore` raise `ValueError` for a
-negative count or an over-release, and `async with` releases the permit.
-`contextlib.nullcontext` also works with `async with`.
+`asyncio` runs suspending tasks on the shared pool (4 to 16 threads) with
+no event loop, plus a dedicated I/O pool (4 to 64 threads) for blocking
+calls (`to_thread`, streams, and `aiohttp._exchange`) and one timer thread
+for `sleep`, `wait_for`, and `timeout`. A call to an `async def` starts at
+once, so `create_task(load())` is the same as `load()`.
+
+- Synchronization: `Lock`, `Semaphore`, `BoundedSemaphore`, `Event`,
+  `Condition`, and `Queue` (`maxsize`, `put`, `get`, `put_nowait`,
+  `get_nowait`, `join`, `task_done`, `QueueEmpty`, `QueueFull`) keep fair
+  waiter lists and block no pool thread. A cancelled wait loses no permit
+  and no item.
+- Tasks and cancellation: `asyncio.Task[T]` (alias of `Promise[T]`)
+  provides `cancel()`, `cancelled()`, `done()`, `result()`, `exception()`,
+  and `add_done_callback(f)`. `CancelledError`, `InvalidStateError`,
+  `shield`, `wait_for`, `async with timeout(delay)`, `TaskGroup`, and
+  builtin `ExceptionGroup` (`message`, `exceptions`) are supported.
+- Blocking offload and streams: `to_thread(f, *args)` runs `f(*args)` on
+  the I/O pool. `open_connection`, `StreamReader` (`read`, `readline`,
+  `readexactly`, `readuntil`, `IncompleteReadError`), and `StreamWriter`
+  (`write`, `drain`, `close`, `is_closing`, `wait_closed`) run on the I/O
+  pool and close the socket on cancel. `contextlib.nullcontext` and
+  `contextlib.aclosing` also work with `async with`.
 
 ```python
 import asyncio

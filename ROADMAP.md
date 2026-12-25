@@ -24,17 +24,18 @@ possible optimizer for that Smali, not part of the current pipeline.
   `build --debug` does not shrink or rename.
 * Member indexes are SQLite files beside the cached jars. The project
   `jars/` directory holds dependency symlinks only.
-* The shared `Promise` runtime (`complete`, `fail`, `get`, `is_done`),
-  module helpers `resolved`/`rejected`, and a pool of 4 to 16 daemon threads
-  (`submit`) exist in `py2apk.py`. Primitive arguments to `Object`
-  parameters box automatically. `async def` and `await` lower module
-  functions and class methods to `Promise`-returning wrappers and
-  synthetic `Runnable` tasks. `Promise[T]` metadata, `Future` await
-  narrowing, and `typing.cast` work. Async generators lower to synthetic
-  `$agen$N` async iterators with a guarded step state machine.
-  `async for`, `anext()`, `AsyncIterator[T]`, and `AsyncIterable[T]` work,
-  and synchronous generator exhaustion uses
-  `java.util.NoSuchElementException`.
+* `async-suspend` is shipped. The shared `Promise` runtime (`complete`,
+  `fail`, `get`, `is_done`, `then`, `cancel`, `cancelled`, `done`,
+  `result`, `exception`, `add_done_callback`), module helpers
+  `resolved`/`rejected`, a 4-to-16 compute pool (`submit`), and a 4-to-64
+  I/O pool (`submit_io`) exist in `py2apk.py`. `async def` and `await`
+  lower to suspending state-machine `Promise` subclasses with `$enter` fast
+  paths so paused tasks hold no thread. `asyncio` ships `Event`,
+  `Condition`, `Queue`, `Task[T]`, `CancelledError`, `shield`, `wait_for`,
+  `timeout`, `TaskGroup`, `ExceptionGroup`, `to_thread`, and I/O-pool
+  streams (`readexactly`, `readuntil`). Async generators lower to synthetic
+  `$agen$N` state machines that suspend across `await` and `yield`
+  (including `yield` in `finally`).
 * `function-defaults` is shipped. Project functions, methods,
   constructors, generators, and `@contextmanager` callables take
   trailing `int`, `float`, `bool`, and `str` literal defaults. Calls
@@ -221,8 +222,9 @@ Prefer `java.net`: `Socket`, `URL`, `HttpURLConnection`, and
 `InetAddress`. Do not lower network code to OkHttp, and do not lower it
 to kotlin-stdlib by default. `aiohttp` is shipped in `Py2APK/stdlib/aiohttp.py`
 over `requests` and `HttpURLConnection`, with all network I/O behind one
-private `_exchange` seam so `async-suspend` and `async-nio` can replace it
-later without adding dependencies.
+private `_exchange` seam running on the I/O pool (4 to 64 threads, cancel
+disconnects the socket, `ClientTimeout.total` stops blocked reads) so
+`async-nio` can replace it later without adding dependencies.
 
 For every alias that does ship, the Python spelling and the Java
 spelling compile to the same Jasmin. Skip an alias only when a name

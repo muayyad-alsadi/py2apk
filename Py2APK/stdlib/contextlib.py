@@ -5,8 +5,8 @@
 ``nullcontext`` supports both ``with`` and ``async with``.
 """
 
+import py2apk
 from java.lang import AutoCloseable, Object, Throwable
-from py2apk import Promise, aclose_promise
 
 
 class contextmanager:
@@ -42,7 +42,7 @@ class aclosing:
         exc_value: BaseException | None,
         traceback: object,
     ) -> None:
-        pending: Promise[Object] = aclose_promise(self.thing)  # ty: ignore[invalid-type-form]
+        pending: py2apk.Promise[Object] = py2apk.aclose_promise(self.thing)  # ty: ignore[invalid-type-form]
         await pending  # ty: ignore[invalid-await]
 
 

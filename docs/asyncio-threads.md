@@ -50,9 +50,9 @@ calls.
 | Option | Pool threads | State |
 |---|---|---|
 | A. A pool with no limit, and `await` that blocks | 338 on Android | before `async-pool` |
-| B. 4 to 16 threads, a queue, and `await f()` on the same thread | 16 on OpenJDK | now |
+| B. 4 to 16 threads, a queue, and `await f()` on the same thread | 16 on OpenJDK | `async-pool` |
 | C. Virtual threads | a few | Android does not have them |
-| D1. `await` as a state machine, and an I/O pool | 4, and the I/O pool | goal `async-suspend` |
+| D1. `await` as a state machine, and an I/O pool | 4 to 16, and 4 to 64 I/O | now (`async-suspend`) |
 | D2. D1, with a `Selector` in place of the I/O pool | 1, and a helper | goal `async-nio` |
 
 - A on OpenJDK, with the weather client: 428 threads in the process and 91
@@ -135,7 +135,7 @@ copy the rest:
 | `gopark` and `goready` | Return from `run()`, and back to the queue | `async-suspend` |
 | Network poller with `epoll` | One thread in `select` | `async-nio` |
 | A new thread when a call blocks, up to 10000. Then the program stops | No new thread. The task waits in the queue | `async-pool` |
-| Signal after 10 ms | A check in each loop, made by the compiler | `async-suspend`, optional |
+| Signal after 10 ms | Decided: no (see below); use `await asyncio.sleep(0)` | `async-suspend` |
 
 The difference: in Go, each function can pause. In our design, only an
 `async def` can pause, and only at an `await`. Python has the same rule.
@@ -161,15 +161,41 @@ server that answers each request after 30 ms gives:
 The pool never exceeds its ceiling of 16 threads; extra requests wait in the
 queue.
 
+## Loop preemption check (`Decided: no`)
+
+We measured a 100-million-iteration integer loop (`s += i`) with and without
+a preemption check on OpenJDK 25 and Android API 35 (`emulator-5554`):
+
+| Option | OpenJDK 25 | Android API 35 (ART) |
+|---|---|---|
+| Baseline (no check) | 78.41 ms (+0.0%) | 127.86 ms (+0.0%) |
+| `System.nanoTime()` every turn | 4363.31 ms (+5464.9%) | — |
+| Stride 4096 + `System.nanoTime()` | 79.77 ms (+1.7%) | 152.99 ms (+19.7%) |
+| `volatile` tick every turn | 78.47 ms (+0.1%) | 281.40 ms (+120.1%) |
+| Stride 4096 + `volatile` tick | 78.59 ms (+0.2%) | 151.20 ms (+18.3%) |
+
+**Decided: no.** On Android ART, even the fastest check adds +18.3% overhead
+(over the 5% gate). Yield manually inside long CPU loops with
+`await asyncio.sleep(0)`.
+
+## Measured with `async-suspend`
+
+| Test | OpenJDK 25 | Android API 35 |
+|---|---|---|
+| One `await` of a small `async def` | 0.802 µs | 0.751 µs |
+| Chain of four `async def` calls | 1.714 µs | 2.642 µs |
+| 10,000 waiting tasks (`sleep`) | 10,000 done, 18 threads, +13.42 MB | 10,000 done, 18 threads, +12.56 MB |
+
 ## What always needs a thread
 
 - **Real threads run all code, in each design.** Kotlin also uses real
-  threads. The difference is what happens while a task waits: a Kotlin
-  coroutine that is suspended holds no thread. Our `await` holds one now.
+  threads. While a task waits at `await`, its state machine holds only an
+  object on the heap and no thread.
 - **Some Java calls always block:** files, SQLite, `InetAddress.getByName`,
-  `HttpURLConnection`, and most Java libraries. Kotlin runs these on
-  `Dispatchers.IO`, with 64 threads by default. We will always need a
-  thread pool for them.
+  `HttpURLConnection`, and most Java libraries. Py2APK runs these on a
+  dedicated I/O pool (4 ready daemon threads, ceiling 64, via
+  `asyncio.to_thread`, `asyncio` streams, and `aiohttp._exchange`), just as
+  Kotlin uses `Dispatchers.IO`.
 
 ## What not to try again
 

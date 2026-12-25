@@ -266,51 +266,42 @@ of racing the state machine. `Future.get()` wraps failures in
 `Promise.get()` ignores interrupts through
 `Semaphore.acquireUninterruptibly()`, keeps the interrupt status, and
 continues. The shared pool keeps 4 ready daemon threads, grows to a hard
-ceiling of 16, and queues extra tasks. Up to 16 requests can be open at
-one time. On the UI thread, start an `async def` without waiting;
-`asyncio.run` and blocking `Promise.get()` raise `RuntimeError` there.
-There is no timeout or cancellation argument on `await`.
+ceiling of 16, and queues extra tasks; blocking I/O calls (`to_thread`,
+streams, and `aiohttp`) use a separate I/O pool (4 ready threads, ceiling
+64). On the UI thread, start an `async def` without waiting; `asyncio.run`
+and blocking `Promise.get()` raise `RuntimeError` there.
 
-Because `await` still keeps its pool thread while blocked, three cases
-can stall the pool when 16 or more tasks occupy all threads at once
-(planned for `async-suspend`):
+Two blocking cases can still stall the 16-thread pool if 16 tasks occupy
+all threads at once:
 
-1. **Waiting for a signal from a queued task.** For example, 20 tasks
-   waiting on `asyncio.Semaphore(0)` (which finished before the ceiling
-   of 16), a `Lock` released by a different queued task, or a `Promise`
-   completed by hand from a queued task.
-2. **Tasks that never end.** For example, 16 background loops running
-   `while True: await asyncio.sleep(60)` leave all other tasks in the
-   queue.
-3. **Waiting on a Java `Future` queued on the same pool.** The waiter
-   cannot help run an opaque `Future`, so 16 tasks awaiting queued
-   `Future` objects on the `py2apk` pool stall. Use an `async def` or a
-   separate Java pool.
+1. **Waiting on a Java `Future` queued on the same pool.** API 21 `Future`
+   has no callback, so `await future` blocks its thread. Use an `async def`
+   or a separate Java pool.
+2. **16 pool threads blocking in `Promise.get()` from a normal `def`**
+   waiting on already-started paused tasks. Use `async def` and `await`
+   instead of `Promise.get()` on pool threads.
 
 ### asyncio
 
 `asyncio` has `run`, `gather`, `create_task`, `sleep`, `open_connection`,
-`Lock`, `Semaphore`, and `BoundedSemaphore`. The streams have `read`,
-`readline`, `write`, `drain`, `close`, `is_closing`, and `wait_closed`.
-`contextlib.nullcontext` also supports `async with`. The rest does not
-exist.
+`Lock`, `Semaphore`, `BoundedSemaphore`, `Event`, `Condition`, `Queue`,
+`Task`, `CancelledError`, `InvalidStateError`, `shield`, `wait_for`,
+`timeout`, `TaskGroup`, `ExceptionGroup`, and `to_thread`. The streams have
+`read`, `readline`, `readexactly`, `readuntil`, `write`, `drain`, `close`,
+`is_closing`, and `wait_closed`. `contextlib.nullcontext` and
+`contextlib.aclosing` also support `async with`. The rest does not exist.
 
 - Tasks run on threads. There is no event loop.
   [Why our asyncio uses threads](asyncio-threads.md) says why we do not use
-  `java.nio` or virtual threads. A call to an `async def`
-  starts at once on a thread of the pool, and not at the `await`. Two tasks
-  can run at the same moment, so two tasks that change the same object can
-  lose a change. In CPython, only one task runs between two `await`s.
-- No cancellation. There is no `task.cancel()` and no `CancelledError`. A task
-  that started runs to its end, also after the screen closes.
-- No time limit in `asyncio` itself (`wait_for` and `timeout` wait for
-  `async-suspend`). For HTTP time limits, use `aiohttp.ClientTimeout` or
-  `requests` with `timeout=`.
-- No `TaskGroup`, `Queue`, `Event`, `Condition`, `wait_for`, `task.cancel()`,
-  `to_thread`, `readexactly`, `readuntil`, or `start_server`.
-- `Semaphore` limits the tasks in the block, not the threads. Each wait
-  keeps a real thread, as [Why our asyncio uses threads](asyncio-threads.md)
-  says.
+  `java.nio` or virtual threads. A call to an `async def` starts at once on
+  a thread of the pool, and not at the `await`. Two tasks can run at the
+  same moment, so two tasks that change the same object can lose a change.
+  In CPython, only one task runs between two `await`s.
+- No `except*` syntax (`except ExceptionGroup as eg:` works), no event loop
+  objects, transports, `start_server`, or subprocesses.
+- Long CPU loops without `await` do not preempt automatically (measured
+  +18.3% overhead on Android ART; see [Why our asyncio uses threads](asyncio-threads.md)).
+  Yield manually with `await asyncio.sleep(0)`.
 
 ## Classes
 
