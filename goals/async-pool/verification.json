@@ -1,0 +1,127 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "async-pool",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "76b7ece890a300b69dfd6d132a93497c1122941687e7e1948115d93c7ef214a0",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "da2a013bb49da0ab71a1f046a53a6b39be8ad5aad2acd00154bf1d816535ea9d",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/async_await.py",
+        "kind": "file",
+        "hash": "5f11ba9878699a4a1a2885492d887abd4aa2d24f28835d88c59eae8f71f4b40d"
+      },
+      {
+        "path": "Py2APK/compiler_j/calls.py",
+        "kind": "file",
+        "hash": "cab0838aae14279f03510979dcd1b0aa766d6c69b8011277ff1db0647caad70b"
+      },
+      {
+        "path": "Py2APK/compiler_j/comprehensions.py",
+        "kind": "file",
+        "hash": "1a012b1218739e2ef972e54c6caa59250a0e05cb799f8e35520a5a0fb328d337"
+      },
+      {
+        "path": "Py2APK/compiler_j/generators.py",
+        "kind": "file",
+        "hash": "13f1ebf800c88703b4edbb8969acf4021c9e9bd1b69671e4e2dae012fbe5d223"
+      },
+      {
+        "path": "Py2APK/compiler_j/indexer.py",
+        "kind": "file",
+        "hash": "923ca7438d3d4745a55d878e17be3f95d54f195e8b44d0794a06ff21dc626662"
+      },
+      {
+        "path": "Py2APK/compiler_j/loops.py",
+        "kind": "file",
+        "hash": "00c6e74cc2ccdff22c0b3fed57e084396920492ffca921624d90da45b6d36c0a"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "0b89320a64b585d58dda95852fd051aaa1194dbeeb4f88a6853331516c62261d"
+      },
+      {
+        "path": "Py2APK/stdlib/asyncio.py",
+        "kind": "file",
+        "hash": "da94a07f878f01fa8da3a5fb699fdb4dc0d6dd2e8c870e44e42466a71f4aa5c6"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "628a900cff85168da1843f7d816464c1ea6f42978211de73dfdf2c1cdff525e0"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "6f3deb976d52866e4a6019e1849687124cace21284c26e808cda445ef673c197"
+      },
+      {
+        "path": "docs/asyncio-threads.md",
+        "kind": "file",
+        "hash": "246cfd08f4e949b64b372a55e7b3d9cc891c8d0d7a3fda1486c61bc0f3e91e5a"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "0088c0008281469995af95673c1682fda85c7e3b4b1f3e4ad322e71e74a70e64"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "a7af91137146b1cc18e5d9e3edf386bdc793a19c8d810fb2ec628d369b96c9b9"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/await_chain.py",
+        "kind": "file",
+        "hash": "8e0be7ee1d36e0bd632485e6d1cc0863bebf645b18baff043738bb8344a031c8"
+      },
+      {
+        "path": "tests/test_async_await.py",
+        "kind": "file",
+        "hash": "90f704a0216d53ae851d086aab15d45388c4cb29e3084b7cd57a590d8d5ae5e6"
+      },
+      {
+        "path": "tests/test_async_generators.py",
+        "kind": "file",
+        "hash": "575d51aabba18e9f70d244dec2014da696c3427a9168cbe840d632ef257b3d9d"
+      },
+      {
+        "path": "tests/test_async_runtime.py",
+        "kind": "file",
+        "hash": "06cb6f55c981cb435b18ef9f4e13b3023606246e87531379c3945e18ee6686f0"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-25T04:31:39Z"
+}

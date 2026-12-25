@@ -420,3 +420,5 @@ have the full comparison.
 
 ## Git Pin Points
 - goal created: `a84d388`
+- goal first verification passed: `2cc4301`
+- goal last verification passed: `2cc4301`
