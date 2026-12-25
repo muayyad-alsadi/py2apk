@@ -108,16 +108,20 @@ def index_project_types(
     for item in parsed:
         with _errors_of(item.source):
             _index_parsed_source(item, found)
-    for local in found.values():
-        if local.base and local.base not in found and "/" in local.base:
-            parent, _, leaf = local.base.rpartition("/")
-            if parent.rsplit("/", 1)[-1] == leaf and parent in found:
-                local.base = parent
+    _normalize_single_class_bases(found)
     for local in found.values():
         for name in local.inferred & set(local.fields):
             if _base_has_field(local, name, found):
                 del local.fields[name]
     return found
+
+
+def _normalize_single_class_bases(found: dict[str, LocalType]) -> None:
+    for local in found.values():
+        if local.base and local.base not in found and "/" in local.base:
+            parent, _, leaf = local.base.rpartition("/")
+            if parent.rsplit("/", 1)[-1] == leaf and parent in found:
+                local.base = parent
 
 
 @contextmanager

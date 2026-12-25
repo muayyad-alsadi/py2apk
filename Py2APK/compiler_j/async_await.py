@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
@@ -275,59 +275,53 @@ class _AsyncIteratorMixin(_CompilerBase):
             return node.keywords[0].value
         return None
 
+    def _owner_chain(self, owner: str) -> Iterator[str]:
+        seen: set[str] = set()
+        current: str | None = owner
+        while current and current not in seen:
+            seen.add(current)
+            yield current
+            if current == self.class_internal:
+                current = (
+                    self.super_internal
+                    if self.super_internal != "java/lang/Object"
+                    else None
+                )
+                continue
+            typed = self.project.get(current)
+            current = typed.base if typed is not None else None
+
     def _promises_for_owner(self, owner: str, name: str) -> str | None:
         if owner in self.async_generator_elements:
             if name == "aclose":
                 return "V"
             if name == "__anext__":
                 return self.async_generator_elements[owner]
-        seen: set[str] = set()
-        current: str | None = owner
-        while current and current not in seen:
-            seen.add(current)
-            if current == self.class_internal:
-                found = self.promises.get(name)
-                if found is not None:
-                    return found
-                current = (
-                    self.super_internal
-                    if self.super_internal != "java/lang/Object"
+        for current in self._owner_chain(owner):
+            table = (
+                self.promises
+                if current == self.class_internal
+                else (
+                    self.project[current].promises
+                    if current in self.project
                     else None
                 )
-                continue
-            typed = self.project.get(current)
-            if typed is None:
-                break
-            found = typed.promises.get(name)
-            if found is not None:
-                return found
-            current = typed.base
+            )
+            if table is not None and name in table:
+                return table[name]
         return None
 
     def _is_async_def(self, owner: str, name: str) -> bool:
-        seen: set[str] = set()
-        current: str | None = owner
-        while current and current not in seen:
-            seen.add(current)
+        for current in self._owner_chain(owner):
             if current == self.class_internal:
-                if name in self.async_defs:
-                    return True
-                if name in self.methods:
-                    return False
-                current = (
-                    self.super_internal
-                    if self.super_internal != "java/lang/Object"
-                    else None
-                )
+                if name in self.async_defs or name in self.methods:
+                    return name in self.async_defs
                 continue
             typed = self.project.get(current)
             if typed is None:
                 return False
-            if name in typed.async_defs:
-                return True
-            if name in typed.methods:
-                return False
-            current = typed.base
+            if name in typed.async_defs or name in typed.methods:
+                return name in typed.async_defs
         return False
 
     def _call_owner_name(self, node: ast.Call) -> tuple[str, str] | None:
@@ -506,6 +500,26 @@ class _AsyncIteratorMixin(_CompilerBase):
         names = self._for_target_names(node.target)
         _descriptor, element, needs_aiter = self._resolve_async_iterable(node.iter)
         produced = self._expression(node.iter)
+        direct_owner = (
+            _internal_name(produced)
+            if not needs_aiter
+            and produced.startswith("L")
+            and produced.endswith(";")
+            and _internal_name(produced) in self.async_generator_elements
+            else None
+        )
+        if direct_owner is not None:
+            iterator = self._cursor_name("ait")
+            self._keep(iterator, produced, node)
+            self._emit_for_caught(
+                node,
+                names,
+                element,
+                iterator,
+                (f"invokevirtual {direct_owner}/$anext_direct()Ljava/lang/Object;",),
+                "java/util/NoSuchElementException",
+            )
+            return
         if needs_aiter:
             self._instruction(
                 "invokeinterface py2apk/AsyncIterable/__aiter__"
@@ -884,11 +898,16 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 self.resume_labels,
                 self.yield_cursor,
             ) = saved
-        self._append_async_wrapper(
-            node.name, signature, is_static, wrapper, wrapper_limit
+        access = "public static" if is_static else "public"
+        self._append_async_method(
+            f"{access} {node.name}{signature.descriptor}", wrapper, wrapper_limit
         )
-        self._append_async_direct(
-            node.name, signature, element, is_static, direct, direct_limit
+        direct_result = _jvm_descriptor(element)
+        params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+        self._append_async_method(
+            f"{access} {node.name}$direct({params}){direct_result}",
+            direct,
+            direct_limit,
         )
         text = self._async_task_class(
             task_internal, element, capture_defs, ctor_params, body, body_limit
@@ -915,13 +934,14 @@ class _AsyncMixin(_AsyncIteratorMixin):
         promise_slot = self.next_local
         self.next_local += 1
         self._instruction(f"astore {promise_slot}")
+        self._instruction(f"aload {promise_slot}")
         self._instruction(f"new {task_internal}")
         self._instruction("dup")
         self._instruction(f"aload {promise_slot}")
         for _field_name, local_name, _capture_descriptor in capture_defs:
             self._load_local(local_name)
         self._instruction(f"invokespecial {task_internal}/<init>({ctor_params})V")
-        self._instruction("invokestatic py2apk/submit(Ljava/lang/Runnable;)V")
+        self._instruction("invokevirtual py2apk/Promise/schedule(Ljava/lang/Runnable;)V")
         self._instruction(f"aload {promise_slot}")
         self._instruction("areturn")
         return list(self.instructions), self.next_local
@@ -949,38 +969,13 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self._instruction(_return_opcode(direct_result))
         return list(self.instructions), self.next_local
 
-    def _append_async_wrapper(
-        self,
-        name: str,
-        signature: Any,
-        is_static: bool,
-        wrapper: list[str],
-        wrapper_limit: int,
+    def _append_async_method(
+        self, header: str, body: list[str], limit: int
     ) -> None:
-        access = "public static" if is_static else "public"
-        self.lines.append(f".method {access} {name}{signature.descriptor}")
+        self.lines.append(f".method {header}")
         self.lines.append("    .limit stack 32")
-        self.lines.append(f"    .limit locals {max(wrapper_limit, 1)}")
-        self.lines.extend(wrapper)
-        self.lines.append(".end method")
-        self.lines.append("")
-
-    def _append_async_direct(
-        self,
-        name: str,
-        signature: Any,
-        element: str,
-        is_static: bool,
-        direct: list[str],
-        direct_limit: int,
-    ) -> None:
-        access = "public static" if is_static else "public"
-        direct_result = _jvm_descriptor(element)
-        params = "".join(_jvm_descriptor(p) for p in signature.parameters)
-        self.lines.append(f".method {access} {name}$direct({params}){direct_result}")
-        self.lines.append("    .limit stack 32")
-        self.lines.append(f"    .limit locals {max(direct_limit, 1)}")
-        self.lines.extend(direct)
+        self.lines.append(f"    .limit locals {max(limit, 1)}")
+        self.lines.extend(body)
         self.lines.append(".end method")
         self.lines.append("")
 

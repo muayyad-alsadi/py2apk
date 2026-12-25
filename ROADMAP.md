@@ -287,16 +287,22 @@ the interface method whose argument count matches, such as `Runnable`,
 `OnClickListener`, or `TextWatcher.afterTextChanged`. The other methods
 on that interface return immediately. A Java statement lambda
 (`() -> { ... }`) is still a named class. `okhttp3.Callback` also needs
-a named class: `onResponse` and `onFailure` both take two arguments. `Executors` and `Handler` need no alias. They are
-`java.util.concurrent` and `android.os` calls once a `Runnable` exists.
+a named class: `onResponse` and `onFailure` both take two arguments.
+Prefer `async def` for background work because its shared pool already
+starts 4 ready threads. `Executors` and `Handler` need no alias. If you
+use a Java pool directly, share one pool across the app rather than
+creating one per Activity.
 
 ```python
-pool: ExecutorService
-mainHandler: Handler
+class AppPool:
+    pool: ExecutorService = Executors.newFixedThreadPool(4)
 
-def onCreate(self, state: Bundle) -> None:
-    self.pool = Executors.newFixedThreadPool(4)
-    self.mainHandler = Handler(Looper.getMainLooper())
+
+class MainActivity(Activity):
+    mainHandler: Handler
+
+    def onCreate(self, state: Bundle) -> None:
+        self.mainHandler = Handler(Looper.getMainLooper())
 ```
 
 Fields stay uninitialized annotations. `private` and `final` are not

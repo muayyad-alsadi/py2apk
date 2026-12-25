@@ -316,19 +316,21 @@ class AsyncRuntimeCompileTests(unittest.TestCase):
             )
 
             holder = (cache / "py2apk$ExecutorHolder.j").read_text(encoding="utf-8")
-            self.assertIn(
-                "java/util/concurrent/Executors/newCachedThreadPool"
-                "(Ljava/util/concurrent/ThreadFactory;)"
-                "Ljava/util/concurrent/ExecutorService;",
-                holder,
-            )
+            self.assertIn("java/util/concurrent/ThreadPoolExecutor", holder)
+            self.assertIn("py2apk$PoolQueue", holder)
+            self.assertIn("py2apk$PoolReject", holder)
+            self.assertIn("py2apk$WarmUp", holder)
             factory = (cache / "py2apk$DaemonFactory.j").read_text(encoding="utf-8")
             self.assertIn(".implements java/util/concurrent/ThreadFactory", factory)
             self.assertIn(
                 ".method public newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;",
                 factory,
             )
-            self.assertIn("invokevirtual java/lang/Thread/setDaemon(Z)V", factory)
+            self.assertIn("py2apk$PoolThread", factory)
+            pool_thread = (cache / "py2apk$PoolThread.j").read_text(encoding="utf-8")
+            self.assertIn("invokevirtual java/lang/Thread/setDaemon(Z)V", pool_thread)
+            self.assertTrue((cache / "py2apk$LooperHolder.j").is_file())
+            self.assertTrue((cache / "py2apk$ErrorReaper.j").is_file())
 
     def test_runtime_catalog_has_required_classes_interfaces_and_methods(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -499,6 +501,587 @@ def main(args: list[str]) -> None:
                 result.stdout.splitlines(),
                 ["ready", "True", "rejected-null", "fail-null", "done"],
             )
+
+    def test_pool_shape_warmup_reaper_and_run_guard(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
+        sync_only_src = """\
+from contextlib import nullcontext
+
+
+def main(args: list[str]) -> None:
+    with nullcontext("ok") as value:
+        print(value)
+"""
+        async_src = """\
+import asyncio
+from collections.abc import AsyncIterator
+from java.lang import Thread
+from java.util.concurrent import Semaphore as JavaSemaphore
+from py2apk import Promise
+
+TAG: int = 123
+
+
+async def noop() -> int:
+    return TAG
+
+
+async def blocker(started: JavaSemaphore, gate: JavaSemaphore) -> int:
+    started.release()
+    gate.acquireUninterruptibly()
+    return 1
+
+
+async def gen_same_thread(expected: Thread) -> AsyncIterator[int]:
+    try:
+        if Thread.currentThread() is not expected:
+            raise RuntimeError("gen step 1 wrong thread")
+        yield 1
+        if Thread.currentThread() is not expected:
+            raise RuntimeError("gen step 2 wrong thread")
+        yield 2
+        if Thread.currentThread() is not expected:
+            raise RuntimeError("gen step 3 wrong thread")
+        yield 3
+    finally:
+        if Thread.currentThread() is not expected:
+            raise RuntimeError("gen finally wrong thread")
+
+
+async def check_async_for_direct() -> int:
+    me = Thread.currentThread()
+    total = 0
+    async for item in gen_same_thread(me):
+        total = total + item
+        if item == 2:
+            break
+    return total
+
+
+async def nested_run() -> str:
+    try:
+        _ = asyncio.run(noop())
+        return "missed"
+    except RuntimeError as err:
+        return str(err)
+
+
+async def fail_bg(tag: str) -> None:
+    raise RuntimeError(tag)
+
+
+def start_detached() -> None:
+    fail_bg("detached-direct")
+    asyncio.create_task(fail_bg("detached-create-task"))
+
+
+def start_unawaited() -> Promise:
+    return fail_bg("reaped-promise")
+"""
+        sync_probe_java = """\
+public class SyncProbe {
+    public static void main(String[] args) throws Exception {
+        Main.main(new String[0]);
+        Thread.sleep(50);
+        int n = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t.isAlive() && t.getName().startsWith("py2apk-")) {
+                n++;
+            }
+        }
+        System.out.println("pool=" + n);
+    }
+}
+"""
+        async_probe_java = """\
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import py2apk.Promise;
+
+public class AsyncProbe {
+    private static int countPoolThreads() {
+        int n = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t.isAlive() && t.getName().startsWith("py2apk-")) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    public static void main(String[] args) throws Exception {
+        // Touch Main.TAG to trigger Main.<clinit> before any async call.
+        System.out.println("tag=" + Main.TAG);
+        long deadline = System.currentTimeMillis() + 1500;
+        int ready = 0;
+        while (System.currentTimeMillis() < deadline) {
+            ready = countPoolThreads();
+            if (ready >= 4) {
+                break;
+            }
+            Thread.sleep(10);
+        }
+        System.out.println("ready=" + ready);
+
+        // Pool shape: 30 blocking tasks -> 16 active, 14 queued, shrink to 4.
+        ThreadPoolExecutor exec = (ThreadPoolExecutor) py2apk.executor();
+        Semaphore started = new Semaphore(0);
+        Semaphore gate = new Semaphore(0);
+        Promise[] tasks = new Promise[30];
+        for (int i = 0; i < 30; i++) {
+            tasks[i] = Main.blocker(started, gate);
+        }
+        for (int i = 0; i < 16; i++) {
+            started.acquire();
+        }
+        Thread.sleep(50);
+        int burstThreads = exec.getPoolSize();
+        int queued = exec.getQueue().size();
+        System.out.println("burst=" + burstThreads + " queued=" + queued);
+        gate.release(30);
+        for (int i = 0; i < 30; i++) {
+            tasks[i].get();
+        }
+        long shrinkDeadline = System.currentTimeMillis() + 2000;
+        int after = exec.getPoolSize();
+        while (System.currentTimeMillis() < shrinkDeadline) {
+            after = exec.getPoolSize();
+            if (after == 4) {
+                break;
+            }
+            Thread.sleep(20);
+        }
+        System.out.println("after=" + after);
+
+        // async for direct step + implicit aclose on same thread.
+        System.out.println("afor=" + Main.check_async_for_direct().get());
+
+        // asyncio.run on a pool thread raises CPython RuntimeError.
+        System.out.println("nested=" + Main.nested_run().get());
+
+        // Detached and GC-reaped unobserved errors print to stderr.
+        Main.start_detached();
+        Promise p = Main.start_unawaited();
+        long waitFail = System.currentTimeMillis() + 1000;
+        while (!p.is_done() && System.currentTimeMillis() < waitFail) {
+            Thread.sleep(5);
+        }
+        p = null;
+        for (int i = 0; i < 20; i++) {
+            System.gc();
+            Thread.sleep(30);
+        }
+    }
+}
+"""
+        # 1. Sync-only program with contextlib.nullcontext starts 0 pool threads.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root, {"Main.py": sync_only_src}, jasmin_jar, java_bin
+            )
+            probe = root / "SyncProbe.java"
+            _ = probe.write_text(sync_probe_java, encoding="utf-8")
+            compiled = subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(probe), "-d", str(classes)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            res = subprocess.run(  # noqa: S603
+                [java_bin, "-Xverify:all", "-cp", str(classes), "SyncProbe"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stderr, "")
+            self.assertEqual(res.stdout.splitlines(), ["ok", "pool=0"])
+
+        # 2. Async program: warm-up, shape, direct async for, nested run, reaper.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root, {"Main.py": async_src}, jasmin_jar, java_bin
+            )
+            probe = root / "AsyncProbe.java"
+            _ = probe.write_text(async_probe_java, encoding="utf-8")
+            compiled = subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(probe), "-d", str(classes)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            res = subprocess.run(  # noqa: S603
+                [
+                    java_bin,
+                    "-Xverify:all",
+                    "-Dpy2apk.pool.idle_ms=150",
+                    "-cp",
+                    str(classes),
+                    "AsyncProbe",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(
+                res.stdout.splitlines(),
+                [
+                    "tag=123",
+                    "ready=4",
+                    "burst=16 queued=14",
+                    "after=4",
+                    "afor=3",
+                    "nested=asyncio.run() cannot be called from a running event loop",
+                ],
+            )
+            self.assertIn("detached-direct", res.stderr)
+            self.assertIn("detached-create-task", res.stderr)
+            self.assertIn("reaped-promise", res.stderr)
+
+    def test_deadlock_suite_and_deep_help_stack(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
+        suite_src = """\
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+from py2apk import Promise
+
+
+async def leaf(x: int) -> int:
+    return x + 1
+
+
+async def foo(base: int) -> int:
+    vals = await asyncio.gather(
+        leaf(base),
+        leaf(base + 1),
+        leaf(base + 2),
+        leaf(base + 3),
+        leaf(base + 4),
+        leaf(base + 5),
+        leaf(base + 6),
+        leaf(base + 7),
+        leaf(base + 8),
+        leaf(base + 9),
+    )
+    total = 0
+    for v in vals:
+        total = total + v
+    return total
+
+
+async def test_foo_burst(copies: int) -> int:
+    tasks: list[Promise[int]] = []
+    for i in range(copies):
+        tasks.append(foo(i))
+    total = 0
+    for t in tasks:
+        total = total + await t
+    return total
+
+
+async def nums(n: int) -> AsyncIterator[int]:
+    for i in range(n):
+        yield i
+
+
+async def afor_and_anext_worker(n: int) -> int:
+    total = 0
+    async for v in nums(n):
+        total = total + v
+    g = nums(1)
+    first = await anext(g, -1)
+    second = await anext(g, -1)
+    return total + first + second
+
+
+async def afor_break_worker() -> int:
+    total = 0
+    async for v in nums(5):
+        total = total + v
+        if v == 1:
+            break
+    return total
+
+
+async def aclose_worker() -> int:
+    g = nums(5)
+    v = await anext(g)
+    await g.aclose()
+    return v
+
+
+async def aclosing_worker() -> int:
+    total = 0
+    async with aclosing(nums(5)) as g:
+        async for v in g:
+            total = total + v
+            if v == 2:
+                break
+    return total
+
+
+async def test_generators() -> int:
+    t1: list[Promise[int]] = []
+    t2: list[Promise[int]] = []
+    t3: list[Promise[int]] = []
+    t4: list[Promise[int]] = []
+    for _ in range(40):
+        t1.append(afor_and_anext_worker(3))
+        t2.append(afor_break_worker())
+        t3.append(aclose_worker())
+        t4.append(aclosing_worker())
+    s = 0
+    for t in t1:
+        s = s + await t
+    for t in t2:
+        s = s + await t
+    for t in t3:
+        s = s + await t
+    for t in t4:
+        s = s + await t
+    return s
+
+
+async def c4(x: int) -> int:
+    return x + 1
+
+
+async def c3(x: int) -> int:
+    return await c4(x + 1)
+
+
+async def c2(x: int) -> int:
+    return await c3(x + 1)
+
+
+async def c1(x: int) -> int:
+    return await c2(x + 1)
+
+
+async def gather_level3(x: int) -> int:
+    vals = await asyncio.gather(leaf(x), leaf(x + 1))
+    return vals[0] + vals[1]
+
+
+async def gather_level2(x: int) -> int:
+    vals = await asyncio.gather(gather_level3(x), gather_level3(x + 2))
+    return vals[0] + vals[1]
+
+
+async def gather_level1(x: int) -> int:
+    vals = await asyncio.gather(gather_level2(x), gather_level2(x + 4))
+    return vals[0] + vals[1]
+
+
+async def test_chains_and_nested_gather() -> int:
+    tasks: list[Promise[int]] = []
+    for i in range(100):
+        tasks.append(c1(i))
+    total = 0
+    for t in tasks:
+        total = total + await t
+    total = total + await gather_level1(1)
+    return total
+
+
+async def lock_worker(lock: asyncio.Lock) -> int:
+    async with lock:
+        t = asyncio.create_task(leaf(10))
+        return await t
+
+
+async def sem_worker(sem: asyncio.Semaphore) -> int:
+    async with sem:
+        t = asyncio.create_task(leaf(10))
+        return await t
+
+
+async def bsem_worker(sem: asyncio.BoundedSemaphore) -> int:
+    async with sem:
+        t = asyncio.create_task(leaf(10))
+        return await t
+
+
+async def test_sync_primitives() -> int:
+    lock = asyncio.Lock()
+    sem1 = asyncio.Semaphore(1)
+    sem2 = asyncio.Semaphore(2)
+    bsem = asyncio.BoundedSemaphore(1)
+    tasks: list[Promise[int]] = []
+    for _ in range(60):
+        tasks.append(lock_worker(lock))
+        tasks.append(sem_worker(sem1))
+        tasks.append(sem_worker(sem2))
+        tasks.append(bsem_worker(bsem))
+    total = 0
+    for t in tasks:
+        total = total + await t
+    return total
+
+
+async def failing_child() -> int:
+    raise ValueError("helped-error")
+
+
+async def await_existing(task: Promise[int]) -> int:
+    return await task
+
+
+async def test_create_task_and_error() -> int:
+    t = asyncio.create_task(leaf(41))
+    val = await await_existing(t)
+    bad = asyncio.create_task(failing_child())
+    caught = 0
+    try:
+        _ = await bad
+    except ValueError as err:
+        if str(err) == "helped-error":
+            caught = 1
+    return val + caught
+
+
+async def help_chain(n: int) -> int:
+    if n <= 0:
+        return 0
+    child = help_chain(n - 1)
+    return 1 + await child
+
+
+async def rand_node(
+    seed: int, depth: int, locks: list[asyncio.Lock], older: Promise[int]
+) -> int:
+    nxt = (seed * 1103515245 + 12345) & 2147483647
+    if depth <= 0:
+        return (nxt % 7) + 1
+    res = 0
+    async with locks[depth - 1]:
+        a = rand_node(nxt + 1, depth - 1, locks, older)
+        b = rand_node(nxt + 2, depth - 1, locks, older)
+        res = (await a) + (await b)
+    if (nxt % 3) == 0:
+        res = res + await older
+    return res
+
+
+async def test_random_trees() -> int:
+    locks = [asyncio.Lock(), asyncio.Lock(), asyncio.Lock()]
+    base = leaf(5)
+    tasks: list[Promise[int]] = []
+    for seed in range(1, 25):
+        tasks.append(rand_node(seed * 97, 3, locks, base))
+    total = 0
+    for t in tasks:
+        total = total + await t
+    return total
+
+
+async def test_ten_thousand() -> int:
+    tasks: list[Promise[int]] = []
+    for i in range(10000):
+        tasks.append(leaf(i))
+    total = 0
+    for t in tasks:
+        total = total + await t
+    return total
+
+
+async def run_suite(ceiling: int, run_deep: bool, run_10k: bool) -> str:
+    r1 = await test_foo_burst(ceiling + 1)
+    r2 = await test_generators()
+    r3 = await test_chains_and_nested_gather()
+    r4 = await test_sync_primitives()
+    r5 = await test_create_task_and_error()
+    r6 = await test_random_trees()
+    r7 = await help_chain(3000) if run_deep else 0
+    r8 = await test_ten_thousand() if run_10k else 0
+    return f"{r1},{r2},{r3},{r4},{r5},{r6},{r7},{r8}"
+"""
+        runner_java = """\
+import java.util.concurrent.ThreadPoolExecutor;
+
+public class SuiteRunner {
+    public static void main(String[] args) throws Exception {
+        int ceiling = Integer.parseInt(args[0]);
+        boolean runDeep = Boolean.parseBoolean(args[1]);
+        boolean run10k = Boolean.parseBoolean(args[2]);
+        String out = (String) Main.run_suite(ceiling, runDeep, run10k).get();
+        ThreadPoolExecutor exec = (ThreadPoolExecutor) py2apk.executor();
+        int largest = exec.getLargestPoolSize();
+        int current = exec.getPoolSize();
+        System.out.println(out);
+        System.out.println("largest=" + largest + " current=" + current);
+        if (largest > ceiling) {
+            throw new AssertionError("exceeded ceiling: " + largest + " > " + ceiling);
+        }
+        if (run10k && (current < 4 || current > 16)) {
+            throw new AssertionError("bad pool size after 10k: " + current);
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root, {"Main.py": suite_src}, jasmin_jar, java_bin
+            )
+            runner = root / "SuiteRunner.java"
+            _ = runner.write_text(runner_java, encoding="utf-8")
+            compiled = subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(runner), "-d", str(classes)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            for ceiling, run_deep, run_10k in (
+                (1, True, False),
+                (2, False, False),
+                (16, True, True),
+            ):
+                res = subprocess.run(  # noqa: S603
+                    [
+                        java_bin,
+                        "-Xverify:all",
+                        f"-Dpy2apk.pool.max={ceiling}",
+                        "-cp",
+                        str(classes),
+                        "SuiteRunner",
+                        str(ceiling),
+                        str(run_deep).lower(),
+                        str(run_10k).lower(),
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(res.returncode, 0, f"ceiling={ceiling}\n{res.stderr}")
+                self.assertEqual(res.stderr, "")
+                lines = res.stdout.splitlines()
+                parts = [int(x) for x in lines[0].split(",")]
+                self.assertGreater(parts[0], 0)
+                self.assertEqual(parts[1], 40 * (2 + 1 + 0 + 3))
+                self.assertEqual(parts[3], 60 * 4 * 11)
+                self.assertEqual(parts[4], 43)
+                self.assertGreater(parts[5], 0)
+                if run_deep:
+                    self.assertEqual(parts[6], 3000)
+                if run_10k:
+                    self.assertEqual(parts[7], 10000 * 10001 // 2)
 
 
 if __name__ == "__main__":

@@ -237,7 +237,7 @@ def __anext__`, or separate iterable and iterator classes work in
 the element type. `anext(it)` and `anext(it, default)` work in and
 outside async definitions; `anext` calls `__anext__` directly and does
 not call `__aiter__` on each step. `async with` compiles for classes
-with an async `__aenter__` and `__aexit__`; `asynccontextmanager` and
+with an async `__aenter__` and `__aexit__`; `asynccontextmanager`
 stays rejected (`aclosing` and `__aexit__(self, *args)` are supported), and
 there is no traceback object.
 `Promise`, awaiting a plain `Callable` value, `async def __init__`,
@@ -253,10 +253,27 @@ of racing the state machine. `Future.get()` wraps failures in
 `ExecutionException`; `Promise.get()` rethrows the original throwable.
 `Promise.get()` ignores interrupts through
 `Semaphore.acquireUninterruptibly()`, keeps the interrupt status, and
-continues. The shared executor is an unbounded cached daemon thread
-pool with no configuration or cap; a very large fan-out of blocking
-async tasks can create many native threads. There is no timeout or
-cancellation argument on `await`.
+continues. The shared pool keeps 4 ready daemon threads, grows to a hard
+ceiling of 16, and queues extra tasks. Up to 16 requests can be open at
+one time. On the UI thread, start an `async def` without waiting;
+`asyncio.run` and blocking `Promise.get()` raise `RuntimeError` there.
+There is no timeout or cancellation argument on `await`.
+
+Because `await` still keeps its pool thread while blocked, three cases
+can stall the pool when 16 or more tasks occupy all threads at once
+(planned for `async-suspend`):
+
+1. **Waiting for a signal from a queued task.** For example, 20 tasks
+   waiting on `asyncio.Semaphore(0)` (which finished before the ceiling
+   of 16), a `Lock` released by a different queued task, or a `Promise`
+   completed by hand from a queued task.
+2. **Tasks that never end.** For example, 16 background loops running
+   `while True: await asyncio.sleep(60)` leave all other tasks in the
+   queue.
+3. **Waiting on a Java `Future` queued on the same pool.** The waiter
+   cannot help run an opaque `Future`, so 16 tasks awaiting queued
+   `Future` objects on the `py2apk` pool stall. Use an `async def` or a
+   separate Java pool.
 
 ### asyncio
 

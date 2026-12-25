@@ -524,7 +524,9 @@ class AsyncAwaitCompileTests(unittest.TestCase):
             ".method public run(Lpy2apk/Promise;I)Lpy2apk/Promise;", owner
         )
         self.assertIn("new py2apk/Promise", owner)
-        self.assertIn("invokestatic py2apk/submit(Ljava/lang/Runnable;)V", owner)
+        self.assertIn(
+            "invokevirtual py2apk/Promise/schedule(Ljava/lang/Runnable;)V", owner
+        )
         self.assertIn(".implements java/lang/Runnable", task)
         self.assertIn('.field private "$promise" Lpy2apk/Promise;', task)
         self.assertIn('.field private "$self" LHost/Host;', task)
@@ -537,7 +539,6 @@ class AsyncAwaitCompileTests(unittest.TestCase):
         )
         self.assertIn("invokestatic Host/pause$direct()V", task)
         self.assertIn(".catch java/lang/Throwable", task)
-        self.assertIn("invokestatic py2apk/submit(Ljava/lang/Runnable;)V", owner)
         self.assertIn("py2apk/Promise/complete(Ljava/lang/Object;)V", task)
         self.assertIn("py2apk/Promise/fail(Ljava/lang/Throwable;)V", task)
         self.assertIn(

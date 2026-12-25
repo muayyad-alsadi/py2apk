@@ -65,7 +65,9 @@ class _LoopsMixin(_CompilerBase):
             descriptor = self._expression(node.value)
         finally:
             self.discard_expression = False
-        if descriptor != "V":
+        if descriptor == "Lpy2apk/Promise;" and not isinstance(node.value, ast.Await):
+            self._instruction("invokevirtual py2apk/Promise/detach()V")
+        elif descriptor != "V":
             self._instruction("pop2" if descriptor in {"D", "J"} else "pop")
 
     def _jump_loop(self, node: ast.AST, *, breaking: bool) -> None:
@@ -474,9 +476,7 @@ class _LoopsMixin(_CompilerBase):
         self._instruction(f"{start}:", indented=False)
         self._load_local(iterator)
         self._instruction(f"checkcast {owner}")
-        self._instruction(f"invokevirtual {owner}/aclose()Lpy2apk/Promise;")
-        self._instruction("invokevirtual py2apk/Promise/get()Ljava/lang/Object;")
-        self._instruction("pop")
+        self._instruction(f"invokevirtual {owner}/$aclose_direct()V")
         self._instruction(f"{end}:", indented=False)
         self._instruction(f"goto {done}")
         self._instruction(f"{handler}:", indented=False)

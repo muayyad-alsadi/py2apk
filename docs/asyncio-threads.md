@@ -17,8 +17,13 @@ tested the important ones on an Android 35 emulator.
   yet. It is planned in two goals: `async-suspend`, which is very
   challenging, and `async-nio`.
 
-Until then, `await` keeps a real thread while it waits. A task that waits
-for a `Lock` or `Semaphore` also keeps its thread.
+Until then, `await` keeps a real thread while it waits. The pool keeps 4
+ready daemon threads, grows to a hard ceiling of 16, and queues extra
+tasks, so up to 16 requests can be open at one time. An `await` of a
+known `async def` runs on the same pool thread, and a waiting pool thread
+helps run queued `Promise` tasks. On the UI thread, start an `async def`
+without waiting; `asyncio.run` raises `RuntimeError` there. A task that
+waits for a `Lock` or `Semaphore` still keeps its thread.
 
 ## Each way that we studied
 

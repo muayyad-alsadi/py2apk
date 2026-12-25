@@ -1,9 +1,11 @@
 """Tasks, sleep, locks, and network streams.
 
-``async def`` starts its work at the call, on a thread of the ``py2apk`` pool,
-and ``await`` waits for the result. There is no event loop. The compiler writes
-``run``, ``create_task``, and ``gather`` itself, so a result keeps its type.
-Each wait keeps a thread. See ``docs/asyncio-threads.md`` for why.
+The ``py2apk`` pool starts 4 ready daemon threads, grows to a hard ceiling of
+16, and queues extra tasks. Up to 16 requests can be open at one time.
+``await`` on a known ``async def`` runs on the same pool thread. On the UI
+thread, start an ``async def`` without waiting and update views with
+``runOnUiThread``; calling ``asyncio.run`` there raises ``RuntimeError``.
+There is no event loop. See ``docs/asyncio-threads.md`` for why.
 """
 
 from __future__ import annotations

@@ -1899,26 +1899,7 @@ class _CallsMixin(_CompilerBase):
                 return None
             func = node.func
         if self._is_type_reference(func.value):
-            owner = self._resolve_type_name(func.value)
-            if not self._is_async_def(owner, func.attr):
-                return None
-            if not _has_vararg_target(self, node):
-                node = self._spread(node, emit=True)
-            signature = self._find_method(
-                owner,
-                func.attr,
-                self._argument_types(node),
-                static=True,
-                call=node,
-            )
-            if signature is None:
-                return None
-            _emit_call_arguments(self, node, signature)
-            params = "".join(_jvm_descriptor(p) for p in signature.parameters)
-            self._instruction(
-                f"invokestatic {signature.owner or owner}/{func.attr}$direct({params}){direct_result}"
-            )
-            return element
+            return self._emit_direct_static_async(node, func, element, direct_result)
         receiver_desc = self._type_of(func.value)
         if not receiver_desc.startswith("L"):
             return None
@@ -1943,6 +1924,30 @@ class _CallsMixin(_CompilerBase):
         params = "".join(_jvm_descriptor(p) for p in signature.parameters)
         self._instruction(
             f"invokevirtual {declaring}/{func.attr}$direct({params}){direct_result}"
+        )
+        return element
+
+    def _emit_direct_static_async(
+        self, node: ast.Call, func: ast.Attribute, element: str, direct_result: str
+    ) -> str | None:
+        owner = self._resolve_type_name(func.value)
+        if not self._is_async_def(owner, func.attr):
+            return None
+        if not _has_vararg_target(self, node):
+            node = self._spread(node, emit=True)
+        signature = self._find_method(
+            owner,
+            func.attr,
+            self._argument_types(node),
+            static=True,
+            call=node,
+        )
+        if signature is None:
+            return None
+        _emit_call_arguments(self, node, signature)
+        params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+        self._instruction(
+            f"invokestatic {signature.owner or owner}/{func.attr}$direct({params}){direct_result}"
         )
         return element
 

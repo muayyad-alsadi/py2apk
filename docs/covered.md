@@ -1150,15 +1150,20 @@ from java.util.concurrent import ExecutorService
 from android.os import Handler
 from android.os import Looper
 
+# Prefer async def for background work: its shared pool already has 4 ready
+# threads. If you need a Java ExecutorService directly, share one pool for the
+# whole app instead of creating one per Activity.
+
+class AppPool:
+    pool: ExecutorService = Executors.newFixedThreadPool(4)
+
+
 class MainActivity(Activity):
-    pool: ExecutorService
     mainHandler: Handler
 
     def onCreate(self, state: Bundle) -> None:
-        self.pool = Executors.newSingleThreadExecutor()
-        self.pool = Executors.newFixedThreadPool(4)
         self.mainHandler = Handler(Looper.getMainLooper())
-        self.pool.execute(FetchOnBackground(self, url))
+        AppPool.pool.execute(FetchOnBackground(self, url))
 ```
 
 ```python
@@ -1227,12 +1232,26 @@ published `AtomicBoolean`, so it stays correct while waiters acquire and
 release the semaphore. `resolved(value)` and `rejected(error)` return
 already-settled promises.
 
-`submit(task: Runnable)` schedules work on one shared cached daemon
-thread pool. The pool starts lazily on first use, reuses the same
-instance, and does not block JVM exit. A task that waits on another
-submitted task does not deadlock because the pool can grow with active
-waiters; the pool has no thread cap. The `async def` and `await` lowering
-below builds on this runtime.
+`submit(task: Runnable)` and `Promise.schedule(task: Runnable)` schedule
+work on one shared daemon thread pool. A project class or module with an
+`async def` warms the pool in `<clinit>` without blocking: 4 ready daemon
+threads start in the background, the pool grows to a hard ceiling of 16
+during a burst, and extra tasks wait in an unbounded queue. Up to 16
+requests can be open at one time; idle threads above 4 exit after 60 s
+and the pool never shrinks below 4. Programs without `async def` start no
+pool threads.
+
+When a pool thread awaits a queued `Promise`, `Promise.get()` claims and
+runs that task on the waiting thread (`compareAndSet`), so `await`,
+`gather`, `create_task`, `async for`, and `Lock` do not deadlock even at
+a ceiling of 1. Blocking on the Android UI thread (`asyncio.run`,
+`Promise.get` on an unfinished `Promise`, or `await` on an unfinished
+Java `Future`) raises `RuntimeError`; start an `async def` from the UI
+thread without waiting and update views with `runOnUiThread`. Calling
+`asyncio.run` from a pool thread raises `RuntimeError`. An unhandled
+error in an unawaited `async def` or `create_task` statement prints its
+traceback to `stderr` (logcat on Android); a failed `Promise` kept in a
+variable and never awaited reports its error when garbage-collected.
 
 Java method parameters of type `Object` accept primitive arguments. The
 compiler boxes them with the wrapper `valueOf` call, so calls such as
@@ -1242,15 +1261,17 @@ classes for the async lowering goals.
 
 ## async def and await
 
-An `async def` module function or class method compiles to a method that
-returns `py2apk.Promise`. The wrapper creates a promise, constructs a
-synthetic `Runnable` task class, submits it to the shared daemon
-executor, and returns the promise. The task body is a private method, so
-`return`, `try`/`except`/`finally`, and field updates keep normal JVM
-flow. A thrown `Throwable` calls `fail`, and a normal return boxes any
-primitive result and calls `complete`. A `super().method(...)` call in a
-synthetic task or generator body goes through a package-private bridge
-on the owner class, so `invokespecial` runs from the right class.
+An `async def` module function or class method compiles to a wrapper that
+returns `py2apk.Promise` and a `$direct` method that runs the body on the
+caller's pool thread with no `Promise` or queue. The wrapper creates a
+`Promise`, constructs a synthetic `Runnable` task class, schedules it on
+the shared pool, and returns the `Promise`. `await m(...)` calls
+`m$direct` when `m` is a known `async def` (including inherited methods
+and `super().m()`); `asyncio.run(...)` always runs on a pool thread.
+`async for` over an async generator runs each step and its implicit
+`aclose` directly on the caller's pool thread. A `super().method(...)`
+call in a synthetic task or generator body goes through a bridge on the
+owner class, so `invokespecial` runs from the right class.
 
 ```python
 from py2apk import Promise

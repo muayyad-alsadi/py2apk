@@ -782,9 +782,11 @@ class Host:
             '.field private "gate" Lpy2apk/Promise;',
             ".method public __aiter__()Lpy2apk/AsyncIterator;",
             ".method public __anext__()Lpy2apk/Promise;",
+            ".method public $anext_direct()Ljava/lang/Object;",
+            ".method public $aclose_direct()V",
             ".method private $step()Ljava/lang/Object;",
             ".method public run()V",
-            "invokestatic py2apk/submit(Ljava/lang/Runnable;)V",
+            "invokevirtual py2apk/Promise/schedule(Ljava/lang/Runnable;)V",
             "java/util/concurrent/atomic/AtomicBoolean/compareAndSet(ZZ)Z",
             "new java/lang/IllegalStateException",
             'ldc "asynchronous generator is already running"',
@@ -864,7 +866,7 @@ class Later:
         combined = "\n".join(outputs.values())
         self.assertIn("Later$agen$1", combined)
         self.assertIn(
-            "invokeinterface py2apk/AsyncIterator/__anext__()Lpy2apk/Promise; 1",
+            "invokevirtual Host/Later$agen$1/$anext_direct()Ljava/lang/Object;",
             combined,
         )
 

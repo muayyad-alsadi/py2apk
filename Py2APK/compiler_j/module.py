@@ -465,9 +465,15 @@ class _ModuleBaseMixin(_CompilerBase):
         self.lines.append("")
         self.extra_classes.extend(
             (
+                ("py2apk$PoolThread.j", _POOL_THREAD_JASMIN),
                 ("py2apk$DaemonFactory.j", _DAEMON_FACTORY_JASMIN),
+                ("py2apk$PoolQueue.j", _POOL_QUEUE_JASMIN),
+                ("py2apk$PoolReject.j", _POOL_REJECT_JASMIN),
+                ("py2apk$WarmUp.j", _WARM_UP_JASMIN),
                 ("py2apk$ExecutorHolder.j", _EXECUTOR_HOLDER_JASMIN),
                 ("py2apk$LooperHolder.j", _LOOPER_HOLDER_JASMIN),
+                ("py2apk$ErrorRef.j", _ERROR_REF_JASMIN),
+                ("py2apk$ErrorReaper.j", _ERROR_REAPER_JASMIN),
                 (
                     "AsyncIterator.j",
                     _async_interface_class("AsyncIterator", "__anext__()Lpy2apk/Promise;"),
@@ -1181,10 +1187,13 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         return text
 
     def _emit_clinit(
-        self, entries: list[tuple[str, str, ast.expr, bool]]
+        self,
+        entries: list[tuple[str, str, ast.expr, bool]],
+        *,
+        warm_pool: bool = False,
     ) -> None:
         """Write static fields for constants/defaults and emit ``<clinit>``."""
-        if not entries:
+        if not entries and not warm_pool:
             return
         self.instructions = []
         self.locals = {}
@@ -1210,7 +1219,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             )
         if self._born_inits:
             self.instructions[:0] = self._born_inits
-        self.lines.append("")
+        if entries:
+            self.lines.append("")
+        if warm_pool:
+            self._instruction("invokestatic py2apk/warm_pool()V")
         self._instruction("return")
         simple = all(
             is_final and isinstance(value, ast.Constant)
@@ -1298,7 +1310,12 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             ),
         )
         self._emit_type_header()
-        self._emit_clinit(self._module_clinit_entries(functions, constants))
+        warm = any(
+            isinstance(f, ast.AsyncFunctionDef) for f in functions
+        ) and not _in_stdlib(self.source)
+        self._emit_clinit(
+            self._module_clinit_entries(functions, constants), warm_pool=warm
+        )
         self._emit_default_constructor(self.tree)
         self._bind_generators(functions)
         self._bind_context_managers(functions)
@@ -1679,7 +1696,10 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.lines.append(f".field public {json.dumps(name)} {descriptor}")
         if self.fields:
             self.lines.append("")
-        self._emit_clinit(constants)
+        warm = any(
+            isinstance(f, ast.AsyncFunctionDef) for f in functions
+        ) and not _in_stdlib(self.source)
+        self._emit_clinit(constants, warm_pool=warm)
 
         self._emit_class_constructors(node, functions, is_dataclass, dc_defaults)
         self._bind_generators(functions)
@@ -2250,17 +2270,26 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.lines.extend(self.instructions)
         self.lines.append(".end method")
         self.lines.append("")
+        self._maybe_emit_async_override_direct(node, signature, constructor)
+
+    def _maybe_emit_async_override_direct(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        signature: Any,
+        constructor: bool,
+    ) -> None:
         if (
-            not constructor
-            and isinstance(node, ast.FunctionDef)
-            and signature.opcode != "invokestatic"
-            and self.super_internal != "java/lang/Object"
-            and signature.result == "Lpy2apk/Promise;"
-            and self._is_async_def(self.super_internal, node.name)
+            constructor
+            or not isinstance(node, ast.FunctionDef)
+            or signature.opcode == "invokestatic"
+            or self.super_internal == "java/lang/Object"
+            or signature.result != "Lpy2apk/Promise;"
+            or not self._is_async_def(self.super_internal, node.name)
         ):
-            element = self._promises_for_owner(self.super_internal, node.name)
-            if element is not None:
-                self._emit_async_override_direct(node, signature, element)
+            return
+        element = self._promises_for_owner(self.super_internal, node.name)
+        if element is not None:
+            self._emit_async_override_direct(node, signature, element)
 
     def _compile_chr_intrinsic(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
@@ -2601,10 +2630,100 @@ def _descriptor_of_function_ref(compiler: _ModuleCoreMixin, node: ast.Name) -> s
     return _function_type(signature.parameters, signature.result)
 
 
-_DAEMON_FACTORY_JASMIN = """.source py2apk.py
+ASYNC_POOL_READY = 4
+ASYNC_POOL_MAX = 16
+ASYNC_POOL_IDLE_MS = 60000
+ASYNC_POOL_STACK_BYTES = 8 * 1024 * 1024
+
+_POOL_THREAD_JASMIN = """.source py2apk.py
+.class public py2apk$PoolThread
+.super java/lang/Thread
+
+.method public <init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V
+    .limit stack 6
+    .limit locals 6
+    aload_0
+    aload_1
+    aload_2
+    aload_3
+    lload 4
+    invokespecial java/lang/Thread/<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V
+    aload_0
+    iconst_1
+    invokevirtual java/lang/Thread/setDaemon(Z)V
+    return
+.end method
+"""
+
+_DAEMON_FACTORY_JASMIN = f""".source py2apk.py
 .class public py2apk$DaemonFactory
 .super java/lang/Object
 .implements java/util/concurrent/ThreadFactory
+
+.field private final "nextId" Ljava/util/concurrent/atomic/AtomicInteger;
+
+.method public <init>()V
+    .limit stack 8
+    .limit locals 1
+    aload_0
+    invokespecial java/lang/Object/<init>()V
+    aload_0
+    new java/util/concurrent/atomic/AtomicInteger
+    dup
+    iconst_0
+    invokespecial java/util/concurrent/atomic/AtomicInteger/<init>(I)V
+    putfield py2apk$DaemonFactory/nextId Ljava/util/concurrent/atomic/AtomicInteger;
+    return
+.end method
+
+.method public newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;
+    .limit stack 16
+    .limit locals 2
+    new py2apk$PoolThread
+    dup
+    aconst_null
+    aload_1
+    new java/lang/StringBuilder
+    dup
+    ldc "py2apk-"
+    invokespecial java/lang/StringBuilder/<init>(Ljava/lang/String;)V
+    aload_0
+    getfield py2apk$DaemonFactory/nextId Ljava/util/concurrent/atomic/AtomicInteger;
+    invokevirtual java/util/concurrent/atomic/AtomicInteger/incrementAndGet()I
+    invokevirtual java/lang/StringBuilder/append(I)Ljava/lang/StringBuilder;
+    invokevirtual java/lang/StringBuilder/toString()Ljava/lang/String;
+    ldc2_w {ASYNC_POOL_STACK_BYTES}
+    invokespecial py2apk$PoolThread/<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V
+    areturn
+.end method
+"""
+
+_POOL_QUEUE_JASMIN = """.source py2apk.py
+.class public py2apk$PoolQueue
+.super java/util/concurrent/LinkedTransferQueue
+
+.method public <init>()V
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    invokespecial java/util/concurrent/LinkedTransferQueue/<init>()V
+    return
+.end method
+
+.method public offer(Ljava/lang/Object;)Z
+    .limit stack 2
+    .limit locals 2
+    aload_0
+    aload_1
+    invokevirtual py2apk$PoolQueue/tryTransfer(Ljava/lang/Object;)Z
+    ireturn
+.end method
+"""
+
+_POOL_REJECT_JASMIN = """.source py2apk.py
+.class public py2apk$PoolReject
+.super java/lang/Object
+.implements java/util/concurrent/RejectedExecutionHandler
 
 .method public <init>()V
     .limit stack 1
@@ -2614,35 +2733,285 @@ _DAEMON_FACTORY_JASMIN = """.source py2apk.py
     return
 .end method
 
-.method public newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;
-    .limit stack 3
-    .limit locals 2
-    new java/lang/Thread
-    dup
+.method public rejectedExecution(Ljava/lang/Runnable;Ljava/util/concurrent/ThreadPoolExecutor;)V
+    .limit stack 2
+    .limit locals 3
+    aload_2
+    invokevirtual java/util/concurrent/ThreadPoolExecutor/isShutdown()Z
+    ifne L_done
+    aload_2
+    invokevirtual java/util/concurrent/ThreadPoolExecutor/getQueue()Ljava/util/concurrent/BlockingQueue;
+    checkcast java/util/concurrent/LinkedTransferQueue
     aload_1
-    invokespecial java/lang/Thread/<init>(Ljava/lang/Runnable;)V
-    dup
-    iconst_1
-    invokevirtual java/lang/Thread/setDaemon(Z)V
-    areturn
+    invokevirtual java/util/concurrent/LinkedTransferQueue/put(Ljava/lang/Object;)V
+L_done:
+    return
 .end method
 """
 
-_EXECUTOR_HOLDER_JASMIN = """.source py2apk.py
+_WARM_UP_JASMIN = """.source py2apk.py
+.class public py2apk$WarmUp
+.super java/lang/Object
+.implements java/lang/Runnable
+
+.field private final "pool" Ljava/util/concurrent/ThreadPoolExecutor;
+
+.method public <init>(Ljava/util/concurrent/ThreadPoolExecutor;)V
+    .limit stack 2
+    .limit locals 2
+    aload_0
+    invokespecial java/lang/Object/<init>()V
+    aload_0
+    aload_1
+    putfield py2apk$WarmUp/pool Ljava/util/concurrent/ThreadPoolExecutor;
+    return
+.end method
+
+.method public run()V
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    getfield py2apk$WarmUp/pool Ljava/util/concurrent/ThreadPoolExecutor;
+    invokevirtual java/util/concurrent/ThreadPoolExecutor/prestartAllCoreThreads()I
+    pop
+    return
+.end method
+"""
+
+_EXECUTOR_HOLDER_JASMIN = f""".source py2apk.py
 .class public py2apk$ExecutorHolder
 .super java/lang/Object
 
 .field public static final "instance" Ljava/util/concurrent/ExecutorService;
 
+.method private static readInt(Ljava/lang/String;I)I
+    .limit stack 4
+    .limit locals 3
+.catch java/lang/Throwable from L_try to L_end using L_catch
+L_try:
+    aload_0
+    invokestatic java/lang/System/getProperty(Ljava/lang/String;)Ljava/lang/String;
+    astore_2
+    aload_2
+    ifnull L_fallback
+    aload_2
+    invokestatic java/lang/Integer/parseInt(Ljava/lang/String;)I
+    dup
+    iconst_1
+    if_icmplt L_pop_fallback
+    ireturn
+L_pop_fallback:
+    pop
+L_end:
+    goto L_fallback
+L_catch:
+    pop
+L_fallback:
+    iload_1
+    ireturn
+.end method
+
+.method private static readLong(Ljava/lang/String;J)J
+    .limit stack 6
+    .limit locals 4
+.catch java/lang/Throwable from L_try to L_end using L_catch
+L_try:
+    aload_0
+    invokestatic java/lang/System/getProperty(Ljava/lang/String;)Ljava/lang/String;
+    astore_3
+    aload_3
+    ifnull L_fallback
+    aload_3
+    invokestatic java/lang/Long/parseLong(Ljava/lang/String;)J
+    dup2
+    lconst_1
+    lcmp
+    iflt L_pop_fallback
+    lreturn
+L_pop_fallback:
+    pop2
+L_end:
+    goto L_fallback
+L_catch:
+    pop
+L_fallback:
+    lload_1
+    lreturn
+.end method
+
 .method static <clinit>()V
-    .limit stack 2
-    .limit locals 0
+    .limit stack 12
+    .limit locals 5
+    ldc "py2apk.pool.max"
+    bipush {ASYNC_POOL_MAX}
+    invokestatic py2apk$ExecutorHolder/readInt(Ljava/lang/String;I)I
+    istore_0
+    ldc "py2apk.pool.idle_ms"
+    ldc2_w {ASYNC_POOL_IDLE_MS}
+    invokestatic py2apk$ExecutorHolder/readLong(Ljava/lang/String;J)J
+    lstore_1
+    bipush {ASYNC_POOL_READY}
+    iload_0
+    invokestatic java/lang/Math/min(II)I
+    istore_3
+    new java/util/concurrent/ThreadPoolExecutor
+    dup
+    iload_3
+    iload_0
+    lload_1
+    getstatic java/util/concurrent/TimeUnit/MILLISECONDS Ljava/util/concurrent/TimeUnit;
+    new py2apk$PoolQueue
+    dup
+    invokespecial py2apk$PoolQueue/<init>()V
     new py2apk$DaemonFactory
     dup
     invokespecial py2apk$DaemonFactory/<init>()V
-    invokestatic java/util/concurrent/Executors/newCachedThreadPool(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;
+    new py2apk$PoolReject
+    dup
+    invokespecial py2apk$PoolReject/<init>()V
+    invokespecial java/util/concurrent/ThreadPoolExecutor/<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/ThreadFactory;Ljava/util/concurrent/RejectedExecutionHandler;)V
+    astore 4
+    aload 4
     putstatic py2apk$ExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    aload 4
+    new py2apk$WarmUp
+    dup
+    aload 4
+    invokespecial py2apk$WarmUp/<init>(Ljava/util/concurrent/ThreadPoolExecutor;)V
+    invokevirtual java/util/concurrent/ThreadPoolExecutor/execute(Ljava/lang/Runnable;)V
     return
+.end method
+
+.method public static warmUp()V
+    .limit stack 0
+    .limit locals 0
+    return
+.end method
+"""
+
+_ERROR_REF_JASMIN = """.source py2apk.py
+.class public py2apk$ErrorRef
+.super java/lang/ref/PhantomReference
+
+.field public final "error" Ljava/lang/Throwable;
+.field public final "observed" Ljava/util/concurrent/atomic/AtomicBoolean;
+.field public final "reported" Ljava/util/concurrent/atomic/AtomicBoolean;
+
+.method public <init>(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;Ljava/lang/Throwable;Ljava/util/concurrent/atomic/AtomicBoolean;Ljava/util/concurrent/atomic/AtomicBoolean;)V
+    .limit stack 3
+    .limit locals 6
+    aload_0
+    aload_1
+    aload_2
+    invokespecial java/lang/ref/PhantomReference/<init>(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V
+    aload_0
+    aload_3
+    putfield py2apk$ErrorRef/error Ljava/lang/Throwable;
+    aload_0
+    aload 4
+    putfield py2apk$ErrorRef/observed Ljava/util/concurrent/atomic/AtomicBoolean;
+    aload_0
+    aload 5
+    putfield py2apk$ErrorRef/reported Ljava/util/concurrent/atomic/AtomicBoolean;
+    return
+.end method
+"""
+
+_ERROR_REAPER_JASMIN = """.source py2apk.py
+.class public py2apk$ErrorReaper
+.super java/lang/Object
+.implements java/lang/Runnable
+
+.field private static final "queue" Ljava/lang/ref/ReferenceQueue;
+.field private static final "live" Ljava/util/Set;
+
+.method static <clinit>()V
+    .limit stack 8
+    .limit locals 1
+    new java/lang/ref/ReferenceQueue
+    dup
+    invokespecial java/lang/ref/ReferenceQueue/<init>()V
+    putstatic py2apk$ErrorReaper/queue Ljava/lang/ref/ReferenceQueue;
+    new java/util/HashSet
+    dup
+    invokespecial java/util/HashSet/<init>()V
+    invokestatic java/util/Collections/synchronizedSet(Ljava/util/Set;)Ljava/util/Set;
+    putstatic py2apk$ErrorReaper/live Ljava/util/Set;
+    new java/lang/Thread
+    dup
+    new py2apk$ErrorReaper
+    dup
+    invokespecial py2apk$ErrorReaper/<init>()V
+    ldc "py2apk-reaper"
+    invokespecial java/lang/Thread/<init>(Ljava/lang/Runnable;Ljava/lang/String;)V
+    astore_0
+    aload_0
+    iconst_1
+    invokevirtual java/lang/Thread/setDaemon(Z)V
+    aload_0
+    invokevirtual java/lang/Thread/start()V
+    return
+.end method
+
+.method public <init>()V
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    invokespecial java/lang/Object/<init>()V
+    return
+.end method
+
+.method public static watch(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/util/concurrent/atomic/AtomicBoolean;Ljava/util/concurrent/atomic/AtomicBoolean;)V
+    .limit stack 12
+    .limit locals 5
+    new py2apk$ErrorRef
+    dup
+    aload_0
+    getstatic py2apk$ErrorReaper/queue Ljava/lang/ref/ReferenceQueue;
+    aload_1
+    aload_2
+    aload_3
+    invokespecial py2apk$ErrorRef/<init>(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;Ljava/lang/Throwable;Ljava/util/concurrent/atomic/AtomicBoolean;Ljava/util/concurrent/atomic/AtomicBoolean;)V
+    astore 4
+    getstatic py2apk$ErrorReaper/live Ljava/util/Set;
+    aload 4
+    invokeinterface java/util/Set/add(Ljava/lang/Object;)Z 2
+    pop
+    return
+.end method
+
+.method public run()V
+    .limit stack 8
+    .limit locals 2
+.catch java/lang/Throwable from L_loop to L_end using L_catch
+L_loop:
+    getstatic py2apk$ErrorReaper/queue Ljava/lang/ref/ReferenceQueue;
+    invokevirtual java/lang/ref/ReferenceQueue/remove()Ljava/lang/ref/Reference;
+    checkcast py2apk$ErrorRef
+    astore_1
+    getstatic py2apk$ErrorReaper/live Ljava/util/Set;
+    aload_1
+    invokeinterface java/util/Set/remove(Ljava/lang/Object;)Z 2
+    pop
+    aload_1
+    getfield py2apk$ErrorRef/observed Ljava/util/concurrent/atomic/AtomicBoolean;
+    invokevirtual java/util/concurrent/atomic/AtomicBoolean/get()Z
+    ifne L_loop
+    aload_1
+    getfield py2apk$ErrorRef/reported Ljava/util/concurrent/atomic/AtomicBoolean;
+    iconst_0
+    iconst_1
+    invokevirtual java/util/concurrent/atomic/AtomicBoolean/compareAndSet(ZZ)Z
+    ifeq L_loop
+    aload_1
+    getfield py2apk$ErrorRef/error Ljava/lang/Throwable;
+    getstatic java/lang/System/err Ljava/io/PrintStream;
+    invokevirtual java/lang/Throwable/printStackTrace(Ljava/io/PrintStream;)V
+L_end:
+    goto L_loop
+L_catch:
+    pop
+    goto L_loop
 .end method
 """
 

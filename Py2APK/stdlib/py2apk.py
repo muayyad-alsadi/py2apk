@@ -226,12 +226,17 @@ def hash_of(value: Object) -> int:
     return value.hashCode()
 
 
-class Promise:
+class Promise(Runnable):
     value: Object
     error: Throwable
     sem: Semaphore
     settled: AtomicBoolean
     published: AtomicBoolean
+    task: Runnable
+    started: AtomicBoolean
+    detached: AtomicBoolean
+    observed: AtomicBoolean
+    reported: AtomicBoolean
 
     def __init__(self) -> None:
         self.value = cast(Object, None)
@@ -239,6 +244,33 @@ class Promise:
         self.sem = Semaphore(0)
         self.settled = AtomicBoolean(False)
         self.published = AtomicBoolean(False)
+        self.task = cast(Runnable, None)
+        self.started = AtomicBoolean(False)
+        self.detached = AtomicBoolean(False)
+        self.observed = AtomicBoolean(False)
+        self.reported = AtomicBoolean(False)
+
+    def schedule(self, task: Runnable) -> None:
+        self.task = task
+        executor().execute(self)
+
+    def run(self) -> None:
+        if not self.started.compareAndSet(False, True):
+            return
+        work = self.task
+        self.task = cast(Runnable, None)
+        if work is not None:
+            run_task(work)
+
+    def detach(self) -> None:
+        self.detached.set(True)
+        if (
+            self.is_done()
+            and self.error is not None
+            and not self.observed.get()
+            and self.reported.compareAndSet(False, True)
+        ):
+            report_error(self.error)
 
     def _claim(self) -> bool:
         return self.settled.compareAndSet(False, True)
@@ -262,10 +294,20 @@ class Promise:
             return
         self.error = error
         self._publish()
+        if not self.observed.get():
+            if self.detached.get():
+                if self.reported.compareAndSet(False, True):
+                    report_error(error)
+            else:
+                watch_error(self, error, self.observed, self.reported)
 
     def get(self) -> Object:
+        self.observed.set(True)
         if not self.is_done():
-            check_not_ui_thread()
+            if is_pool_thread():
+                self.run()
+            else:
+                check_not_ui_thread()
         self.sem.acquireUninterruptibly()
         self.sem.release()
         if self.error is not None:
@@ -3007,6 +3049,34 @@ def is_ui_thread() -> bool:
     return False
 
 
+def is_pool_thread() -> bool:
+    return False
+
+
+def warm_pool() -> None:
+    return
+
+
+def run_task(task: Runnable) -> None:
+    _ = task
+
+
+def report_error(error: Throwable) -> None:
+    _ = error
+
+
+def watch_error(
+    promise: Object,
+    error: Throwable,
+    observed: AtomicBoolean,
+    reported: AtomicBoolean,
+) -> None:
+    _ = promise
+    _ = error
+    _ = observed
+    _ = reported
+
+
 def check_not_ui_thread() -> None:
     if is_ui_thread():
         raise RuntimeError(
@@ -3017,6 +3087,10 @@ def check_not_ui_thread() -> None:
 
 def check_run_thread() -> None:
     check_not_ui_thread()
+    if is_pool_thread():
+        raise RuntimeError(
+            "asyncio.run() cannot be called from a running event loop"
+        )
 
 
 def submit(task: Runnable) -> None:
@@ -3025,7 +3099,7 @@ def submit(task: Runnable) -> None:
 
 def anext_default(source: Promise, value: Object) -> Promise:
     result = Promise()
-    submit(_AnextDefaultTask(source, value, result))
+    result.schedule(_AnextDefaultTask(source, value, result))
     return result
 
 

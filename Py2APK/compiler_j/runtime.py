@@ -201,6 +201,54 @@ _IS_UI_THREAD = """.method public static is_ui_thread()Z
 .end method
 """
 
+_IS_POOL_THREAD = """.method public static is_pool_thread()Z
+    .limit stack 1
+    .limit locals 0
+    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
+    instanceof py2apk$PoolThread
+    ireturn
+.end method
+"""
+
+_WARM_POOL = """.method public static warm_pool()V
+    .limit stack 0
+    .limit locals 0
+    invokestatic py2apk$ExecutorHolder/warmUp()V
+    return
+.end method
+"""
+
+_REPORT_ERROR = """.method public static report_error(Ljava/lang/Throwable;)V
+    .limit stack 2
+    .limit locals 1
+    aload_0
+    getstatic java/lang/System/err Ljava/io/PrintStream;
+    invokevirtual java/lang/Throwable/printStackTrace(Ljava/io/PrintStream;)V
+    return
+.end method
+"""
+
+_WATCH_ERROR = """.method public static watch_error(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/util/concurrent/atomic/AtomicBoolean;Ljava/util/concurrent/atomic/AtomicBoolean;)V
+    .limit stack 4
+    .limit locals 4
+    aload_0
+    aload_1
+    aload_2
+    aload_3
+    invokestatic py2apk$ErrorReaper/watch(Ljava/lang/Object;Ljava/lang/Throwable;Ljava/util/concurrent/atomic/AtomicBoolean;Ljava/util/concurrent/atomic/AtomicBoolean;)V
+    return
+.end method
+"""
+
+_RUN_TASK = """.method public static run_task(Ljava/lang/Runnable;)V
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    invokeinterface java/lang/Runnable/run()V 1
+    return
+.end method
+"""
+
 RUNTIME_METHODS = {
     "order_with": _ORDER_WITH,
     "next_or": _NEXT_OR,
@@ -208,5 +256,10 @@ RUNTIME_METHODS = {
     "floor_mod": _FLOOR_MOD,
     "truth": _TRUTH,
     "is_ui_thread": _IS_UI_THREAD,
+    "is_pool_thread": _IS_POOL_THREAD,
+    "warm_pool": _WARM_POOL,
+    "report_error": _REPORT_ERROR,
+    "watch_error": _WATCH_ERROR,
+    "run_task": _RUN_TASK,
 }
 """The text that replaces each method of the same name in ``py2apk.py``."""
