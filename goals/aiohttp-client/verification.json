@@ -1,0 +1,127 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "aiohttp-client",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "7469a476a930def39d5b97ea017d9fd798227716b0696d6bd1efddd32c3cf4b7",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "79ea38ec714b9ceff7ce9e2bdb7716fd0b64870453a3a7acb3f35522a9b1e0dd",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/async_await.py",
+        "kind": "file",
+        "hash": "ce1d000b8885c4887a388dbec84b0f9bb067d31d4c32df48c5a45ae734953ff5"
+      },
+      {
+        "path": "Py2APK/compiler_j/base.py",
+        "kind": "file",
+        "hash": "0f6cd78dd9ca8634b60311a899ffead8e49bfef0d4de4bc98fcf7ee9d5afaf25"
+      },
+      {
+        "path": "Py2APK/compiler_j/types.py",
+        "kind": "file",
+        "hash": "51df23ef58339153092874ae1e68bb3c0cb2e58824aafd3ccdecedd445d5d005"
+      },
+      {
+        "path": "Py2APK/stdlib/aiohttp.py",
+        "kind": "file",
+        "hash": "ed38c47d8d6a2ad959a878f1dc28def432f328abbe993b9474a0be13834cb432"
+      },
+      {
+        "path": "Py2APK/stdlib/asyncio.py",
+        "kind": "file",
+        "hash": "3fd8ca74074d2c0c473398711e6dfc123ac047d4be7a028a62525981e3e8ffda"
+      },
+      {
+        "path": "Py2APK/stdlib/base64.py",
+        "kind": "file",
+        "hash": "c78eebd05b1f4c24cd90e9d7bc554827ee5d8b754f5684608d65ea0c2dd6d9ea"
+      },
+      {
+        "path": "Py2APK/stdlib/requests.py",
+        "kind": "file",
+        "hash": "a02593bc475b42a70cea85e959b58c5d2a3c561f5486434d942a228df5de3662"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "ac6984d829a8a24d9ececcf110a6a6475f2f0faa0b5a055c5ae4820e7dc03979"
+      },
+      {
+        "path": "docs/asyncio-threads.md",
+        "kind": "file",
+        "hash": "02df37dac088e49cfa8942b41032e04fe82629e4e04747c42e9985f74d51b002"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "65941db2b578593dbb26d794471b528dc1cea98c7bc738f92ab60f53cceb5051"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "ecc943ad016a1d64e57c441b80c1eab8352c97bfeeb282bbd058c2466733e762"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "templates/weather_builtin/src/__PACKAGE__/http_client.py",
+        "kind": "file",
+        "hash": "1681b78b96c1a5d1a9589424b296767860aaa7a613cf3acf282f1a07c3c95428"
+      },
+      {
+        "path": "tests/_compile_helpers.py",
+        "kind": "file",
+        "hash": "1c9c7611a0733b3db4ba91531368d194b5a8c9302c5a93225a21eaed90bf513c"
+      },
+      {
+        "path": "tests/test_aiohttp.py",
+        "kind": "file",
+        "hash": "ad90e9bcccb16320f959c99e338383ec17a434cf497c66e6b275ff39df704bda"
+      },
+      {
+        "path": "tests/test_async_await.py",
+        "kind": "file",
+        "hash": "acc21cf7394031cf697f547bb1e5f66f20e1ee6e8ebabb55f340cbf4bd200946"
+      },
+      {
+        "path": "tests/test_requests.py",
+        "kind": "file",
+        "hash": "e10315914415cd335cea0a05d6621a7faa1d5b72a5f76d6fd927c0c3f36f3a6e"
+      },
+      {
+        "path": "ty-stubs/aiohttp.pyi",
+        "kind": "file",
+        "hash": "d8745d31359ccfb5f9b18d03e1a6fb5f8679acf6ffa17964540a6bdbd6e5453f"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-25T09:38:59Z"
+}

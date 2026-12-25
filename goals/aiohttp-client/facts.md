@@ -167,5 +167,5 @@ Each one has its place or its reason. Write them in
 
 ## Git Pin Points
 - goal created: `77101cb`
-- plan revised: `a84d388`
-- plan checked against the code after `async-pool`: `eab4ad8`
+- goal first verification passed: `737a96c`
+- goal last verification passed: `737a96c`

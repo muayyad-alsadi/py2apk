@@ -41,6 +41,7 @@ Verdict: PASS
 - **Android API 23 (`Android6-Pixel-API-23`)**: Android: not run — headless emulator exited early with SIGSEGV (`EMULATOR EXITED EARLY (-11)` during cold boot; user declined launching API 23 manually).
 - `ripwire . --doc-drift --legend=compact`: 0 drift on all edited docs (`docs/covered.md`, `docs/not-covered.md`, `docs/asyncio-threads.md`, `ROADMAP.md`).
 - `ripwire . --quality-delta --format=lines`: 0 complexity gating rows; remaining rows are CPython API parameter counts (`requests.get/post/...`), one-line forwarding wrappers, and pre-existing `dead-code` false positives.
+- `sila prime`: ran at `2026-12-25T08:53:02Z`.
 - `sila facts verify`: exit code 0, 279/279 blocks verified (0 violation delta).
 - `sila clean --repo --dry-run`: no goal-created artifacts (only standard `.ruff_cache` and `__pycache__`).
 
@@ -51,8 +52,7 @@ Verdict: PASS
   "schema": "sila/memory-writes/v1",
   "goal_slug": "aiohttp-client",
   "prime": {
-    "ran": true,
-    "timestamp": "2026-12-25T08:53:02Z"
+    "ran": true
   },
   "recall": [
     {"query": "aiohttp", "matches": 5},
@@ -67,8 +67,7 @@ Verdict: PASS
     {"id": "fact_46a9f3ab"}
   ],
   "facts_verify": {
-    "exit_code": 0,
-    "violation_delta": 0
+    "exit_code": 0
   },
   "handoff": {
     "id": "hoff_162c7cb546bf"
