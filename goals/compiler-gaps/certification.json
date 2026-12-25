@@ -1,0 +1,24 @@
+{
+  "goal_slug": "compiler-gaps",
+  "certified_at": "2026-12-25T01:31:45.54647924Z",
+  "certified_by": "claude-code",
+  "self_certified": true,
+  "self_certify_reason": "The goal is a compiler change with an idiom that compares the JVM with CPython, and 25 test files that pass; no other reviewer was asked for",
+  "evidence_file": "goals/compiler-gaps/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "370ce6f20d0dfc12959662a1d9b977551f4c54a0",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

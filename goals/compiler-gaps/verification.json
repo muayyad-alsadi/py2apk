@@ -1,0 +1,182 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "compiler-gaps",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "5c91d4366b98432e5f675783a352b13ea2afb69c9fea7e68b6af56ff9f9d18f9",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "94cd712be781a3b7f273d0f2907b6627fb251cd51a52835347f04149bbdd24ae",
+    "paths": [
+      {
+        "path": "Py2APK/cli_compile.py",
+        "kind": "file",
+        "hash": "af542eaaf2b1361d757eb8a1b3369c841509d08dfb820b910bbd7b14a79cce00"
+      },
+      {
+        "path": "Py2APK/compiler_j/base.py",
+        "kind": "file",
+        "hash": "2de8f10528d4b6a6e163bc281125543a86c763a2ac2788dc036714e2c676f748"
+      },
+      {
+        "path": "Py2APK/compiler_j/builtins.py",
+        "kind": "file",
+        "hash": "e35583b3b4815cbf01567302d86c6487f6d3f5e6d8a63925020c17053de8f74f"
+      },
+      {
+        "path": "Py2APK/compiler_j/calls.py",
+        "kind": "file",
+        "hash": "3988ed0b7b7208086c3b5587979bf359d4ddd6ee34419e7d45aa74db0e6ef5c9"
+      },
+      {
+        "path": "Py2APK/compiler_j/collections.py",
+        "kind": "file",
+        "hash": "3b1a2983b882ef2ca8c875ac0d5cfc019645e7b456eb52946b4312c53b0b08c1"
+      },
+      {
+        "path": "Py2APK/compiler_j/compare.py",
+        "kind": "file",
+        "hash": "17d27a2aadb36e688f43fca3c9051d85323d35529a47706e9a0bf4dd0d497146"
+      },
+      {
+        "path": "Py2APK/compiler_j/containers.py",
+        "kind": "file",
+        "hash": "f574e651f9b9c7f84159b07a4f54c0f1cef5bcb8aeda513997630172585d4491"
+      },
+      {
+        "path": "Py2APK/compiler_j/expr.py",
+        "kind": "file",
+        "hash": "d3358a169a7420cf58799cda74be2dad9405ddf1ef8154219fc009d992309e42"
+      },
+      {
+        "path": "Py2APK/compiler_j/generic.py",
+        "kind": "file",
+        "hash": "226fea44d8ddce0db9596b64a65b6a3c0168ef2f433c137e4cd5120ae1b1719e"
+      },
+      {
+        "path": "Py2APK/compiler_j/indexer.py",
+        "kind": "file",
+        "hash": "72f300219e786de73fec677e2a94c54b894dd7a368452057e611d0ea9e292252"
+      },
+      {
+        "path": "Py2APK/compiler_j/infer.py",
+        "kind": "file",
+        "hash": "14f072ff8fc30ba62aed7eea7d0cd3e6cca194456f2aeb2a1f976f49a5df872d"
+      },
+      {
+        "path": "Py2APK/compiler_j/lambdas.py",
+        "kind": "file",
+        "hash": "d9d71af988ad4ab00a4b435d683fec3dad799a9e45068a3a6ffeab94371ab6bd"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "a1666dfdb35676f54549bea87037d3e4dac191926093029c56207aab29a804b1"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/calls.py",
+        "kind": "file",
+        "hash": "6af8b57a5bb30fc5b6a023e10a8864eae46ad43b3374f68249b24b4f64820008"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/closures.py",
+        "kind": "file",
+        "hash": "e3b9b0e65019cdf218561480ee933ca36fdcf5577e47fc8401ddd04eaa0c05f6"
+      },
+      {
+        "path": "Py2APK/compiler_j/types.py",
+        "kind": "file",
+        "hash": "e7cdbb9ee116c4a660def68d4456063f6a8f39d2ce7cddb130702c73b168a3b7"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "18d8c5d2fefe6c8434021462b76ec5be6347ad329122fbc13db8776ffda29246"
+      },
+      {
+        "path": "Py2APK/stdlib_cache.py",
+        "kind": "file",
+        "hash": "006a7001cf1a0c43b7d017e7b756081455f832d60fa582e82ab15ce2007f3abf"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "76ce913bbfd1104292db39081333ebd36db8acf1c43755f9ea0dc7dfbee128a2"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "24bbbd5389f5692e35fc4e9808447cfadb48b316b128255705b3317335c7659c"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/compiler_gaps.py",
+        "kind": "file",
+        "hash": "f53c9cedf489a4f9dc24d85c0700afae5e455ebba7e66f80b7fcfe8848e636a8"
+      },
+      {
+        "path": "tests/test_cli_compile_arithmetic.py",
+        "kind": "file",
+        "hash": "d45dd7e7124b0e1063defd25a8d66c420b82705b6f356e7e91f9f780f2a55817"
+      },
+      {
+        "path": "tests/test_cli_compile_collections.py",
+        "kind": "file",
+        "hash": "9ec0c63585f9dd4d201a4cf8fb88d0c6c76beff2748234cae7cbb2c985f2c5a0"
+      },
+      {
+        "path": "tests/test_cli_compile_command.py",
+        "kind": "file",
+        "hash": "f95abd47b8e7b73ed7603fd512be75e47fa15205b880fbe480fe6cdaed53b9d1"
+      },
+      {
+        "path": "tests/test_cli_compile_compare.py",
+        "kind": "file",
+        "hash": "ad8f962f4e5c58b9b994ba817d2e59180aa466b01fe0d86bfbffdc5550d525a0"
+      },
+      {
+        "path": "tests/test_cli_compile_lambda.py",
+        "kind": "file",
+        "hash": "2bf314bb6cdd9d66598183a5e880aa3f8675a1b1f7901710c9cc3b8501771512"
+      },
+      {
+        "path": "tests/test_cli_compile_stdlib.py",
+        "kind": "file",
+        "hash": "fb8a868ca363ae7dc8badde203170c6f01b2d5a2d988e78422244836737b471a"
+      },
+      {
+        "path": "tests/test_number_widening.py",
+        "kind": "file",
+        "hash": "6e2124f08bc0688c3622bdd4c722a32456669145005ff4b416beada7d21ea304"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-25T01:31:45Z"
+}

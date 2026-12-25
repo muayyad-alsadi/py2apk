@@ -28,20 +28,11 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 31
-- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🔵 **In Progress (Claimed)**: 1
+- 🟡 **Ready to Execute (Pending)**: 1 (1 independent ⚡, 0 unblocked 🔗)
 - ⛔ **Blocked on Prerequisites**: 3
-- 🟢 **Implemented**: 26 (1 verified 📜, 25 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 27 (1 verified 📜, 26 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 28 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 468/592 completed (79%)
-
----
-
-## 🔵 In Progress (Claimed Goals)
-
-| Goal Package | Tier | Mode | Agent | Status & Note | Started |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`compiler-gaps`](compiler-gaps/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@claude-code` | in progress | 2026-12-24 23:57Z |
+- 📋 **Execution Tasks Progress**: 487/592 completed (82%)
 
 ---
 
@@ -75,7 +66,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`list-param-alias`](list-param-alias/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`dynamic-format-spec`](dynamic-format-spec/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`object-number-equality`](object-number-equality/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `59cf418` |
-| [`collection-pop-and-views`](collection-pop-and-views/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `6a12046` |
+| [`collection-pop-and-views`](collection-pop-and-views/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `6a12046` |
 | [`closures`](closures/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `fb9dc00` |
 | [`call-forms`](call-forms/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`text-formats`](text-formats/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c164c0c` |
@@ -86,3 +77,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`async-with`](async-with/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d13c7a4` |
 | [`keyerror-message`](keyerror-message/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`const-format-templates`](const-format-templates/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
+| [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `370ce6f` |
