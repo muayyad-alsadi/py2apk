@@ -44,8 +44,8 @@ def _fetch_platform(args: argparse.Namespace) -> int:
     return fetch_platform_main(Path(args.directory).expanduser())
 
 
-def _compile(_args: argparse.Namespace) -> int:
-    return compile_project()
+def _compile(args: argparse.Namespace) -> int:
+    return compile_project(checked_int=args.checked_int)
 
 
 def _stubs(args: argparse.Namespace) -> int:
@@ -57,7 +57,19 @@ def _check(args: argparse.Namespace) -> int:
 
 
 def _build(args: argparse.Namespace) -> int:
-    return build_project(Path(args.directory).expanduser(), debug=args.debug)
+    return build_project(
+        Path(args.directory).expanduser(),
+        debug=args.debug,
+        checked_int=args.checked_int,
+    )
+
+
+def _add_checked_int(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--checked-int",
+        action="store_true",
+        help="raise OverflowError when an int or a long overflows (slower)",
+    )
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -103,6 +115,7 @@ def create_parser() -> argparse.ArgumentParser:
         "compile",
         help="find Python sources that need Jasmin output",
     )
+    _add_checked_int(compile_parser)
     compile_parser.set_defaults(handler=_compile)
 
     stubs_parser = subparsers.add_parser(
@@ -144,6 +157,7 @@ def create_parser() -> argparse.ArgumentParser:
         default=".",
         help="project directory (default: current directory)",
     )
+    _add_checked_int(build_parser)
     build_parser.set_defaults(handler=_build)
 
     fetch_jars_parser = subparsers.add_parser(

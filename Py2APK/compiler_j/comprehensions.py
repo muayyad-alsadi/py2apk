@@ -203,9 +203,10 @@ class _ComprehensionsMixin(_CompilerBase):
                 self._preview_target(clause.target, clause.iter)
                 for test in clause.ifs:
                     self._declare_named(test)
-            types = tuple(self._type_of(item) for item in items)
+            found_types = [self._type_of(item) for item in items]
+        types = tuple(_OBJECT if kind == "null" else kind for kind in found_types)
         for item, found in zip(items, types, strict=True):
-            if found in {"null", "lambda", "V"}:
+            if found in {"lambda", "V"}:
                 raise self.error(item, "a comprehension item needs a value type")
         return types
 

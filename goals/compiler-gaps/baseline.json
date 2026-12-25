@@ -1,0 +1,8 @@
+{
+  "goal_slug": "compiler-gaps",
+  "patch_id": "14d08144f285c310e6a3ece3c8cb1a0ff629b795",
+  "base_ref": "main",
+  "merge_base": "9fbc83460d57b9b71c1cfa988ee2f1613aee2c97",
+  "recorded_at": "2026-12-25T01:31:22.062866494Z",
+  "certified_by": "gate-clean"
+}

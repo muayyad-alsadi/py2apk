@@ -19,7 +19,8 @@ py2apk build
   with `--pkg` and `--name`.
 * `py2apk build` - from the project directory, fetch jars when `jars.db` is
   missing, compile changed sources, shrink them with R8, assemble the APK,
-  and sign it. `--debug` keeps every class and every name.
+  and sign it. `--debug` keeps every class and every name. `--checked-int`
+  raises `OverflowError` for an `int` or `long` result that does not fit.
 
 The templates show the Python that compiles:
 
@@ -44,6 +45,7 @@ runs. Use them when you want that stage by itself.
   command also downloads the SDK platform stub for `targetSdkVersion`.
 * `py2apk fetch_platform` - download only that platform stub.
 * `py2apk compile` - find missing or stale Jasmin outputs for Python-like sources.
+  It also has `--checked-int`.
 * `py2apk check` - typecheck with ty after refreshing the stubs for the Java
   packages. ty is optional. See [docs/checking.md](docs/checking.md).
 

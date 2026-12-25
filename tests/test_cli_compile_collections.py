@@ -147,13 +147,10 @@ class SetLiteralTests(unittest.TestCase):
         self.assertEqual(jasmin.count("Integer/valueOf"), 2)
 
     def test_a_mixed_set_has_items_of_any_type(self) -> None:
-        source = _collection_source('values = {1, "a"}')
-        self.assertIn("java/util/HashSet/add", _compiled_class(source, collections=True))
-
-    def test_rejects_a_null_element(self) -> None:
-        with self.assertRaises(JasminCompilerError) as raised:
-            _compiled_class(_collection_source("values = {None}"), collections=True)
-        self.assertIn("a set element needs a value type", str(raised.exception))
+        for values in ('{1, "a"}', "{None}"):
+            source = _collection_source(f"values = {values}")
+            jasmin = _compiled_class(source, collections=True)
+            self.assertIn("java/util/HashSet/add", jasmin)
 
     def test_rejects_unpacking(self) -> None:
         with self.assertRaises(JasminCompilerError) as raised:
@@ -451,12 +448,16 @@ class SliceValueTests(unittest.TestCase):
         rejected = {
             "d.popitem(1)": "unknown method signature java/util/LinkedHashMap.popitem",
             "s.pop(1)": "unknown method signature java/util/HashSet.pop",
+            "d.items().add((1, 2))": r"dict.items\(\) has no add",
+            "frozenset([1]).add(2)": r"frozenset has no add\(\)",
+            "min(1, 2, default=3)": "accepts default= only with one iterable",
+            "len(5)": r"len\(\) does not accept I",
+            "_ = [1] + (2, 3)": r"a tuple has \+ only with another tuple",
+            "_ = (1, 'a') + [2]": r"a tuple has \+ only with another tuple",
             "d.keys().add(1)": r"dict.keys\(\) has no add",
             "d.keys().union(s)": r"dict.keys\(\) has no union",
             "d.keys().pop()": r"dict.keys\(\) has no pop",
             "_ = d.values() - s": operands,
-            "_ = d.items() - s": r"dict.items\(\) has no set operators",
-            "_ = d.items().isdisjoint(s)": r"dict.items\(\) has no set operators",
             "_ = {1} | [1]": operands,
             "_ = s | d": operands,
             "s |= [1]": operands,

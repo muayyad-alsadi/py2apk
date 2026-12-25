@@ -19,7 +19,7 @@ from Py2APK.compiler_j.generic import (
     _is_empty_container,
     is_constant_value,
 )
-from Py2APK.compiler_j.types import JasminCompilerError, _fits_int
+from Py2APK.compiler_j.types import ORDER_METHODS, _fits_int, _NodeError
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _GROW_CALLS = frozenset(
@@ -72,6 +72,7 @@ _BUILTIN_RESULTS = {
     "format": "str",
 }
 _NUMBERS = ("int", "long", "float")
+_SET_NAMES = ("set", "frozenset")
 _STR_RESULTS = frozenset(
     {
         "lower",
@@ -99,6 +100,8 @@ class _Known:
     methods: dict[str, ast.expr] = field(default_factory=dict)
     records: frozenset[str] = frozenset()
     class_methods: dict[str, _Types] = field(default_factory=dict)
+    modules: set[str] = field(default_factory=set)
+    orderings: frozenset[str] = frozenset()
 
 
 def _named(name: str, origin: ast.AST) -> ast.expr:
@@ -262,7 +265,9 @@ class _Reader:
         joins = isinstance(node.op, ast.BitOr | ast.BitXor)
         if joins and _text(left) != _text(right):
             left = _named("object", node)
-        return _subscript("set", [left], node)
+        kept = _subscript_parts(self.type_of(node.left) or node.left)
+        frozen = kept is not None and kept[0] == "frozenset"
+        return _subscript("frozenset" if frozen else "set", [left], node)
 
     def _keys_item(self, node: ast.expr) -> ast.expr | None:
         """Return the type of a key when ``node`` is ``d.keys()``."""
@@ -459,7 +464,7 @@ class _Reader:
         if parts is None:
             return None
         head, args = parts
-        if head in {"list", GROWN_LIST, "set", "Iterator", "Iterable", "Sequence"}:
+        if head in {"list", GROWN_LIST, *_SET_NAMES, "Iterator", "Iterable", "Sequence"}:
             return args[0] if len(args) == 1 else None
         if head == "Generator" and args:
             return args[0]
@@ -479,6 +484,10 @@ class _Reader:
             return None
         if isinstance(func.value, ast.Name) and func.value.id == "self":
             return self.known.methods.get(func.attr)
+        if _text(func) == "asyncio.run" and len(node.args) == 1:
+            return self.type_of(node.args[0])
+        if self._is_module_class(func):
+            return func
         found = self._set_call(node, func)
         if found is not None:
             return found
@@ -515,6 +524,15 @@ class _Reader:
         ):
             return parts[1][0]
         return None
+
+    def _is_module_class(self, node: ast.Attribute) -> bool:
+        """Return whether ``node`` is ``module.Name``, with the name of a class."""
+        return (
+            isinstance(node.value, ast.Name)
+            and node.value.id in self.known.modules
+            and node.value.id not in self.local
+            and _looks_like_class(node.attr)
+        )
 
     def _callable_return_type(self, target: ast.expr) -> ast.expr | None:
         if isinstance(target, ast.Name):
@@ -584,9 +602,9 @@ class _Reader:
         if name in {"sorted", "list"} and len(node.args) == 1:
             elem = self.iter_element_type(node.args[0])
             return None if elem is None else _subscript("list", [elem], node)
-        if name == "set" and len(node.args) == 1:
+        if name in _SET_NAMES and len(node.args) == 1:
             elem = self.iter_element_type(node.args[0])
-            return None if elem is None else _subscript("set", [elem], node)
+            return None if elem is None else _subscript(name, [elem], node)
         if name == "sum" and 1 <= len(node.args) <= 2:
             elem = self.iter_element_type(node.args[0])
             if len(node.args) == 2:
@@ -594,6 +612,8 @@ class _Reader:
             return elem
         if name == "abs" and len(node.args) == 1:
             return self.type_of(node.args[0])
+        if name == "pow" and len(node.args) == 3:
+            return self.type_of(node.args[2])
         if name in {"any", "all", "isinstance", "callable"}:
             return _named("bool", node)
         return self._called_name(func)
@@ -641,7 +661,7 @@ def _set_parts(kind: ast.expr | None) -> ast.expr | None:
     if kind is None:
         return None
     parts = _subscript_parts(kind)
-    if parts is None or parts[0] != "set" or len(parts[1]) != 1:
+    if parts is None or parts[0] not in _SET_NAMES or len(parts[1]) != 1:
         return None
     return parts[1][0]
 
@@ -694,8 +714,9 @@ def _parameters(node: _Function, known: _Known) -> _Types:
     }
     if node.args.vararg is not None:
         if node.args.vararg.annotation is None:
-            raise JasminCompilerError(
-                f"parameter '*{node.args.vararg.arg}' requires a type annotation"
+            raise _NodeError(
+                node.args.vararg,
+                f"parameter '*{node.args.vararg.arg}' requires a type annotation",
             )
         types[node.args.vararg.arg] = _subscript(
             "tuple",
@@ -704,8 +725,9 @@ def _parameters(node: _Function, known: _Known) -> _Types:
         )
     if node.args.kwarg is not None:
         if node.args.kwarg.annotation is None:
-            raise JasminCompilerError(
-                f"parameter '**{node.args.kwarg.arg}' requires a type annotation"
+            raise _NodeError(
+                node.args.kwarg,
+                f"parameter '**{node.args.kwarg.arg}' requires a type annotation",
             )
         types[node.args.kwarg.arg] = _subscript(
             "dict",
@@ -863,7 +885,8 @@ def _field_values(node: _Function) -> Iterator[tuple[str, ast.stmt, ast.expr | N
                 yield target.attr, item, item.value
 
 
-def _declared_fields(node: ast.ClassDef) -> _Types:
+def _declared_fields(node: ast.ClassDef | ast.Module) -> _Types:
+    """Return the annotated names of a class or of a module."""
     return {
         item.target.id: item.annotation
         for item in node.body
@@ -1086,8 +1109,133 @@ def _add_methods(node: ast.ClassDef, source: str) -> None:
             node.body.append(item)
 
 
+def _has_true_option(node: ast.ClassDef, name: str) -> bool:
+    """Return whether a decorator of ``node`` has ``name=True``."""
+    return any(
+        keyword.arg == name
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is True
+        for item in node.decorator_list
+        if isinstance(item, ast.Call)
+        for keyword in item.keywords
+    )
+
+
+def _add_field_order(node: ast.ClassDef, names: list[str]) -> None:
+    """Add the methods of ``@dataclass(order=True)``. They compare a tuple."""
+    signs = dict(zip(ORDER_METHODS, ("<", "<=", ">", ">="), strict=True))
+    if not names:
+        return
+    sides = ["(" + "".join(f"{it}.{n}, " for n in names) + ")" for it in ("self", "that")]
+    for method, sign in signs.items():
+        _add_methods(
+            node,
+            f"def {method}(self, other: object) -> bool | None:\n"
+            f"    if not isinstance(other, {node.name}):\n        return None\n"
+            f"    that = cast({node.name}, other)\n"
+            f"    return {sides[0]} {sign} {sides[1]}\n",
+        )
+
+
+class _OnNotImplemented(ast.NodeTransformer):
+    """Write ``value`` for ``NotImplemented``, and record that there was one."""
+
+    def __init__(self, value: str) -> None:
+        self.value = value
+        self.found = False
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if node.id != "NotImplemented":
+            return node
+        self.found = True
+        made = ast.parse(self.value, mode="eval").body
+        for part in ast.walk(made):
+            _ = ast.copy_location(part, node)
+        return made
+
+
+def _lower_not_implemented(node: ast.ClassDef) -> None:
+    """Return ``None`` for ``NotImplemented`` in the order methods.
+
+    The runtime then tries the other operand. ``__eq__`` compares the identity.
+    """
+    for item in node.body:
+        if not isinstance(item, ast.FunctionDef) or len(item.args.args) != 2:
+            continue
+        if item.name not in {*ORDER_METHODS, "__eq__"}:
+            continue
+        same = " is ".join(argument.arg for argument in item.args.args)
+        writer = _OnNotImplemented(same if item.name == "__eq__" else "None")
+        item.body = [writer.visit(part) for part in item.body]
+        if writer.found and item.name != "__eq__":
+            item.returns = _optional(_named("bool", item))
+
+
+_DERIVED_ORDER = {
+    "__lt__": {
+        "__gt__": "not found and self != other",
+        "__le__": "found or self == other",
+        "__ge__": "not found",
+    },
+    "__le__": {
+        "__ge__": "not found or self == other",
+        "__lt__": "found and self != other",
+        "__gt__": "not found",
+    },
+    "__gt__": {
+        "__lt__": "not found and self != other",
+        "__ge__": "found or self == other",
+        "__le__": "not found",
+    },
+    "__ge__": {
+        "__le__": "not found or self == other",
+        "__gt__": "found and self != other",
+        "__lt__": "not found",
+    },
+}
+"""What ``functools.total_ordering`` writes for each method that a class has."""
+
+
+def _complete_ordering(node: ast.ClassDef, known: _Known) -> None:
+    """Add the methods of ``functools.total_ordering``, and drop the decorator."""
+    kept = [item for item in node.decorator_list if _text(item) not in known.orderings]
+    if len(kept) == len(node.decorator_list):
+        return
+    node.decorator_list = kept
+    own = {item.name: item for item in node.body if isinstance(item, ast.FunctionDef)}
+    roots = [name for name in _DERIVED_ORDER if name in own]
+    if not roots or len(own[roots[0]].args.args) != 2:
+        raise _NodeError(node, "total_ordering needs one of <, <=, >, and >=")
+    root = own[roots[0]]
+    accepted = root.args.args[1].annotation or _named("object", root)
+    tests = root.returns is not None and _text(root.returns) != "bool"
+    result = "bool | None" if tests else "bool"
+    none = "    if found is None:\n        return None\n" if tests else ""
+    for name, value in _DERIVED_ORDER[root.name].items():
+        _add_methods(
+            node,
+            f"def {name}(self, other: {_text(accepted)}) -> {result}:\n"
+            f"    found = self.{root.name}(other)\n{none}    return {value}\n",
+        )
+
+
+def _ordering_names(tree: ast.Module) -> frozenset[str]:
+    """Return the names that the module gives to ``functools.total_ordering``."""
+    return frozenset(
+        f"{alias.asname or alias.name}.total_ordering"
+        if isinstance(item, ast.Import)
+        else alias.asname or alias.name
+        for item in ast.walk(tree)
+        if isinstance(item, ast.Import | ast.ImportFrom)
+        for alias in item.names
+        if (alias.name if isinstance(item, ast.Import) else item.module)
+        == "functools"
+        and (isinstance(item, ast.Import) or alias.name == "total_ordering")
+    )
+
+
 def _complete_dataclass(node: ast.ClassDef) -> None:
-    """Add the ``__repr__`` and ``__eq__`` that ``@dataclass`` makes."""
+    """Add the methods that ``@dataclass`` makes."""
     names: list[str] = []
     for item in node.body:
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
@@ -1105,6 +1253,8 @@ def _complete_dataclass(node: ast.ClassDef) -> None:
         f"    if not isinstance(other, {node.name}):\n        return False\n"
         f"    that = cast({node.name}, other)\n{tests}    return True\n",
     )
+    if _has_true_option(node, "order"):
+        _add_field_order(node, names)
 
 
 _ERRORS = frozenset(
@@ -1398,8 +1548,10 @@ def _method_returns(node: ast.ClassDef) -> dict[str, ast.expr]:
 
 def _infer_class(node: ast.ClassDef, known: _Known) -> None:
     names = {**known.names, "self": _named(node.name, node)}
-    own = _Known(known.returns, known.classes, names)
+    own = _Known(known.returns, known.classes, names, modules=known.modules)
     own.class_methods = known.class_methods
+    _lower_not_implemented(node)
+    _complete_ordering(node, known)
     record = _is_dataclass(node, known)
     if record:
         _complete_dataclass(node)
@@ -1422,16 +1574,47 @@ def _infer_class(node: ast.ClassDef, known: _Known) -> None:
             _infer_fields(node, own)
 
 
-def _imported_classes(tree: ast.Module) -> set[str]:
-    """Return the imported names that look like classes."""
-    return {
-        alias.asname or alias.name
-        for item in ast.walk(tree)
-        if isinstance(item, ast.ImportFrom)
-        for alias in item.names
-        if (alias.asname or alias.name)[:1].isupper()
-        and not (alias.asname or alias.name).isupper()
+def _looks_like_class(name: str) -> bool:
+    return name[:1].isupper() and not name.isupper()
+
+
+def _imported(
+    tree: ast.Module, kind: type[ast.Import | ast.ImportFrom]
+) -> set[str]:
+    """Return the names that the ``kind`` of import statement gives."""
+    imports = (item for item in ast.walk(tree) if isinstance(item, kind))
+    return {alias.asname or alias.name for item in imports for alias in item.names}
+
+
+def _start_known(tree: ast.Module) -> _Known:
+    """Return the classes and the modules that ``tree`` names."""
+    classes = set(filter(_looks_like_class, _imported(tree, ast.ImportFrom)))
+    known = _Known(classes=classes, records=_record_names(tree))
+    known.modules = {name for name in _imported(tree, ast.Import) if "." not in name}
+    known.orderings = _ordering_names(tree)
+    known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
+    known.class_methods = {
+        item.name: _method_returns(item)
+        for item in tree.body
+        if isinstance(item, ast.ClassDef)
     }
+    return known
+
+
+def _annotate_module(tree: ast.Module, known: _Known, *, literal: bool) -> None:
+    """Annotate the module assignments. A later one can use an earlier one."""
+    for index, item in enumerate(tree.body):
+        if not isinstance(item, ast.Assign):
+            continue
+        if literal and not is_constant_value(item.value):
+            continue
+        found = _annotated(item, known)
+        if found is None:
+            continue
+        tree.body[index] = found
+        if not literal:
+            known.names = _declared_fields(tree)
+    known.names = _declared_fields(tree)
 
 
 _GLOBAL_NAMES_ATTR = "_py2apk_global_names"
@@ -1458,24 +1641,8 @@ def _collect_global_names(tree: ast.Module) -> frozenset[str]:
 def infer_types(tree: ast.Module) -> ast.Module:
     """Return ``tree`` with the annotations that its values make clear."""
     setattr(tree, _GLOBAL_NAMES_ATTR, _collect_global_names(tree))
-    known = _Known(classes=_imported_classes(tree), records=_record_names(tree))
-    known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
-    known.class_methods = {
-        item.name: _method_returns(item)
-        for item in tree.body
-        if isinstance(item, ast.ClassDef)
-    }
-    for index, item in enumerate(tree.body):
-        if not isinstance(item, ast.Assign) or not is_constant_value(item.value):
-            continue
-        constant = _annotated(item, known)
-        if constant is not None:
-            tree.body[index] = constant
-    known.names = {
-        item.target.id: item.annotation
-        for item in tree.body
-        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
-    }
+    known = _start_known(tree)
+    _annotate_module(tree, known, literal=True)
     functions = [item for item in tree.body if isinstance(item, _Function)]
     for _pass in range(2):
         for item in functions:
@@ -1483,6 +1650,7 @@ def infer_types(tree: ast.Module) -> ast.Module:
         known.returns = {
             item.name: item.returns for item in functions if item.returns is not None
         }
+        _annotate_module(tree, known, literal=False)
     classes = {item.name: item for item in tree.body if isinstance(item, ast.ClassDef)}
     imported = {
         alias.asname or alias.name
@@ -2424,18 +2592,8 @@ def build_known(
     tree: ast.Module, enclosing_class: ast.ClassDef | None = None
 ) -> _Known:
     """Build a module-level ``_Known`` table for pass-2 type queries."""
-    known = _Known(classes=_imported_classes(tree), records=_record_names(tree))
-    known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
-    known.class_methods = {
-        item.name: _method_returns(item)
-        for item in tree.body
-        if isinstance(item, ast.ClassDef)
-    }
-    known.names = {
-        item.target.id: item.annotation
-        for item in tree.body
-        if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
-    }
+    known = _start_known(tree)
+    known.names = _declared_fields(tree)
     known.returns = {
         item.name: item.returns
         for item in tree.body

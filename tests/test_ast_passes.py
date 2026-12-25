@@ -141,7 +141,78 @@ _REWRITE_CASES: list[tuple[str, str]] = [
     ),
 ]
 
+_CONTAINER_CASES: list[tuple[str, str]] = [
+    (
+        "def f(a: int, b: int) -> float:\n    return pow(a, b)\n",
+        "def f(a: int, b: int) -> float:\n    return a ** b",
+    ),
+    (
+        "def f(x: int) -> bool:\n    return x in {} or x not in set()\n",
+        "def f(x: int) -> bool:\n    return False or True",
+    ),
+    (
+        "def f(xs: list[int]) -> tuple[int, ...]:\n    return (*xs,)\n",
+        "def f(xs: list[int]) -> tuple[int, ...]:\n    return tuple([_item for _item in xs])",
+    ),
+    (
+        "def f() -> int:\n    return len({}) + len(set()) + len(())\n",
+        "def f() -> int:\n    return 0 + 0 + 0",
+    ),
+    (
+        "def f(xs: list[int]) -> dict[int, int]:\n    return dict.fromkeys(xs, 0)\n",
+        "def f(xs: list[int]) -> dict[int, int]:\n    return {$t1: 0 for $t1 in xs}",
+    ),
+    (
+        "def f(xs: list[int]) -> dict[int, list[int]]:\n    return dict.fromkeys(xs, [])\n",
+        "def f(xs: list[int]) -> dict[int, list[int]]:\n"
+        "    return {$t1: $t2 for $t2 in [[]] for $t1 in xs}",
+    ),
+    (
+        "def f(d: dict[str, int]) -> None:\n    d.update(b=2)\n",
+        "def f(d: dict[str, int]) -> None:\n    d.update({'b': 2})",
+    ),
+    (
+        "def f(s: set[int], a: list[int]) -> set[int]:\n    return s.union(a, s)\n",
+        "def f(s: set[int], a: list[int]) -> set[int]:\n    return s.union(a).union(s)",
+    ),
+    (
+        "def f(s: set[int], a: list[int]) -> None:\n    s.difference_update(a, s)\n",
+        "def f(s: set[int], a: list[int]) -> None:\n"
+        "    s.difference_update({_item for _item in a}.union(s))",
+    ),
+    (
+        "def f(s: set[int]) -> set[int]:\n    return s.union()\n",
+        "def f(s: set[int]) -> set[int]:\n    return s.copy()",
+    ),
+    (
+        "def f(xs: list[int]) -> tuple[int, ...]:\n    return tuple(xs) + tuple()\n",
+        "def f(xs: list[int]) -> tuple[int, ...]:\n"
+        "    return tuple([_item for _item in xs]) + ()",
+    ),
+    (
+        "def f(xs: list[int]) -> int:\n    return min(xs, key=len, default=0)\n",
+        "def f(xs: list[int]) -> int:\n"
+        "    return min(sorted(xs, key=lambda _item: len(_item), reverse=False)[:1],"
+        " default=0)",
+    ),
+    (
+        "def f(xs: list[tuple[str, int]]) -> dict[str, int]:\n    return dict(xs)\n",
+        "def f(xs: list[tuple[str, int]]) -> dict[str, int]:\n"
+        "    return {$t1: $t2 for $t1, $t2 in xs}",
+    ),
+]
+
 _UNCHANGED_CASES: list[str] = [
+    "def f(a: int, b: int, m: int) -> int:\n    return pow(a, b, m)\n",
+    "def pow(a: int, b: int) -> int:\n    return a\ndef f() -> int:\n    return pow(1, 2)\n",
+    "def f(x: int, s: set[int]) -> bool:\n    return x in s\n",
+    "def f(s: set[int]) -> bool:\n    return len(s) in set()\n",
+    "def f(len: Store) -> int:\n    return len({})\n",
+    "def f(xs: list[int]) -> tuple[int, ...]:\n    return tuple([x for x in xs])\n",
+    "def f(s: set[int], a: set[int]) -> set[int]:\n    return s.union(a)\n",
+    "def f(d: dict[str, int], e: dict[str, int]) -> None:\n    d.update(e)\n",
+    "def f(d: Store) -> None:\n    d.update(b=2)\n",
+    "def f(dict: Store, xs: list[int]) -> None:\n    dict.fromkeys(xs)\n",
     "def f(x: int) -> bool:\n    return 1 < x < 3\n",
     "def f(xs: list[int]) -> list[int]:\n    return map(g, xs)\n",
     "def f(xs: list[int]) -> list[int]:\n    return filter(g, xs)\n",
@@ -155,7 +226,7 @@ _UNCHANGED_CASES: list[str] = [
 
 class AstPassesTests(unittest.TestCase):
     def test_rewrite_table(self) -> None:
-        for source, expected in _REWRITE_CASES:
+        for source, expected in (*_REWRITE_CASES, *_CONTAINER_CASES):
             with self.subTest(source=source):
                 tree = lower(ast.parse(source))
                 _validate_ast(self, tree)

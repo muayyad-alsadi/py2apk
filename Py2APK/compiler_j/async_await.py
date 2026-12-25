@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
-from Py2APK.compiler_j.generic import _items_of
+from Py2APK.compiler_j.generic import (
+    _is_tuple,
+    _items_of,
+    _mixed_list,
+    _tuple_items,
+)
 from Py2APK.compiler_j.passes.call_forms import (
     all_parameters,
     regular_parameters,
@@ -24,6 +29,7 @@ from Py2APK.compiler_j.types import (
     JasminCompilerError,
     LocalType,
     _async_interface_ref,
+    _boxes,
     _descriptor,
     _internal_name,
     _is_promise_ref,
@@ -431,16 +437,16 @@ class _AsyncIteratorMixin(_CompilerBase):
     def _emit_anext_default(self, node: ast.expr, element: str) -> None:
         if element == "V":
             actual = self._expression(node)
-            if actual in _BOX_METHODS:
+            if _boxes(actual):
                 self._box(actual)
             return
         actual = self._expression_as(node, element)
         if element == _OBJECT_DESCRIPTOR:
-            if actual in _BOX_METHODS:
+            if _boxes(actual):
                 self._box(actual)
             return
         unified = self._unify_default_type(element, actual, node)
-        if actual in _BOX_METHODS:
+        if _boxes(actual):
             if unified in _BOX_METHODS and actual != unified:
                 self._widen(actual, unified)
                 self._box(unified)
@@ -565,10 +571,15 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 for item in held:
                     _ = self._expression(_waited(item))
             return "V"
-        if not emit:
-            return self._type_of(_tuple_of(results, node))
-        held = [self._hold_value(item) for item in node.args]
-        return self._expression(_tuple_of([_waited(item) for item in held], node))
+        if emit:
+            held = [self._hold_value(item) for item in node.args]
+            results = [_waited(item) for item in held]
+        if len(kinds) == 1:
+            listed = ast.copy_location(ast.List(list(results), ast.Load()), node)
+            return self._expression(listed) if emit else self._type_of(listed)
+        several = _tuple_of(results, node)
+        kind = self._expression(several) if emit else self._type_of(several)
+        return _mixed_list(_tuple_items(kind) or ())
 
     def _await_each(self, node: ast.Call, source: ast.expr, *, emit: bool) -> str:
         started = _listed(source)
@@ -1013,6 +1024,10 @@ class _AsyncMixin(_AsyncIteratorMixin):
         elif element in _BOX_METHODS:
             owner, name = _BOX_METHODS[element]
             lines.append(f"    invokestatic {owner}/{name}({element})L{owner};")
+        elif _is_tuple(element):
+            lines.append(
+                "    invokestatic py2apk/tuple_of(Ljava/lang/Object;)Lpy2apk/Tuple;"
+            )
         lines.extend(
             (
                 "    invokevirtual py2apk/Promise/complete(Ljava/lang/Object;)V",

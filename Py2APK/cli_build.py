@@ -141,13 +141,18 @@ def _needs_fetch(project_root: Path) -> bool:
     return not database.is_file() or missing_jar(database) is not None
 
 
-def build_project(project_root: Path | None = None, debug: bool = False) -> int:
+def build_project(
+    project_root: Path | None = None,
+    debug: bool = False,
+    *,
+    checked_int: bool = False,
+) -> int:
     root = (Path.cwd() if project_root is None else project_root).resolve()
 
     if _needs_fetch(root) and fetch_jars(root) != 0:
         return 1
 
-    if compile_project(root) != 0:
+    if compile_project(root, checked_int=checked_int) != 0:
         return 1
 
     work = root / ".py2apk"

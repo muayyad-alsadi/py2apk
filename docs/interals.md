@@ -48,6 +48,10 @@ platform class references whose `since` exceeds it. `ensure_stdlib_jasmin`
 compiles the shared stdlib with the check off. Staleness includes
 `apktool.yml`'s mtime, so lowering `minSdkVersion` rebuilds the `.j` outputs.
 
+`--checked-int` of `compile` and `build` goes to `compile_py2j` in the frozen
+dataclass `Target`, beside the minimum API. `.compiler_stamp` holds the option,
+so a change of the option compiles all sources again.
+
 Command implementations follow `Py2APK/cli_<COMMAND>.py`; `Py2APK/cli.py`
 contains only argument parsing and dispatch. The current modules are
 `cli_setup.py`, `cli_init.py`, `cli_fetch_jars.py`, `cli_fetch_platform.py`,

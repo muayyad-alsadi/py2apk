@@ -28,14 +28,21 @@ def compiler_stamp() -> str:
     return digest.hexdigest()
 
 
-def stamp_matches(directory: Path) -> bool:
-    """Return whether this compiler made all the Jasmin in ``directory``."""
+def stamp_matches(directory: Path, options: str = "") -> bool:
+    """Return whether this compiler made all the Jasmin in ``directory``.
+
+    ``options`` names the compile options that change the Jasmin.
+    """
     stamp = directory / _STAMP_NAME
-    return stamp.is_file() and stamp.read_text(encoding="utf-8") == compiler_stamp()
+    if not stamp.is_file():
+        return False
+    return stamp.read_text(encoding="utf-8") == compiler_stamp() + options
 
 
-def write_stamp(directory: Path) -> None:
-    _ = (directory / _STAMP_NAME).write_text(compiler_stamp(), encoding="utf-8")
+def write_stamp(directory: Path, options: str = "") -> None:
+    _ = (directory / _STAMP_NAME).write_text(
+        compiler_stamp() + options, encoding="utf-8"
+    )
 
 
 def cache_directory() -> Path:
@@ -99,6 +106,7 @@ def _stale(source_root: Path, cache: Path) -> bool:
 
 _STRING = "Ljava/lang/String;"
 _BUILDER = "Ljava/lang/StringBuilder;"
+_BIG_INTEGER = "Ljava/math/BigInteger;"
 _INPUT_STREAM = "Ljava/io/InputStream;"
 _OUTPUT_STREAM = "Ljava/io/OutputStream;"
 
@@ -442,6 +450,7 @@ _RUNTIME_FIELDS = (
     ("java/lang/Double", "POSITIVE_INFINITY", "D", 1),
     ("java/lang/Double", "NEGATIVE_INFINITY", "D", 1),
     ("java/lang/Double", "NaN", "D", 1),
+    ("java/math/BigInteger", "ONE", _BIG_INTEGER, 1),
     *_RUNTIME_REGEX_FIELDS,
 )
 
@@ -455,6 +464,15 @@ _RUNTIME_DECIMAL_METHODS = (
     ("java/math/BigDecimal", "precision", "", "I", 0, "invokevirtual"),
     ("java/math/BigDecimal", "signum", "", "I", 0, "invokevirtual"),
     ("java/math/BigInteger", "toString", "", _STRING, 0, "invokevirtual"),
+    *_rows("java/lang/Object", "invokevirtual", "hashCode()I"),
+    *_rows("java/math/BigInteger", "invokestatic", f"valueOf(J){_BIG_INTEGER}"),
+    *_rows(
+        "java/math/BigInteger",
+        "invokevirtual",
+        f"abs(){_BIG_INTEGER} gcd({_BIG_INTEGER}){_BIG_INTEGER} longValue()J signum()I"
+        f" modPow({_BIG_INTEGER}{_BIG_INTEGER}){_BIG_INTEGER} bitLength()I"
+        f" multiply({_BIG_INTEGER}){_BIG_INTEGER}",
+    ),
     ("java/math/MathContext", "<init>", "I" + _ROUNDING_MODE, "V", 0, "invokespecial"),
 )
 

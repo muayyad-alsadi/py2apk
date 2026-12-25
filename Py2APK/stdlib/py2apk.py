@@ -41,7 +41,7 @@ from java.lang.reflect import (
     Array,
     InvocationTargetException,  # ty: ignore[missing-module-member]
 )
-from java.math import BigDecimal, MathContext, RoundingMode
+from java.math import BigDecimal, BigInteger, MathContext, RoundingMode
 from java.util import (
     ArrayList,
     Collection,
@@ -116,6 +116,114 @@ class KeyError(LookupError):
         if count == 1:
             return name + "(" + represent(self.args[0]) + ")"
         return name + "(" + _tuple_items_text(self.args) + ")"
+
+
+class FrozenSet(HashSet):
+    """A Python ``frozenset``. The compiler rejects the methods that change it."""
+
+    def __init__(self, items: Collection) -> None:
+        super().__init__(items)
+
+
+def frozen(items: Collection) -> HashSet:
+    """Return ``frozenset(items)``."""
+    if isinstance(items, FrozenSet):
+        return items
+    return FrozenSet(items if isinstance(items, HashSet) else align_set(HashSet(), items))
+
+
+def is_set(value: Object) -> bool:
+    """Return ``isinstance(value, set)``. A ``frozenset`` is not a ``set``."""
+    if isinstance(value, FrozenSet):
+        return False
+    return isinstance(value, Set)
+
+
+class Tuple(Map.Entry):
+    """A Python tuple that is an ``object``, a dict key, or an item.
+
+    The compiler keeps each other tuple as a Java array. ``items`` is that
+    array. A ``Tuple`` is a ``Map.Entry`` too, so it can take the place of an
+    item of ``d.items()``.
+    """
+
+    def __init__(self, items: Object) -> None:
+        self.items = items
+
+    def getKey(self) -> Object:
+        return as_array(self.items)[0]
+
+    def getValue(self) -> Object:
+        return as_array(self.items)[1]
+
+    def setValue(self, _value: Object) -> Object:
+        raise ClassCastException("a tuple does not support item assignment")
+
+    def __eq__(self, other: object) -> bool:
+        return same(self, other)
+
+    def __hash__(self) -> int:
+        return hash_of(self)
+
+    def __str__(self) -> str:
+        return represent(self)
+
+
+def tuple_of(value: Object) -> Tuple | None:
+    """Return the ``Tuple`` of an array, or of an item of ``d.items()``."""
+    if value is None:
+        return None
+    if isinstance(value, Tuple):
+        return value
+    return Tuple(as_array(value) if isinstance(value, Map.Entry) else value)
+
+
+def bare(value: Object) -> Object:
+    """Return the array of a tuple. Another value does not change."""
+    if isinstance(value, Tuple):
+        return value.items
+    return as_array(value) if isinstance(value, Map.Entry) else value
+
+
+def is_tuple(value: Object) -> bool:
+    return isinstance(value, Map.Entry)
+
+
+def is_list(value: Object) -> bool:
+    if isinstance(value, List):
+        return True
+    return is_array(value) and not is_tuple(value) and not _is_bytes(value)
+
+
+def as_list(value: Object) -> List:
+    """Return a list as a Java ``List``. The items of an array are copied."""
+    return cast(List, value if isinstance(value, Collection) else _items(value))
+
+
+def hash_of(value: Object) -> int:
+    """Return one hash for two values that are equal in Python."""
+    if value is None:
+        return 0
+    if isinstance(value, Boolean):
+        return 1 if value.booleanValue() else 0
+    if isinstance(value, Number):
+        near = value.floatValue()
+        form: Object = near
+        whole = cast(Number, form).intValue()
+        return whole if near == whole else form.hashCode()
+    if isinstance(value, FrozenSet):
+        total = 0
+        for item in value.toArray():
+            total += hash_of(item)
+        return total
+    if is_tuple(value) or _is_bytes(value):
+        found = 1
+        for item in as_array(value):
+            found = found * 31 + hash_of(item)
+        return found
+    if is_array(value) or isinstance(value, Collection | Map):
+        raise ClassCastException("unhashable type: " + represent(value))
+    return value.hashCode()
 
 
 class Promise:
@@ -450,24 +558,69 @@ def isdisjoint(owner: Object, items: Object) -> bool:
     """Return ``owner.isdisjoint(items)`` for a value that has no type."""
     if not isinstance(owner, Set):
         raise ClassCastException("isdisjoint() needs a set")
-    return set_isdisjoint(owner, align_set(owner, _items(items)))
+    held = _hashed(owner)
+    return set_isdisjoint(held, align_set(held, _items(items)))
+
+
+def _hashed(items: Collection) -> HashSet:
+    """Return ``items`` as a Python set. An item of ``d.items()`` is a tuple."""
+    return items if isinstance(items, HashSet) else align_set(HashSet(), items)
+
+
+def _holds(left: Object, right: Object, sign: int) -> bool:
+    """Return ``left < right``. The ``sign`` is 0 for <, 1 for <=, 2 for >, 3 for >=."""
+    found = _method_order(left, right, sign)
+    if found != 3:
+        return found == 1
+    placed = order(left, right) if sign < 2 else order(right, left)
+    return placed < 0 or (placed == 0 and sign % 2 == 1)
 
 
 def set_le(a: Object, b: Object) -> bool:
     """Return ``a <= b`` for two values that have an order. They can be sets."""
-    return order(a, b) <= 0
+    return _holds(a, b, 1)
 
 
 def set_lt(a: Object, b: Object) -> bool:
-    return order(a, b) < 0
+    return _holds(a, b, 0)
 
 
 def set_ge(a: Object, b: Object) -> bool:
-    return set_le(b, a)
+    return _holds(a, b, 3)
 
 
 def set_gt(a: Object, b: Object) -> bool:
-    return set_lt(b, a)
+    return _holds(a, b, 2)
+
+
+def order_with(_left: Object, _right: Object, _sign: int) -> int:
+    return 3
+
+
+def _method_order(left: Object, right: Object, sign: int) -> int:
+    """Return 1 or 0 for ``left < right``, with the methods of the two classes.
+
+    ``sign`` is 0 for ``<``, 1 for ``<=``, 2 for ``>``, and 3 for ``>=``. The
+    result is 3 when neither class has an order method.
+    """
+    found = order_with(left, right, sign)
+    if found < 2:
+        return found
+    other = order_with(right, left, (sign + 2) % 4)
+    if other < 2:
+        return other
+    if found == 3 and other == 3:
+        return 3
+    raise _no_order(left, right)
+
+
+def _no_order(left: Object, right: Object) -> ClassCastException:
+    return ClassCastException(
+        "an order needs two numbers, two str, two sets, or two sequences, not "
+        + represent(left)
+        + " and "
+        + represent(right)
+    )
 
 
 def _set_order(a: Set, b: Set) -> int:
@@ -480,17 +633,19 @@ def _set_order(a: Set, b: Set) -> int:
 
 
 def _has_all(items: Set, wanted: Set) -> bool:
-    return all(items.contains(find_key(items, value)) for value in wanted.toArray())
+    held = _hashed(items)
+    return all(held.contains(find_key(held, value)) for value in wanted.toArray())
 
 
 def find_key(owner: Object, key: Object) -> Object:
     """Return the form of the number ``key`` that a dict or a set holds.
 
     Java gives ``1`` and ``1.0`` different hashes. The result is ``key`` when
-    ``owner`` does not hold the number, or when ``key`` is not a number.
+    ``owner`` does not hold the number, or when ``key`` is not a number. An
+    item of ``d.items()`` becomes a tuple.
     """
     if not _is_number(key):
-        return key
+        return tuple_of(key) if isinstance(key, Map.Entry) else key
     keys = owner.keySet() if isinstance(owner, Map) else cast(Set, owner)
     if keys.contains(key):
         return key
@@ -589,24 +744,28 @@ def as_array(value: Object) -> list[Object]:
         return value.toArray()
     if isinstance(value, Map):
         return value.keySet().toArray()
-    if isinstance(value, Map.Entry):
+    if isinstance(value, Map.Entry) and not isinstance(value, Tuple):
         return [value.getKey(), value.getValue()]
     made = ArrayList()
     if isinstance(value, String):
         for mark in value:
             made.add(mark)
         return made.toArray()
-    if not is_array(value):
+    items = bare(value)
+    if not is_array(items):
         raise ClassCastException("this value is not iterable")
     index = 0
-    while index < Array.getLength(value):
-        made.add(Array.get(value, index))
+    while index < Array.getLength(items):
+        made.add(Array.get(items, index))
         index += 1
     return made.toArray()
 
 
 def is_array(value: Object) -> bool:
-    return value is not None and value.getClass().isArray()
+    """Return whether ``value`` is a list, a tuple, or bytes, and no ``List``."""
+    if value is None:
+        return False
+    return isinstance(value, Tuple) or value.getClass().isArray()
 
 
 def item(value: Object, key: Object) -> Object:
@@ -831,12 +990,10 @@ def order(left: Object, right: Object) -> int:
         return _set_order(left, right)
     if _is_sequence(left) and _is_sequence(right):
         return _sequence_order(left, right, False)
-    raise ClassCastException(
-        "an order needs two numbers, two str, two sets, or two sequences, not "
-        + represent(left)
-        + " and "
-        + represent(right)
-    )
+    found = _method_order(left, right, 0)
+    if found == 3:
+        raise _no_order(left, right)
+    return -1 if found == 1 else 1
 
 
 def sort_order(left: Object, right: Object) -> int:
@@ -851,7 +1008,10 @@ def sort_order(left: Object, right: Object) -> int:
         return _sequence_order(left, right, True)
     if isinstance(left, Set) and isinstance(right, Set):
         return left.size() - right.size()
-    return order(left, right)
+    found = order(left, right)
+    if found != 1 or isinstance(left, String):
+        return found
+    return 1 if order(right, left) < 0 else 0
 
 
 def real_sort_order(left: double, right: double) -> int:
@@ -917,8 +1077,10 @@ def _sequence_order(left: Object, right: Object, total: bool) -> int:
     ``total`` selects the order of ``sorted``.
     """
     raw = _is_bytes(left)
-    if raw != _is_bytes(right):
-        raise ClassCastException("an order needs two bytes, or two lists")
+    if raw != _is_bytes(right) or is_tuple(left) != is_tuple(right):
+        raise _no_order(left, right)
+    left = bare(left)
+    right = bare(right)
     first = size(left)
     second = size(right)
     index = 0
@@ -937,8 +1099,6 @@ def _sequence_order(left: Object, right: Object, total: bool) -> int:
 
 
 def _item_at(items: Object, index: int) -> Object:
-    if isinstance(items, Map.Entry):
-        return as_array(items)[index]
     return items.get(index) if isinstance(items, List) else Array.get(items, index)
 
 
@@ -1046,6 +1206,12 @@ def _items(value: Object) -> Collection:
 
 
 def _operate_sets(left: Object, right: Object, name: str) -> Object:
+    """Use a set operator. The result is a ``frozenset`` if ``left`` is one."""
+    found = _operate_two_sets(left, right, name)
+    return frozen(found) if isinstance(left, FrozenSet) else found
+
+
+def _operate_two_sets(left: Object, right: Object, name: str) -> HashSet:
     """Use a set operator. ``d.keys()`` accepts any items on the other side.
 
     A Python set is a ``HashSet``, and ``d.keys()`` is another Java ``Set``.
@@ -1054,7 +1220,7 @@ def _operate_sets(left: Object, right: Object, name: str) -> Object:
         isinstance(right, HashSet) and not isinstance(left, Set)
     ):
         raise _no_operator(name)
-    first = left if isinstance(left, Set) else align_set(HashSet(), _items(left))
+    first = _hashed(_items(left))
     second = align_set(first, _items(right))
     if name == "|":
         return set_union(first, second)
@@ -1091,19 +1257,52 @@ def _operate_container(left: Object, right: Object, name: str) -> Object | None:
         return _operate_maps(left, right, name)
     if name == "|" or name == "&" or name == "^":
         return _operate_bits(left, right, name)
+    if _is_number(left) and _is_number(right):
+        return None
     if isinstance(left, String):
         return _operate_text(left, right, name)
-    if name == "+" and isinstance(left, Collection):
-        joined = ArrayList(left)
-        for value in as_array(right):
-            joined.add(value)
-        return joined
-    return None
+    if name == "+" and _is_sequence(left):
+        return _sequence_sum(left, right)
+    if name == "*" and (_is_sequence(right) or isinstance(right, String)):
+        return _repeated(right, left)
+    return _repeated(left, right) if name == "*" else None
+
+
+def _sequence_sum(left: Object, right: Object) -> Object:
+    """Return ``left + right`` for two lists, two tuples, or two ``bytes``."""
+    alike = is_tuple(left) == is_tuple(right) and _is_bytes(left) == _is_bytes(right)
+    if not alike or not _is_sequence(right):
+        raise _no_operator("+")
+    if _is_bytes(left):
+        return bytes_concat(cast(bytes, left), cast(bytes, right))
+    joined = ArrayList(_items(left))
+    joined.addAll(_items(right))
+    return tuple_of(joined.toArray()) if is_tuple(left) else joined
+
+
+def _repeated(value: Object, count: Object) -> Object:
+    """Return ``value * count`` for a ``str``, a list, a tuple, or ``bytes``."""
+    times = _whole(count)
+    if not _is_whole(times) or _is_number(value):
+        raise _no_operator("*")
+    number = to_int(times)
+    if isinstance(value, String):
+        return str_repeat(value, number)
+    if not _is_sequence(value):
+        raise _no_operator("*")
+    if _is_bytes(value):
+        made = b""
+        while number > 0:
+            made = bytes_concat(made, cast(bytes, value))
+            number -= 1
+        return made
+    found = list_repeat(ArrayList(_items(value)), number)
+    return tuple_of(found.toArray()) if is_tuple(value) else found
 
 
 def _operate_text(left: String, right: Object, name: str) -> Object | None:
     if name == "*":
-        return str_repeat(left, to_int(right))
+        return _repeated(left, right)
     if name != "+":
         return None
     if not isinstance(right, String):
@@ -1185,8 +1384,9 @@ def contains(value: Object, key: Object) -> bool:
         return value.containsKey(find_key(value, key))
     if isinstance(value, String):
         return value.contains(text(key))
-    if isinstance(value, Set) and not _is_sequence(key):
-        return value.contains(find_key(value, key))
+    if isinstance(value, HashSet) or (isinstance(value, Set) and not is_tuple(key)):
+        held = cast(Set, value)
+        return held.contains(find_key(held, key))
     return any(same(found, key) for found in as_array(value))
 
 
@@ -1208,11 +1408,10 @@ def size(value: Object) -> int:
         return value.size()
     if isinstance(value, Map):
         return value.size()
-    if isinstance(value, Map.Entry):
-        return 2
-    if not is_array(value):
+    items = bare(value)
+    if not is_array(items):
         raise ClassCastException("this value has no len()")
-    return Array.getLength(value)
+    return Array.getLength(items)
 
 
 def same(left: Object, right: Object) -> bool:
@@ -1226,14 +1425,14 @@ def same(left: Object, right: Object) -> bool:
     if isinstance(left, Set) and isinstance(right, Set):
         return left.size() == right.size() and _has_all(right, left)
     if _is_sequence(left) and _is_sequence(right):
-        if _is_bytes(left) != _is_bytes(right):
+        if _is_bytes(left) != _is_bytes(right) or is_tuple(left) != is_tuple(right):
             return False
         return _same_items(as_array(left), as_array(right))
     return left.equals(right)
 
 
 def _is_bytes(value: Object) -> bool:
-    return is_array(value) and value.getClass().getComponentType() == Byte.TYPE
+    return value is not None and value.getClass().getComponentType() == Byte.TYPE
 
 
 def _is_sequence(value: Object) -> bool:
@@ -1283,6 +1482,9 @@ def _exception_name(exc: Throwable) -> str:
     if full == "java.lang.ClassCastException":
         return "TypeError"
     if full == "java.lang.ArithmeticException":
+        message = str(exc)
+        if message.endswith("overflow") or message.startswith("cannot convert float"):
+            return "OverflowError"
         return "ZeroDivisionError"
     if full == "java.lang.UnsupportedOperationException":
         return "NotImplementedError"
@@ -1338,18 +1540,30 @@ def represent(value: Object) -> str:
     if isinstance(value, Map):
         return _pairs_text(value)
     if isinstance(value, Set):
-        if value.size() == 0:
-            return "set()"
-        return "{" + _items_text(value.toArray()) + "}"
+        return _set_text(value)
     if isinstance(value, Collection):
         return "[" + _items_text(value.toArray()) + "]"
     if isinstance(value, Map.Entry):
-        return "(" + _items_text(as_array(value)) + ")"
+        items = as_array(value)
+        return "(" + _items_text(items) + (",)" if len(items) == 1 else ")")
     if not is_array(value):
         return value.toString()
-    if value.getClass().getComponentType() == Byte.TYPE:
+    if _is_bytes(value):
         return bytes_text(cast(bytes, value))
     return "[" + _items_text(as_array(value)) + "]"
+
+
+def _set_text(value: Set) -> str:
+    frozen_set = isinstance(value, FrozenSet)
+    if value.size() == 0:
+        return "frozenset()" if frozen_set else "set()"
+    shown = "{" + _items_text(value.toArray()) + "}"
+    return "frozenset(" + shown + ")" if frozen_set else shown
+
+
+def view_text(value: Object, name: str) -> str:
+    """Return the text of ``d.keys()``, ``d.values()``, or ``d.items()``."""
+    return name + "([" + _items_text(_items(value).toArray()) + "])"
 
 
 def float_text(value: double) -> str:
@@ -1674,17 +1888,79 @@ def str_removesuffix(value: str, part: str) -> str:
     return value
 
 
-def int_pow(base: long, exponent: long) -> long:
-    """Return ``base ** exponent``. A fraction does not fit an int."""
+def _times(left: long, right: long, exact: bool) -> long:
+    if not exact:
+        return left * right
+    made = BigInteger.valueOf(left).multiply(BigInteger.valueOf(right))
+    if made.bitLength() > 63:
+        raise ArithmeticException("long overflow")
+    return made.longValue()
+
+
+def _power(base: long, exponent: long, exact: bool) -> long:
     if exponent < 0:
         raise IllegalArgumentException("int ** a negative int is a float in Python")
     result: long = 1
     while exponent > 0:
         if (exponent & 1) == 1:
-            result = result * base
-        base = base * base
+            result = _times(result, base, exact)
         exponent = exponent >> 1
+        if exponent > 0:
+            base = _times(base, base, exact)
     return result
+
+
+def int_pow(base: long, exponent: long) -> long:
+    """Return ``base ** exponent``. A fraction does not fit an int."""
+    return _power(base, exponent, False)
+
+
+def exact_pow(base: long, exponent: long) -> long:
+    """Return ``int_pow``, or raise ``OverflowError`` above 64 bits."""
+    return _power(base, exponent, True)
+
+
+def exact_shift(value: long, count: long) -> long:
+    """Return ``value << count``, or raise ``OverflowError`` above 64 bits."""
+    if count < 0:
+        raise IllegalArgumentException("negative shift count")
+    if value == 0:
+        return 0
+    if count > 63:
+        raise ArithmeticException("long overflow")
+    places = int(count)
+    made = value << places
+    if (made >> places) != value:
+        raise ArithmeticException("long overflow")
+    return made
+
+
+def mod_pow(base: long, exponent: long, modulus: long) -> long:
+    """Return ``pow(base, exponent, modulus)``, with the sign of ``modulus``."""
+    if modulus == 0:
+        raise IllegalArgumentException("pow() 3rd argument cannot be 0")
+    size = BigInteger.valueOf(modulus).abs()
+    if exponent < 0 and not BigInteger.valueOf(base).gcd(size).equals(BigInteger.ONE):
+        raise IllegalArgumentException(
+            "base is not invertible for the given modulus"
+        )
+    found = BigInteger.valueOf(base).modPow(BigInteger.valueOf(exponent), size)
+    if modulus < 0 and found.signum() != 0:
+        return found.longValue() + modulus
+    return found.longValue()
+
+
+def range_len(start: int, stop: int, step: int) -> int:
+    """Return ``len(range(start, stop, step))``."""
+    if step == 0:
+        raise IllegalArgumentException("range() arg 3 must not be zero")
+    first: long = start
+    last: long = stop
+    width: long = last - first if step > 0 else first - last
+    if width <= 0:
+        return 0
+    size: long = step if step > 0 else -step
+    return int((width - 1) // size + 1)
 
 
 def resolved(value: Object) -> Promise:

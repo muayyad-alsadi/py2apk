@@ -197,15 +197,18 @@ def _assert_checkcast_before_unbox(test: unittest.TestCase, text: str) -> None:
 
 
 def _compile_and_assemble(
-    root: Path,
-    files: dict[str, str],
-    jasmin_jar: Path,
-    java_bin: str,
+    root: Path, files: dict[str, str], jasmin_jar: Path, java_bin: str
 ) -> Path:
+    _compile_files(root, files)
+    return _assemble_project(root, jasmin_jar, java_bin)
+
+
+def _compile_files(
+    root: Path, files: dict[str, str], *, checked_int: bool = False
+) -> None:
+    """Write a project with ``files`` in ``root``, and compile it."""
     source_root = root / "src"
-    classes = root / "classes"
     source_root.mkdir()
-    classes.mkdir()
     for name, text in files.items():
         path = source_root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -215,9 +218,15 @@ def _compile_and_assemble(
     _alias_catalog(database)
     _promise_catalog(database)
     with redirect_stdout(io.StringIO()):
-        status = compile_project(root)
+        status = compile_project(root, checked_int=checked_int)
     if status != 0:
         raise AssertionError("compile_project failed")
+
+
+def _assemble_project(root: Path, jasmin_jar: Path, java_bin: str) -> Path:
+    """Return the directory of the classes of a compiled project."""
+    classes = root / "classes"
+    classes.mkdir()
     for j_path in sorted((root / ".py2apk" / "j").rglob("*.j")):
         assembled = subprocess.run(  # noqa: S603
             [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
@@ -409,6 +418,7 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/Float", "parseFloat", string, "F", 1, "invokestatic"),
         ("java/lang/Double", "parseDouble", string, "D", 1, "invokestatic"),
         ("java/lang/Double", "valueOf", "D", "Ljava/lang/Double;", 1, "invokestatic"),
+        ("java/lang/Long", "valueOf", "J", "Ljava/lang/Long;", 1, "invokestatic"),
         ("java/lang/Math", "abs", "I", "I", 1, "invokestatic"),
         ("java/lang/Math", "min", "II", "I", 1, "invokestatic"),
         ("java/lang/Math", "max", "II", "I", 1, "invokestatic"),

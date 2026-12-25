@@ -619,8 +619,8 @@ class DataclassLoweringTests(unittest.TestCase):
                 "dataclass inheritance is unsupported",
             ),
             (
-                "order_keyword",
-                "from dataclasses import dataclass\n\n@dataclass(order=True)\nclass Bad:\n    a: int\n",
+                "eq_keyword",
+                "from dataclasses import dataclass\n\n@dataclass(eq=False)\nclass Bad:\n    a: int\n",
                 "class decorators and class keywords are unsupported",
             ),
             (
@@ -727,7 +727,7 @@ public class JSONObject {
                 else if (raw.equals("true")) map.put(key, Boolean.TRUE);
                 else if (raw.equals("false")) map.put(key, Boolean.FALSE);
                 else if (raw.contains(".")) map.put(key, Double.valueOf(raw));
-                else map.put(key, Integer.valueOf(raw));
+                else map.put(key, Long.valueOf(raw));
                 i = end + 1;
             }
         }
@@ -735,6 +735,7 @@ public class JSONObject {
     public JSONObject put(String k, boolean v) { map.put(k, v); return this; }
     public JSONObject put(String k, double v) { map.put(k, v); return this; }
     public JSONObject put(String k, int v) { map.put(k, v); return this; }
+    public JSONObject put(String k, long v) { map.put(k, v); return this; }
     public JSONObject put(String k, Object v) {
         if (v == null) map.remove(k); else map.put(k, v);
         return this;
@@ -747,6 +748,7 @@ public class JSONObject {
         return String.valueOf(map.get(k)).equals("null") ? "null" : map.get(k);
     }
     public int getInt(String k) { return ((Number) need(k)).intValue(); }
+    public long getLong(String k) { return ((Number) need(k)).longValue(); }
     public double getDouble(String k) { return ((Number) need(k)).doubleValue(); }
     public boolean getBoolean(String k) { return (Boolean) need(k); }
     public static String quote(String s) {
@@ -1014,6 +1016,63 @@ class JsonValuesLoweringTests(unittest.TestCase):
                 '{"count":null,"title":null,"rate":1.5,"sent":null}',
                 '{"count":2,"title":"a","rate":null,"sent":true}',
                 "No value for count",
+            ],
+        )
+
+
+    def test_jvm_round_trip_of_double_and_long_fields(self) -> None:
+        outputs = _compiled_outputs(
+            "\n".join(
+                (
+                    "import json",
+                    "from dataclasses import dataclass",
+                    "",
+                    "@dataclass",
+                    "class Wide:",
+                    "    price: double",
+                    "    size: long",
+                    "    rate: double | None",
+                    "    seen: long | None",
+                    "    scale: double = 0.1",
+                    "    limit: long = 5000000000",
+                    "    low: double | None = 1.5",
+                    "    high: long | None = 7",
+                    "",
+                    "@dataclass",
+                    "class Six:",
+                    "    a: double",
+                    "    b: double",
+                    "    c: double",
+                    "    d: double",
+                    "    e: double",
+                    "    f: double",
+                    "",
+                    "class Caller:",
+                    "    def wide(self, text: str) -> str:",
+                    "        return json.dumps(Wide.from_json(text))",
+                    "",
+                    "    def six(self, text: str) -> str:",
+                    "        return json.dumps(Six.from_json(text))",
+                    "",
+                )
+            )
+        )
+        printed = self._drive(
+            outputs,
+            "        Caller h = new Caller();",
+            r'        System.out.println(h.wide("{\"price\":0.1,\"size\":9000000000,\"rate\":null,\"seen\":null}"));',
+            r'        System.out.println(h.wide("{\"price\":2,\"size\":1,\"rate\":0.2,\"seen\":3,\"scale\":4.5,\"limit\":6,\"low\":null,\"high\":null}"));',
+            r'        System.out.println(h.six("{\"a\":1.0,\"b\":2.0,\"c\":3.0,\"d\":4.0,\"e\":5.0,\"f\":6.5}"));',
+            r'        try { h.six("{\"a\":1.0}"); throw new AssertionError("missing"); }',
+            r'        catch (RuntimeException e) { System.out.println(e.getMessage()); }',
+        )
+        self.assertEqual(
+            printed,
+            [
+                '{"price":0.1,"size":9000000000,"rate":null,"seen":null,"scale":0.1,"limit":5000000000,"low":1.5,"high":7}',
+                '{"price":2.0,"size":1,"rate":0.2,"seen":3,"scale":4.5,"limit":6,"low":null,"high":null}',
+                '{"a":1.0,"b":2.0,"c":3.0,"d":4.0,"e":5.0,"f":6.5}',
+                "No value for b",
             ],
         )
 

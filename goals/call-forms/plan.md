@@ -42,7 +42,7 @@ Read [facts.md](facts.md) first. Prerequisites `ast-passes` and
       `_parameters` (`infer.py:484`) and `_local_types` (`infer.py:566`)
       to bind `kwonlyargs`, `vararg`, and `kwarg`.
 - [x] **Step 2 (Metadata & name-keyed defaults):** Extend
-      `_MethodSignature` (`types.py:33`) with `vararg`, `kwarg`,
+      `_MethodSignature` (`types.py:59`) with `vararg`, `kwarg`,
       `posonly_count`, and name-keyed defaults (handling `def f(a=1, *, b)`
       across functions, methods, and constructors).
 - [x] **Step 3 (Keyword evaluation order — standalone `fix:` commit):**

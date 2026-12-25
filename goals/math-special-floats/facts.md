@@ -28,10 +28,10 @@ critique):
   has landed); `_bind_math_from_import` is in
   `Py2APK/compiler_j/module.py:1359`.
 - Float/double literals emit in three places:
-  - `_constant` (`Py2APK/compiler_j/base.py:440`, `"F"` via `ldc`)
+  - `_constant` (`Py2APK/compiler_j/base.py:469`, `"F"` via `ldc`)
   - `_expression_as` (`Py2APK/compiler_j/base.py:663`, `"D"` via `ldc2_w`)
   - `_operand` (`Py2APK/compiler_j/expr.py:228`, `"D"` via `ldc2_w`)
-  backed by `_float_text` (`Py2APK/compiler_j/types.py:731`) and
+  backed by `_float_text` (`Py2APK/compiler_j/types.py:764`) and
   `_wide_literal` (`Py2APK/compiler_j/types.py:753`).
 - `float(str)` and `double(str)` lower in `_emit_parse_builtin`
   (`Py2APK/compiler_j/calls.py:1213`); dynamic `float(obj)` uses `to_double`

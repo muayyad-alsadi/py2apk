@@ -196,7 +196,7 @@ def _assert_loop_controls(test: unittest.TestCase) -> None:
     )
     test.assertIn("newarray int", values)
     helper = Path("Py2APK/stdlib/py2apk.py").read_text(encoding="utf-8")
-    test.assertNotIn("return", helper[helper.index("def range") :])
+    test.assertNotIn("return", helper[helper.index("def range(") :])
     with test.assertRaises(JasminCompilerError):
         _compiled_class(
             "\n".join(

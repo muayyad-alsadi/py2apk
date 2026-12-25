@@ -204,7 +204,18 @@ def _is_fused_genexpr(node: ast.GeneratorExp, ctx: Ctx) -> bool:
             and len(node.elt.elts) == 2
         ):
             return True
-    return isinstance(func, ast.Attribute) and func.attr in _FUSED_GENEXPR_METHODS
+    if not isinstance(func, ast.Attribute):
+        return False
+    if func.attr == "update":
+        known, local = _enclosing_context(ctx)
+        return is_type_of(expr_type_of(func.value, known, local), "dict")
+    return func.attr in _FUSED_GENEXPR_METHODS
+
+
+def is_type_of(kind: ast.expr | None, *names: str) -> bool:
+    """Return whether the annotation ``kind`` is one of ``names``, or ``name[T]``."""
+    named = kind.value if isinstance(kind, ast.Subscript) else kind
+    return isinstance(named, ast.Name) and named.id in names
 
 
 def is_genexpr_value(node: ast.AST, ctx: Ctx) -> bool:
@@ -1355,6 +1366,7 @@ def _infer_scope_types_and_returns(
         methods=dict(known.methods),
         records=known.records,
         class_methods=dict(known.class_methods),
+        modules=known.modules,
     )
     scope_types: dict[_Scope, dict[str, ast.expr]] = {}
     for _pass in range(2):

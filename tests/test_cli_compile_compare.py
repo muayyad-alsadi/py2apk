@@ -5,6 +5,7 @@ import unittest
 
 from _compile_helpers import (
     _compiled_class,
+    _compiled_outputs,
 )
 
 from Py2APK.compiler_j import JasminCompilerError
@@ -63,7 +64,7 @@ class SequenceOrderTests(unittest.TestCase):
         source = """
 def use(xs: list[int], ys: list[float], t: tuple[int, ...], o: object) -> None:
     print(xs < [2], xs <= ys, xs > o, [] >= xs)
-    print(t > (), t < tuple(xs), (1, "a") >= (1, 2), [["a"]] < [["b"]])
+    print(t > (), t < tuple([1]), (1, "a") >= (1, 2), [["a"]] < [["b"]])
     print(b"a" < b"b", xs == [])
 """
         found = re.findall(r"py2apk/(set_\w+|same)\(", _compiled_class(source, collections=True))
@@ -84,6 +85,8 @@ def use(xs: list[int], ys: list[float], t: tuple[int, ...], o: object) -> None:
             "a < ['a']",
             "a < {'a': 1}",
             "a < None",
+            "a < tuple([1])",
+            "Plain() < Plain()",
         )
         wanted = "an order needs two numbers, two str, two sets, or two sequences"
         for test in cases:
@@ -93,9 +96,25 @@ def use(xs: list[int], ys: list[float], t: tuple[int, ...], o: object) -> None:
                     self.assertRaisesRegex(JasminCompilerError, wanted),
                 ):
                     _ = _compiled_class(
+                        "class Plain:\n    size: int = 0\n\n\n"
                         f"def run(a: list[int]) -> None:\n    print({text})\n",
                         collections=True,
                     )
+
+    def test_calls_the_order_method_that_a_class_has(self) -> None:
+        source = (
+            "class Size:\n"
+            "    n: int = 0\n"
+            "    def __lt__(self, other: Size) -> bool:\n"
+            "        return self.n < other.n\n"
+            "def run(a: Size, b: Size) -> bool:\n"
+            "    return a < b\n"
+        )
+        files = _compiled_outputs(source, collections=True)
+        self.assertIn("py2apk/set_lt(", files["Host.j"])
+        self.assertIn(".implements py2apk/Ordered", files["Size.j"])
+        plain = _compiled_outputs("class Size:\n    n: int = 0\n", collections=True)
+        self.assertNotIn(".implements", plain["Host.j"])
 
 
 class AliasLoweringTests(unittest.TestCase):

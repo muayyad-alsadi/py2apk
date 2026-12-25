@@ -11,6 +11,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
+from Py2APK.compiler_j.comprehensions import _Run
 from Py2APK.compiler_j.generators import (
     _async_iterator_slice,
     _context_manager_type,
@@ -20,14 +21,15 @@ from Py2APK.compiler_j.generators import (
 )
 from Py2APK.compiler_j.generic import (
     _OBJECT,
-    _array_of,
     _conflict,
     _grown_list,
     _is_empty_container,
     _items_of,
     _map_items,
     _map_type,
+    _mark_of,
     _tuple_items,
+    _tuple_of,
 )
 from Py2APK.compiler_j.indexer import (
     _in_stdlib,
@@ -52,6 +54,7 @@ from Py2APK.compiler_j.runtime import RUNTIME_METHODS
 from Py2APK.compiler_j.types import (
     _ASYNC_ITERATOR_DESCRIPTOR,
     _BOX_METHODS,
+    _BOXED,
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
     _DATACLASS_FIELD_TYPES,
@@ -68,6 +71,7 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _SUPER_INIT_PLACEMENT,
     _TYPE_LABELS,
+    ORDER_METHODS,
     JasminCompilerError,
     LocalType,
     _constant_annotation_descriptor,
@@ -163,14 +167,15 @@ def _optional_fields(node: ast.ClassDef) -> set[str]:
     }
 
 
-def _json_getter(descriptor: str) -> tuple[str, str, bool]:
-    if descriptor == _STRING:
-        return "getString", _STRING, False
-    if descriptor == "I":
-        return "getInt", "I", False
-    if descriptor == "F":
-        return "getDouble", "D", True
-    return "getBoolean", "Z", False
+_JSON_GETTERS = {
+    _STRING: ("getString", _STRING),
+    "I": ("getInt", "I"),
+    "J": ("getLong", "J"),
+    "F": ("getDouble", "D"),
+    "D": ("getDouble", "D"),
+    "Z": ("getBoolean", "Z"),
+}
+"""The method of ``org.json.JSONObject`` that reads each type, and its result."""
 
 
 def _default_clinit_entries(
@@ -261,7 +266,7 @@ class _ModuleBaseMixin(_CompilerBase):
                 )
             elem = self._annotation(node.args.vararg.annotation)
             vararg = (node.args.vararg.arg, elem)
-            params.append(_array_of(elem))
+            params.append(_tuple_of(elem))
             names.append(node.args.vararg.arg)
         kwarg: tuple[str, str] | None = None
         if node.args.kwarg is not None:
@@ -470,6 +475,10 @@ class _ModuleBaseMixin(_CompilerBase):
                     "AsyncIterable.j",
                     _async_interface_class("AsyncIterable", "__aiter__()Lpy2apk/AsyncIterator;"),
                 ),
+                (
+                    "Ordered.j",
+                    _async_interface_class("Ordered", "order_with(ILjava/lang/Object;)I"),
+                ),
             )
         )
 
@@ -579,8 +588,6 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             descriptor: str,
         ) -> None: ...
 
-        def _emit_collection(self, node: ast.expr, receiver: str) -> None: ...
-
     def _container_augmented_assign(self, node: ast.AugAssign) -> bool:
         """Mutate growable ``ArrayList``, ``HashSet``, or ``Map`` in place."""
         read_target = copy.deepcopy(node.target)
@@ -591,7 +598,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         ):
             self._list_augmented_assign(node, read_target)
             return True
-        if target_type == _HASH_SET and self._is_set_update(node):
+        frozen = _mark_of(target_type) == "frozen"
+        if target_type == _HASH_SET and not frozen and self._is_set_update(node):
             self._set_augmented_assign(node, read_target, target_type)
             return True
         if self._is_map(target_type):
@@ -1033,9 +1041,32 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         constants.append(parsed)
 
     def _reject_module_await(self, statement: ast.stmt) -> None:
-        if any(isinstance(child, ast.Await) for child in ast.walk(statement)):
-            node = statement.value if isinstance(statement, ast.Expr) else statement
-            raise self.error(node, "await is only supported inside async def")
+        node = statement.value if isinstance(statement, ast.Expr) else statement
+        for child in ast.walk(statement):
+            if not isinstance(child, ast.Await):
+                continue
+            if not isinstance(child, _Run):
+                raise self.error(node, "await is only supported inside async def")
+            if self._uses_own_code(child):
+                raise self.error(
+                    node,
+                    "asyncio.run at module level cannot run a coroutine of the"
+                    " same module, because the module is not ready; call it in"
+                    " a function",
+                )
+
+    def _uses_own_code(self, node: ast.AST) -> bool:
+        """Return whether ``node`` names a function or a class of this module."""
+        own = {
+            item.name
+            for item in self.tree.body
+            if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        }
+        return any(
+            isinstance(child, ast.Lambda)
+            or (isinstance(child, ast.Name) and child.id in own)
+            for child in ast.walk(node)
+        )
 
     def emit(self) -> str:
         self._math_constants: dict[str, float] = {}
@@ -1559,6 +1590,18 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         )
         self.lines.append(f".super {self.super_internal}")
 
+    def _bind_base(self, node: ast.ClassDef) -> list[str]:
+        """Set the base class, or return the interface that the class names."""
+        if len(node.bases) > 1:
+            raise self.error(node, "multiple base declarations are unsupported")
+        if not node.bases:
+            return []
+        base = self._resolve_type_name(node.bases[0])
+        if base in self._interface_bases(base):
+            return [base]
+        self.super_internal = base
+        return []
+
     def _compile_class(self, node: ast.ClassDef) -> None:
         is_dataclass = _is_dataclass_def(node, self.imports)
         if node.keywords or (node.decorator_list and not is_dataclass):
@@ -1571,16 +1614,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.class_name = node.name
         self.class_internal = "/".join(filter(None, (self.package, node.name)))
 
-        interfaces: list[str] = []
-        if len(node.bases) > 1:
-            raise self.error(node, "multiple base declarations are unsupported")
-        if node.bases:
-            base = self._resolve_type_name(node.bases[0])
-            if base in self._interface_bases(base):
-                interfaces.append(base)
-            else:
-                self.super_internal = base
-
+        interfaces = self._bind_base(node)
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         constants: list[tuple[str, str, ast.expr, bool]] = []
         dc_defaults: dict[str, ast.Constant] = {}
@@ -1628,6 +1662,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 )
 
         self._add_implicit_async_interfaces(interfaces)
+        if self._has_own_order():
+            interfaces.append("py2apk/Ordered")
         self._emit_type_header()
         for interface in interfaces:
             self.lines.append(f".implements {interface}")
@@ -1649,6 +1685,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 self._compile_method(function, constructor=False)
         self._emit_async_aiter_bridge()
         self._emit_object_bridges()
+        self._emit_order_bridge()
 
     def _has_property(self, owner: str, name: str) -> bool:
         seen: set[str] = set()
@@ -1715,6 +1752,59 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.lines.append(f"    {opcode}")
             self.lines.append(".end method")
             self.lines.append("")
+
+    def _has_own_order(self) -> bool:
+        return any(name in self.methods for name in ORDER_METHODS)
+
+    def _emit_order_bridge(self) -> None:
+        """Let ``py2apk`` call ``__lt__`` and the other order methods.
+
+        The result is 1 for true, 0 for false, and 2 for ``NotImplemented``.
+        """
+        if not self._has_own_order():
+            return
+        self.lines.extend(
+            (
+                ".method public order_with(ILjava/lang/Object;)I",
+                "    .limit stack 5",
+                "    .limit locals 3",
+            )
+        )
+        for index, name in enumerate(ORDER_METHODS):
+            method = self._order_method(self.class_internal, name)
+            if method is None or len(method.parameters) != 1:
+                continue
+            if method.result not in {"Z", _BOXED["Z"]}:
+                continue
+            self.lines.extend(
+                (
+                    "    iload_1",
+                    f"    iconst_{index}",
+                    f"    if_icmpne L_next{index}",
+                    *_checked_other(method.parameters[0]),
+                    f"    invokevirtual {self.class_internal}/{name}{method.descriptor}",
+                )
+            )
+            if method.result != "Z":
+                self.lines.extend(
+                    (
+                        "    dup",
+                        "    ifnull L_none",
+                        "    invokevirtual java/lang/Boolean/booleanValue()Z",
+                    )
+                )
+            self.lines.extend(("    ireturn", f"L_next{index}:"))
+        self.lines.extend(
+            (
+                "    aconst_null",
+                "L_none:",
+                "    pop",
+                "    iconst_2",
+                "    ireturn",
+                ".end method",
+                "",
+            )
+        )
 
     def _implicit_async_interfaces(self) -> list[str]:
         interfaces: list[str] = []
@@ -1925,7 +2015,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         optional: set[str],
     ) -> None:
         params = "".join(descriptor for _, descriptor in dc_fields)
-        stack_limit = max(4, len(dc_fields) + 4)
+        words = sum(2 if kind in {"D", "J"} else 1 for _, kind in dc_fields)
+        stack_limit = words + 4
         self.lines.append(
             f".method public static from_json({_STRING})L{self.class_internal};"
         )
@@ -1963,9 +2054,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _emit_json_get(self, name: str, descriptor: str) -> None:
         """Push the value of a key. Java raises an error when it is missing."""
         number = _unboxed(descriptor)
-        getter, result, needs_d2f = _json_getter(number)
+        getter, result = _JSON_GETTERS[number]
         self._emit_json_call(name, getter, result)
-        if needs_d2f:
+        if number == "F":
             self._instruction("d2f")
         _ = self._widen(number, descriptor)
 
@@ -2228,7 +2319,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             empty_tuple = ast.copy_location(
                 ast.Tuple(elts=[], ctx=ast.Load()), node
             )
-            self._emit_as(empty_tuple, _array_of(signature.vararg[1]))
+            self._emit_as(empty_tuple, _tuple_of(signature.vararg[1]))
         if signature.kwarg is not None:
             self._instruction("new java/util/LinkedHashMap")
             self._instruction("dup")
@@ -2284,7 +2375,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             if signature.kwarg is not None and argument.arg == signature.kwarg[0]:
                 local_desc = _map_type(_STRING, signature.kwarg[1])
             elif signature.vararg is not None and argument.arg == signature.vararg[0]:
-                local_desc = _array_of(signature.vararg[1])
+                local_desc = _tuple_of(signature.vararg[1])
             self.locals[argument.arg] = (self.next_local, local_desc)
             self.preview_locals[argument.arg] = local_desc
             self.next_local += 2 if descriptor in {"D", "J"} else 1
@@ -2536,6 +2627,35 @@ _EXECUTOR_HOLDER_JASMIN = """.source py2apk.py
     return
 .end method
 """
+
+
+def _checked_other(parameter: str) -> tuple[str, ...]:
+    """Push ``this`` and the other operand. A wrong type is ``NotImplemented``."""
+    jvm = _jvm_descriptor(parameter)
+    unbox = _NUMBER_VALUES.get(jvm)
+    wanted = unbox[0] if unbox else (jvm if jvm[0] == "[" else _internal_name(jvm))
+    lines = [
+        "    aconst_null",
+        "    aload_2",
+        f"    instanceof {wanted}",
+        "    ifeq L_none",
+        "    pop",
+        "    aload_0",
+        "    aload_2",
+        f"    checkcast {wanted}",
+    ]
+    if unbox:
+        lines.append(f"    invokevirtual {wanted}/{unbox[1]}(){jvm}")
+    return tuple(lines)
+
+
+_NUMBER_VALUES = {
+    "Z": ("java/lang/Boolean", "booleanValue"),
+    "I": ("java/lang/Integer", "intValue"),
+    "J": ("java/lang/Number", "longValue"),
+    "F": ("java/lang/Number", "floatValue"),
+    "D": ("java/lang/Number", "doubleValue"),
+}
 
 
 def _async_interface_class(

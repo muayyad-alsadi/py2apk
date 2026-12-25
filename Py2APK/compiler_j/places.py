@@ -7,7 +7,12 @@ import ast
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.calls import _reject_newer_member
 from Py2APK.compiler_j.comprehensions import _listed
-from Py2APK.compiler_j.generic import _OBJECT, _OBJECT_ARRAY, _tuple_items
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    _OBJECT_ARRAY,
+    _is_tuple,
+    _tuple_items,
+)
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _STRING,
@@ -350,7 +355,8 @@ class _PlacesMixin(_CompilerBase):
             )
         bounds = ast.Slice(_number_node(star), _number_node(-after) if after else None)
         rest = ast.Subscript(held, bounds, ast.Load())
-        return _listed(rest) if self._type_of(held) == _STRING else rest
+        kind = self._type_of(held)
+        return _listed(rest) if kind == _STRING or _is_tuple(kind) else rest
 
     def _check_unpack_length(
         self, held: ast.Name, count: int, node: ast.AST, *, starred: bool = False

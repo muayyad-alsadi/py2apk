@@ -18,6 +18,7 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _UNBOX_METHODS,
     JasminCompilerError,
+    _bare_lines,
     _function_type,
     _immediate_return,
     _jvm_descriptor,
@@ -700,6 +701,8 @@ class _LambdasMixin(_CompilerBase):
 
 _BUILTIN_CALLS = {
     "abs",
+    "all",
+    "any",
     "bool",
     "cast",
     "chr",
@@ -707,7 +710,9 @@ _BUILTIN_CALLS = {
     "double",
     "filter",
     "float",
+    "frozenset",
     "int",
+    "isinstance",
     "iter",
     "len",
     "list",
@@ -715,11 +720,16 @@ _BUILTIN_CALLS = {
     "max",
     "min",
     "next",
+    "ord",
+    "pow",
     "print",
     "range",
+    "repr",
+    "round",
     "set",
     "sorted",
     "str",
+    "sum",
     "tuple",
 }
 
@@ -857,7 +867,7 @@ def _cast_unbox(descriptor: str) -> list[str]:
             f"    invokevirtual {owner}/{name}{signature}",
         ]
     if descriptor.startswith("["):
-        return [f"    checkcast {descriptor}"]
+        return [*_bare_lines(descriptor), f"    checkcast {descriptor}"]
     if descriptor.startswith("L") and descriptor.endswith(";"):
         return [f"    checkcast {descriptor[1:-1]}"]
     raise JasminCompilerError(f"cannot unbox {descriptor}")

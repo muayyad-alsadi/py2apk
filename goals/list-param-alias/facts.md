@@ -29,7 +29,7 @@ critique):
   keywords, `*args`, and fields (reverse aliasing risk on `xs = [0]; m(xs)`).
 - `_normalize_param_type` (`Py2APK/compiler_j/passes/closures.py:29`) strips
   `$grown[T]` back to `list[T]`.
-- `_function_interface` (`Py2APK/cli_compile.py:293`) hashes only parameter
+- `_function_interface` (`Py2APK/cli_compile.py:337`) hashes only parameter
   annotations and return type, not body-derived parameter kinds, so adding
   `xs.append(1)` to a callee body leaves callers stale.
 - `Py2APK/stdlib/bisect.py` (`insort_left`) mutates its list parameter and

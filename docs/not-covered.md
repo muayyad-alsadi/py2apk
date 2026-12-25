@@ -31,8 +31,14 @@ password)`, and a streamed download to a file.
 These forms compile, but the result is not the same. Read this list first.
 
 - An `int` has 32 bits. `n * n` and `2 ** n` with `int` names wrap around, and
-  give no error. Use a place of type `long`, as in `area: long = n * n`. A
-  literal `2 ** 40` is a `long`.
+  give no error. Use a place of type `long`, as in `area: long = n * n`, or
+  compile with `--checked-int` to get an `OverflowError`. A literal `2 ** 40`
+  is a `long`.
+- `--checked-int` does not check arithmetic on an `object`, `sum`, `abs`, and
+  `//`. An `&` with a mask literal of 32 bits or more, and the arithmetic
+  below it, wraps around in 64 bits, because hash functions need that.
+- `OverflowError` and `ZeroDivisionError` are both `ArithmeticException` in
+  Java. So `except ZeroDivisionError` also catches an overflow.
 - An untyped `int` result of more than 64 bits wraps around too.
 - `n in [n]` is `False` when `n` is NaN. CPython finds the same object.
 - A lookup of `-0.0` does not find `0.0` in a `set[float]` or in a dict with
@@ -43,22 +49,17 @@ These forms compile, but the result is not the same. Read this list first.
 - `s |= t` and the other in-place set operators change `s` only when the
   compiler knows that it is a set. For an `object`, `s` gets a new set, and
   another name keeps the old one.
-- `print(d.keys())` prints `{'a'}`, and not `dict_keys(['a'])`.
-- `|`, `&`, `-`, `^`, and `isdisjoint` on `d.items()` are a compile error. Use
-  `d.keys()`, and then read the values.
-- A list and a tuple with equal items are equal. `<` between them gives a
-  result, not a `TypeError`, unless the code shows a list literal and a tuple.
+- The text of a view comes from its static type. In an `object`, `d.keys()`
+  and `d.items()` print as a set, and `d.values()` as a list.
 - `[n] <= [n]` is `False` when `n` is NaN. CPython finds the same object.
 - `list[int] < list[str]` is a compile error, also when one list is empty.
 - `sorted` puts NaN last, and puts a small set before a large one. CPython
   gives a different order when there is a NaN or two sets with no order.
-- `min(d.items())` and `max(d.items())` need a `key`. Without one, use
-  `sorted(d.items())[0]`.
 - A `float` is the Java `float`, with about 7 digits. Write `double` as the
   type when you need more.
 - A name or a field keeps one number type. An `int` that goes to a `float`
   field prints as `2.0`, and `[1, 2.5]` is `[1.0, 2.5]`.
-- A tuple prints with `[` and `]`.
+- `items[0] = 1` on a tuple is not an error, and changes the tuple.
 - `len` of a `str` counts UTF-16 units. An emoji can count as 2.
 - `json.dumps` of a dataclass uses the text form of `org.json`, with no space
   after `:` and `,`.
@@ -124,7 +125,7 @@ keyword call of a function value do not compile.
 ## Expressions and statements
 
 - Stepped slice assignment (`items[::2] = [1]`), `slice()`, and `a[1, 2]`.
-- `frozenset` and `bytearray`.
+- `bytearray`.
 - A `yield` that receives a sent value, `yield` in a `lambda`, `yield`
   inside a `finally` block (in generators, async generators, and
   `@contextmanager` functions), and `yield from` in an `async def`,
@@ -173,7 +174,7 @@ can differ from CPython.
 
 ## Builtins and modules
 
-- `open`, `pow`, `frozenset`, `bytearray`, `memoryview`, `input`,
+- `open`, `bytearray`, `memoryview`, `input`, `hash`,
   `getattr`, `setattr`, `type`, and `super` other than `super().name(...)`.
 - `enumerate` as a value. It compiles in a `for` and in a comprehension with
   two names.
@@ -299,16 +300,16 @@ class Temperature:
     @value.deleter
     def value(self) -> None: ...
 
-@dataclass(order=True)
+@dataclass(eq=False)
 class User:
     name: str
 ```
 
 - Two base classes, a nested class with members, and a decorator other than
-  `@property`, `@<name>.setter`, `@staticmethod`, `@contextmanager`, and
-  `@dataclass`.
+  `@property`, `@<name>.setter`, `@staticmethod`, `@contextmanager`,
+  `@total_ordering`, and `@dataclass`.
 - Property `@<name>.deleter`.
-- `@dataclass` with `order`, `eq`, `init`, or `repr`, and a dataclass with a
+- `@dataclass` with `eq`, `init`, or `repr`, and a dataclass with a
   base dataclass. `frozen` and `slots` compile, but only the type checker
   stops a change of a frozen object.
 - Runtime annotations and a generic `Signature`. Retrofit needs them for
@@ -341,7 +342,7 @@ if two functions bind the same local alias to different targets, the
 later binding wins. A project file of the same
 name wins. The host `.py` is used only when neither of those exists.
 `*args` does not compile, so those modules are the subset that
-does. `json` reads and writes `dict`, `list`, text, numbers, `bool`, and
+does. `functools` has only `total_ordering`. `json` reads and writes `dict`, `list`, text, numbers, `bool`, and
 `None`. A dataclass with a list field or with another dataclass does not go
 to JSON. `heapq`, `difflib`, `argparse`, and
 `pprint` are not bundled. `aiohttp` is not bundled.

@@ -43,7 +43,10 @@ def main(args: list[str]) -> None:
 - `if page:` works for each object. It uses `__bool__`, then `__len__`. An
   object without them is true when it is not `None`.
 - `items[-1]` counts from the end, for a list, a tuple, a `str`, and `bytes`.
-- `==` compares lists, dicts, sets, tuples, and dataclasses by value.
+- `==` compares lists, dicts, sets, tuples, and dataclasses by value. A list
+  and a tuple are never equal.
+- A tuple is a value: it can be a key of a dict or an item of a set, and it
+  prints as `('b', 2)`.
 - Numbers compare by exact value, also in an `object`, in `T | None`, in a
   container, and as a key: `1 == 1.0 == True`, `[1] == [1.0]`,
   `{1: "a"}[1.0]`, and `{1, 1.0}` has one item in a `set[object]`.
@@ -57,15 +60,28 @@ def main(args: list[str]) -> None:
   `__eq__`, `__hash__`, `__len__`, `__bool__`, `__getitem__`, `__setitem__`,
   `__contains__`, and `__iter__` work as in Python. Assigning to a read-only
   `@property` raises a compile error.
+- `__lt__`, `__le__`, `__gt__`, and `__ge__` work with the operators, and with
+  `sorted`, `min`, and `max`. When `a.__lt__(b)` is absent or returns
+  `NotImplemented`, Python and Py2APK call `b.__gt__(a)`.
+  `functools.total_ordering` and `@dataclass(order=True)` add the other
+  methods.
 - Sets support `|`, `&`, `-`, `^`, in-place `|=`, `&=`, `-=`, `^=`, and
   `pop`, `union`, `intersection`, `difference`, `symmetric_difference`,
   `issubset`, `issuperset`, `isdisjoint`, `update`, `intersection_update`,
   `difference_update`, and `symmetric_difference_update`. The methods accept
-  any iterable. The operators need a set or `d.keys()` on each side.
+  any iterable. The operators need a set or a dict view on each side.
+- `union`, `intersection`, `difference`, and their `_update` forms accept any
+  number of iterables: `s.union(a, b)`.
+- `frozenset(items)` makes a set that has no `add` and no other change. It
+  equals a set with the same items, and it can be a key.
+- `d.update(b=2)`, `d.update(pairs)`, `dict.fromkeys(keys, value)`, and
+  `d.setdefault(key)` compile. `None` can be an item, a key, or a value.
 - `|` and `^` on two item types give a `set[object]`: `{1} | {"a"}`.
 - `d.keys()` is a live view. It supports `|`, `&`, `-`, `^` with any iterable
   on the other side, and `isdisjoint`. The result is a new set. So
-  `s |= d.keys()` gives `s` a new set, as in Python.
+  `s |= d.keys()` gives `s` a new set, as in Python. `d.items()` has the same
+  operators, and its items are tuples. A view prints as in Python:
+  `dict_keys(['a'])`.
 - `(key, value) in d.items()`, and `sorted` and `",".join` on `d.keys()` and
   `d.values()`. `in d.items()` reads each pair, so `d.get(key) == value` is
   faster in a big dict.
@@ -144,7 +160,9 @@ serializes a basic `@dataclass` via `org.json.JSONObject`, with
 optional `indent: int`. Each other value goes to the packaged `json` module.
 A field can also be a list, a dict, or another class, with
 `field(default_factory=list)`. Such a class has no `from_json`.
-`__post_init__` runs at the end of the constructor.
+`__post_init__` runs at the end of the constructor. With `order=True`, `<`,
+`<=`, `>`, and `>=` compare the fields as a tuple, and only with an object of
+the same class.
 
 The Python spelling of these calls compiles too, and a type checker knows
 it. `json.dumps(asdict(letter))` is `json.dumps(letter)`, and
@@ -187,9 +205,25 @@ only when the loop ends without `break`. `a + b`, `a - b`, `a * b`,
 compiles too. `a, b = b, a + b` evaluates the right side first.
 
 `**` and `<<` on literals have the type of the result. `2 ** 3` is an `int`,
-and `2 ** 40` is a `long`. A result of more than 64 bits is a compile error.
-In a place that holds a `long`, int arithmetic runs in 64 bits, so
-`area: long = width * height` does not wrap around.
+and `2 ** 40` is a `long`. A literal or a constant result of more than 64 bits
+is a compile error. In a place that holds a `long`, int arithmetic runs in 64
+bits, so `area: long = width * height` does not wrap around. In a place that
+holds a `float` or a `double`, `2 ** n` is a real number, so a negative `n`
+works. `pow(a, b)` is `a ** b`, and `pow(a, b, m)` gives the power modulo `m`.
+
+An `&` with a mask literal of 32 bits or more computes its left side in
+`long`. So a hash function gives the number of CPython:
+
+```python
+value = (value * 31 + ord(mark)) & 0xFFFFFFFF
+```
+
+`py2apk compile --checked-int` and `py2apk build --checked-int` raise
+`OverflowError` when `+`, `-`, `*`, `**`, `<<`, or a unary `-` on an `int` or a
+`long` does not fit. Without the option, the result wraps around. The option
+is not the default, because a loop of 100 million additions was 24% slower
+with it on a desktop JVM. [Python that does not compile](not-covered.md) lists
+what it does not check.
 
 `|`, `&`, `^`, `~`, `<<`, and `>>` compile on `int`.
 
@@ -267,6 +301,13 @@ are `int`, `bool`, `float`, `str`, and `bytes` (including unary `-` on
 (`mod.NAME`), and `from mod import NAME` (including `as` aliases) emit
 `getstatic`.
 
+A module-level name can also get the result of a call, such as
+`FIRST = STOCK.pop("a")` or `SIZE: int = asyncio.run(measure())`. The call runs
+one time, in `<clinit>`, in the order of the file. A coroutine of the same
+module is a compile error there: its thread waits for the class, and the class
+waits for the thread. Put the coroutine in another module, or call
+`asyncio.run` in a function.
+
 A list or dict with one element type keeps that type. With more types, its
 items are `object`. A constant list that is created and used on the same line is an array. Nothing is stored, so there is
 no `ArrayList` and no `toArray`.
@@ -300,7 +341,12 @@ that does not take an array, saved on a field, or captured by a
 `{"a": 1}` is a `LinkedHashMap`. Keys share one type and values share
 one type. `put` returns the previous value, and the literal discards
 it. `HashMap` would drop insertion order, so the literal does not use
-it. A same-type tuple is an array, the same as a list literal.
+it. A tuple is an array, the same as a list literal, while it stays in a name,
+a field, a parameter, or a result. So unpacking a tuple makes no new object.
+Where a tuple becomes an `object`, a key, or an item of a list, a set, or a
+dict, the compiler puts the array in a `py2apk.Tuple`, which has `equals`,
+`hashCode`, and the text of Python. So `[(1, 2)]` is a `py2apk.Tuple[]`. A Java
+method that takes an `int[][]` needs `[[1, 2]]`.
 `{"a", "b"}` is a `HashSet`. Elements share one type, and each one is
 `add`. A primitive element is boxed. `len` and an `if` test use
 `size`. A set is not an array. `bytes` and `b"..."` literals compile to
@@ -321,7 +367,7 @@ Slices compose directly with `.decode(...)`.
 `bool`, `str`, `None`, and Java objects), and multi-argument
 `print(a, b, ...)` lower to `java.lang.System.out` (`PrintStream.print`
 and `PrintStream.println`). `sep=`, `end=`, and `print(*items)` work. `bool`,
-`None`, lists, and dicts print as in Python.
+`None`, lists, tuples, sets, dicts, and dict views print as in Python.
 
 `import` and `from ... import` statements inside module functions and
 class methods (including constructors, generators, `@contextmanager`
@@ -842,9 +888,11 @@ print([1, 2] < [1, 3], (1, "a") < (1, "b"), b"\x80" > b"\x7f", [] < [1])
 code points, so an emoji comes after `"\uffff"`. Sets, sequences, and
 `object` values use `py2apk.set_lt`, `set_le`, `set_gt`, or `set_ge`, and
 these call `py2apk.order`. It returns 2 when there is no order, for NaN or
-for two sets, and then all four operators are `False`. A list literal beside
-a tuple literal, or a list beside a number, is a compile error. An `object`
-with no order raises `TypeError`.
+for two sets, and then all four operators are `False`. A list beside a tuple,
+or a list beside a number, is a compile error. An `object` with no order
+raises `TypeError`, and so does a list beside a tuple when both are `object`.
+A class with an order method implements `py2apk.Ordered`, so `order` calls the
+method with no reflection.
 
 `x == 1` and `1 == x` both push the constant first. `name == "a"` and
 `"a" == name` are both
@@ -1292,8 +1340,8 @@ async def sizes(hosts: list[str]) -> list[int]:
     return [len(page) for page in pages]
 ```
 
-`gather` keeps the order and the types. Two results with different types give
-a tuple. `asyncio.run(main())` waits for the result in a function that is not
+`gather` gives a list. It keeps the order and the types, also for two results
+with different types. `asyncio.run(main())` waits for the result in a function that is not
 `async`. Do not call it on the UI thread. TLS checks the certificate and the
 host name, and it needs Android 7.0 (API 24). The `weather_builtin` template
 is a full example.
@@ -1409,8 +1457,10 @@ parameter type comes from the sequence. `sorted` also takes `key` and
 
 The items, and the results of `key`, are numbers, `str`, `bool`, lists,
 tuples, `bytes`, sets, or `object` values: `sorted(d.items())` and
-`sorted(words, key=lambda w: (-len(w), w))`. `list.sort`, `min`, and `max`
-use the same order. A plain ascending sort of `int`, `long`, or `bool` calls
+`sorted(words, key=lambda w: (-len(w), w))`. An object of a class with
+`__lt__` works too. `list.sort`, `min`, and `max`
+use the same order. `min` and `max` accept `default=` for an empty sequence.
+A plain ascending sort of `int`, `long`, or `bool` calls
 `Collections.sort(List)`. The other plain sorts call `py2apk.sort_items`.
 With `key` or `reverse`, the compiler builds `Owner$cmp$N`, which implements
 `Comparator`, and swaps the two `compare` arguments when `reverse` is true.

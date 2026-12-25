@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,9 +17,9 @@ from Py2APK.compiler_j.generators import (
     _iterator_slice,
 )
 from Py2APK.compiler_j.generic import (
-    _array_of,
     _container_type,
     _map_type,
+    _tuple_of,
     _Typed,
 )
 from Py2APK.compiler_j.infer import (
@@ -51,7 +53,6 @@ from Py2APK.compiler_j.types import (
     _constant_annotation_descriptor,
     _dataclass_default_message,
     _DefaultField,
-    _DefaultValueError,
     _descriptor,
     _field_default,
     _function_type,
@@ -60,6 +61,7 @@ from Py2APK.compiler_j.types import (
     _is_promise_ref,
     _MethodSignature,
     _module_constant_literal,
+    _NodeError,
     _optional_descriptor,
     _optional_member,
     _package_for,
@@ -94,17 +96,18 @@ def index_project_types(
     """Read class bases, constructors, and methods from the project sources."""
     found: dict[str, LocalType] = {}
     sources = sorted(source_root.rglob("*.py")) if source_root.is_dir() else []
-    parsed = [
-        _parse_source_for_index(source)
-        for source in list(extra_sources or []) + sources
-    ]
+    parsed: list[_ParsedSource] = []
+    for source in list(extra_sources or []) + sources:
+        with _errors_of(source):
+            parsed.append(_parse_source_for_index(source))
     modules = [
         (item.module_internal, item.tree, item.imports, item.class_package)
         for item in parsed
     ]
     compute_promoted_list_params(modules, catalog=catalog)
     for item in parsed:
-        _index_source_checked(item, found)
+        with _errors_of(item.source):
+            _index_parsed_source(item, found)
     for local in found.values():
         for name in local.inferred & set(local.fields):
             if _base_has_field(local, name, found):
@@ -112,13 +115,20 @@ def index_project_types(
     return found
 
 
-def _index_source_checked(
-    item: _ParsedSource, found: dict[str, LocalType]
-) -> None:
+@contextmanager
+def _errors_of(source: Path) -> Generator[None]:
+    """Name ``source`` in each error of the block, in the text and as ``source``."""
     try:
-        _index_parsed_source(item, found)
-    except _DefaultValueError as exc:
-        raise exc.located(item.source) from exc
+        yield
+    except SyntaxError as exc:
+        text = f"{source}:{exc.lineno or '?'}: invalid syntax: {exc.msg}"
+        raise JasminCompilerError(text).of(source) from exc
+    except _NodeError as exc:
+        raise exc.located(source).of(source) from exc
+    except JasminCompilerError as exc:
+        text = str(exc)
+        located = text if text.startswith(f"{source}:") else f"{source}: {text}"
+        raise JasminCompilerError(located).of(source) from exc
 
 
 def _base_has_field(
@@ -302,7 +312,7 @@ def _index_callable_params(
             item.args.vararg.annotation, imports, internal, class_name
         )
         vararg = (item.args.vararg.arg, elem)
-        params.append(_array_of(elem))
+        params.append(_tuple_of(elem))
         names.append(item.args.vararg.arg)
     kwarg: tuple[str, str] | None = None
     if item.args.kwarg is not None and item.args.kwarg.annotation is not None:
@@ -787,7 +797,7 @@ def _index_class_field(
     if item.value is not None:
         default = _field_default(item, descriptor)
         if default is None:
-            raise _DefaultValueError(
+            raise _NodeError(
                 item.value, _dataclass_default_message(item.target.id)
             )
         constructor_defaults[item.target.id] = default
@@ -899,32 +909,31 @@ def _type_from_expr(
         return "V"
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         parsed = _parsed_annotation(node.value)
-        return _type_from_expr(parsed, imports, class_internal, class_name)
+        try:
+            return _type_from_expr(parsed, imports, class_internal, class_name)
+        except _NodeError as exc:
+            raise _NodeError(node, exc.reason) from exc
     if isinstance(node, ast.Name) and node.id in _BUILTIN_TYPES:
         return _BUILTIN_TYPES[node.id]
     if isinstance(node, ast.Name) and imports.get(node.id) in {
         _PY2APK_ASYNC_ITERATOR,
         _PY2APK_ASYNC_ITERABLE,
     }:
-        raise JasminCompilerError(
-            "AsyncIterator and AsyncIterable require a type argument"
+        raise _NodeError(
+            node, "AsyncIterator and AsyncIterable require a type argument"
         )
     optional = _optional_member(node)
     if optional is not None:
         return _optional_descriptor(
             _type_from_expr(optional, imports, class_internal, class_name)
         )
-    known = isinstance(node, ast.Name) and node.id in imports
-    container = (
-        None
-        if known
-        else _container_type(
+    if not isinstance(node, ast.Name) or node.id not in imports:
+        container = _container_type(
             node,
             lambda part: _type_from_expr(part, imports, class_internal, class_name),
         )
-    )
-    if container is not None:
-        return container
+        if container is not None:
+            return container
     named = _named_subscript_type(node, imports, class_internal, class_name)
     if named is not None:
         return named
@@ -933,7 +942,7 @@ def _type_from_expr(
             return _descriptor(class_internal)
         imported = imports.get(node.id) or BUILTIN_CLASSES.get(node.id)
         if imported is None:
-            raise JasminCompilerError(f"unknown type {node.id!r}")
+            raise _NodeError(node, f"unknown type {node.id!r}")
         return _descriptor(imported)
     if isinstance(node, ast.Attribute):
         dotted = imports.get(ast.unparse(node))
@@ -946,7 +955,7 @@ def _type_from_expr(
         return _descriptor(
             f"{_internal_name(_type_from_expr(node.value, imports, class_internal, class_name))}${node.attr}"
         )
-    raise JasminCompilerError(f"unsupported annotation {type(node).__name__}")
+    raise _NodeError(node, f"unsupported annotation {type(node).__name__}")
 
 
 def _collect_type_alias(statement: ast.ImportFrom, imports: dict[str, str]) -> None:
@@ -986,20 +995,20 @@ def _named_subscript_type(
         and node.value.id not in imports
     ):
         if isinstance(node.slice, ast.Tuple):
-            raise JasminCompilerError("type accepts one type argument")
+            raise _NodeError(node, "type accepts one type argument")
         _ = _type_from_expr(node.slice, imports, class_internal, class_name)
         return _descriptor("java/lang/Class")
     if _is_promise_ref(node.value, imports):
         if isinstance(node.slice, ast.Tuple):
-            raise JasminCompilerError("Promise accepts one type argument")
+            raise _NodeError(node, "Promise accepts one type argument")
         return _promise_type(
             _type_from_expr(node.slice, imports, class_internal, class_name)
         )
     interface = _async_interface_ref(node.value, imports)
     if interface is not None:
         if isinstance(node.slice, ast.Tuple):
-            raise JasminCompilerError(
-                "async iterator annotations accept one type argument"
+            raise _NodeError(
+                node, "async iterator annotations accept one type argument"
             )
         _ = _type_from_expr(node.slice, imports, class_internal, class_name)
         return _descriptor(interface)

@@ -23,7 +23,7 @@
   only. Running full `lower()` there creates a cycle with `project`,
   changes ~20 stdlib types, doubles indexing time (0.77 s -> 1.45 s),
   and leaks internal `$glob_*` names into the index.
-- `_MethodSignature` (`Py2APK/compiler_j/types.py:33`) holds
+- `_MethodSignature` (`Py2APK/compiler_j/types.py:59`) holds
   `parameters`, names, and `parameter_defaults`:
   - `_parameter_default_map` (`Py2APK/compiler_j/types.py:217`)
   - `_module_constant_literal` (`Py2APK/compiler_j/types.py:278`, not

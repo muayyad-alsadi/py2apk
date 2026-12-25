@@ -15,6 +15,7 @@ from Py2APK.compiler_j.generic import (
     _array_of,
     _container_type,
     _is_empty_container,
+    _is_tuple,
     _items_of,
     _tuple_items,
     _Typed,
@@ -30,6 +31,13 @@ _SUPER_INIT_PLACEMENT = (
 
 class JasminCompilerError(Exception):
     """Raised when source cannot be represented by the supported JVM subset."""
+
+    source: Path | None = None
+
+    def of(self, source: Path) -> JasminCompilerError:
+        """Record the file that has the error."""
+        self.source = source
+        return self
 
 
 @dataclass(frozen=True)
@@ -121,7 +129,10 @@ _DATACLASS_MODULE = "dataclasses"
 
 _DATACLASS_DECORATOR = "dataclasses/dataclass"
 
-_DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "F", "D", "Z"})
+ORDER_METHODS = ("__lt__", "__le__", "__gt__", "__ge__")
+"""The order methods. The position of a name is its number in ``py2apk/Ordered``."""
+
+_DATACLASS_FIELD_TYPES = frozenset({_STRING, "I", "J", "F", "D", "Z"})
 
 _MODULE_CONSTANT_TYPES = frozenset({_STRING, "I", "J", "F", "D", "Z", "[B"})
 
@@ -137,9 +148,10 @@ def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
         return False
     decorator = node.decorator_list[0]
     if isinstance(decorator, ast.Call):
-        # ``ty`` checks ``frozen``, and each Java object has slots.
+        # ``ty`` checks ``frozen``, and each Java object has slots. ``infer``
+        # writes the methods of ``order``.
         names = {keyword.arg for keyword in decorator.keywords}
-        if decorator.args or not names <= {"frozen", "slots"}:
+        if decorator.args or not names <= {"frozen", "order", "slots"}:
             return False
         decorator = decorator.func
     if isinstance(decorator, ast.Name):
@@ -172,8 +184,8 @@ _NAMED_DEFAULT_TYPES: dict[str, tuple[type, str]] = {
 }
 
 
-class _DefaultValueError(JasminCompilerError):
-    """A parameter default the compiler cannot record, with its AST node."""
+class _NodeError(JasminCompilerError):
+    """An error with the AST node of its line, for code that has no source path."""
 
     def __init__(self, node: ast.AST, reason: str) -> None:
         super().__init__(reason)
@@ -216,7 +228,7 @@ def _default_literal(
     """
     if descriptor == "Ljava/lang/Object;" and isinstance(value, ast.Constant):
         return value, None
-    if descriptor != "J" and descriptor not in _DATACLASS_FIELD_TYPES:
+    if descriptor not in _DATACLASS_FIELD_TYPES:
         return None, f"unsupported default parameter type {descriptor}"
     literal = value
     negate = False
@@ -383,7 +395,7 @@ def _parameter_defaults(
         function.args, has_self=has_self
     )
     if self_default is not None:
-        raise _DefaultValueError(
+        raise _NodeError(
             self_default, "default value on 'self' is unsupported"
         )
     if not pairs:
@@ -406,7 +418,7 @@ def _parameter_defaults(
                 candidate, argument.annotation, descriptor
             )
             if matched is None:
-                raise _DefaultValueError(
+                raise _NodeError(
                     expr, f"default for parameter {argument.arg!r}: {reason}"
                 )
             defaults[argument.arg] = matched
@@ -425,7 +437,7 @@ def _parameter_defaults(
             continue
         constant, reason = _default_literal(candidate, _unboxed(descriptor))
         if constant is None:
-            raise _DefaultValueError(
+            raise _NodeError(
                 expr, f"default for parameter {argument.arg!r}: {reason}"
             )
         defaults[argument.arg] = constant
@@ -612,6 +624,12 @@ _UNBOX_METHODS = {
     "J": ("java/lang/Long", "longValue", "()J"),
 }
 
+
+def _boxes(descriptor: str) -> bool:
+    """Return whether a value changes when it becomes an ``object``."""
+    return descriptor in _BOX_METHODS or _is_tuple(descriptor)
+
+
 _BOXED = {kind: f"L{owner};" for kind, (owner, _name) in _BOX_METHODS.items()}
 _UNBOXED = {boxed: kind for kind, boxed in _BOXED.items()}
 
@@ -751,6 +769,19 @@ def _float_text(value: float) -> str:
         )
     text = repr(value)
     return text if "." in text else text.replace("e", ".0e")
+
+
+@dataclass(frozen=True)
+class Target:
+    """What a project asks of the compiler.
+
+    ``min_api`` is the project ``minSdkVersion``; ``None`` disables the check.
+    With ``checked_int``, an ``int`` or a ``long`` that overflows raises
+    ``OverflowError``.
+    """
+
+    min_api: int | None = None
+    checked_int: bool = False
 
 
 def _fits_int(value: int) -> bool:
@@ -1422,6 +1453,14 @@ def _yielded_type(node: ast.Subscript) -> ast.expr | None:
 
 def _static_matches(signature: _MethodSignature, static: bool) -> bool:
     return (signature.opcode == "invokestatic") == static
+
+
+def _bare_lines(descriptor: str) -> list[str]:
+    """Return the code that gets the array of the tuple on the stack."""
+    if not _is_tuple(descriptor):
+        return []
+    call = "bare(Ljava/lang/Object;)Ljava/lang/Object;"
+    return [f"    invokestatic py2apk/{call}"]
 
 
 def _descriptor(internal_name: str) -> str:

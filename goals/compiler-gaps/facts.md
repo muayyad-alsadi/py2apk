@@ -120,3 +120,4 @@ the tuple of part 6.
 
 ## Git Pin Points
 - goal created: `7931c01`
+- goal claimed: `9fbc834`

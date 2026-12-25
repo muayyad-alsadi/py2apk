@@ -8,7 +8,16 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase
-from Py2APK.compiler_j.generic import _OBJECT, _array_of, _is_empty_container
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    _OBJECT_ARRAY,
+    _array_of,
+    _fixed_tuple,
+    _is_empty_container,
+    _is_tuple,
+    _tuple_items,
+    _tuple_of,
+)
 from Py2APK.compiler_j.types import (
     _BOXED,
     _LOCALE,
@@ -26,6 +35,7 @@ from Py2APK.compiler_j.types import (
     _literal_int,
     _negated_literal,
     _Number,
+    _numeric,
     _parse_format_spec,
     _parse_percent_template,
     _plan_format_spec,
@@ -35,7 +45,14 @@ from Py2APK.compiler_j.types import (
     _wider_number,
 )
 
-_OBJECT_ARRAY = "[Ljava/lang/Object;"
+
+def _boxed_beside_none(left: str, right: str) -> str | None:
+    """Return the box of a number that is beside ``None``."""
+    if "null" not in {left, right}:
+        return None
+    return _BOXED.get(right if left == "null" else left)
+
+
 _FMT_STR_SIG = (
     "invokestatic py2apk/fmt_str"
     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/String;"
@@ -117,6 +134,33 @@ _UNTYPED_OPERATORS: dict[type[ast.operator], str] = {
 """The operators that ``py2apk.operate`` runs on values with no type."""
 
 
+_EXACT_METHODS: dict[type[ast.operator], str] = {
+    ast.Add: "addExact",
+    ast.Sub: "subtractExact",
+    ast.Mult: "multiplyExact",
+}
+"""The methods of ``java.lang.Math`` that raise ``OverflowError``."""
+
+_THROUGH_LONG: dict[type[ast.operator], tuple[str, str]] = {
+    ast.Pow: ("int_pow", "exact_pow"),
+    ast.LShift: ("exact_shift", "exact_shift"),
+}
+"""The plain and the exact helper of an operator that ``py2apk`` runs."""
+
+_LOW_BITS = ast.Add | ast.Sub | ast.Mult | ast.BitAnd | ast.BitOr | ast.BitXor
+
+
+def _low_bit_parts(node: ast.expr) -> list[ast.expr]:
+    """Return the operands whose low bits alone give the low bits of ``node``."""
+    if isinstance(node, ast.UnaryOp):
+        return [node.operand]
+    if not isinstance(node, ast.BinOp):
+        return []
+    if isinstance(node.op, _LOW_BITS):
+        return [node.left, node.right]
+    return [node.left] if isinstance(node.op, ast.LShift | ast.Pow) else []
+
+
 def _times_minus_one(node: ast.UnaryOp) -> ast.BinOp:
     minus = ast.copy_location(ast.Constant(-1), node)
     return ast.copy_location(ast.BinOp(node.operand, ast.Mult(), minus), node)
@@ -173,8 +217,31 @@ class _ExprMixin(_CompilerBase):
         actual = _arithmetic_kind(self._number(node.operand))
         if actual is None:
             raise self.error(node, "unary minus needs a number")
-        self._instruction(f"{actual.lower().replace('j', 'l')}neg")
+        self._emit_negate(node, actual)
         return actual
+
+    def _emit_negate(self, node: ast.UnaryOp, kind: str) -> None:
+        if self._is_exact(node, kind):
+            self._instruction(f"invokestatic java/lang/Math/negateExact({kind}){kind}")
+            return
+        self._instruction(f"{kind.lower().replace('j', 'l')}neg")
+
+    def _is_exact(self, node: ast.expr, kind: str) -> bool:
+        """Return whether an overflow of ``node`` raises ``OverflowError``."""
+        if not self.checked_int or kind not in {"I", "J"}:
+            return False
+        return id(node) not in self.masked
+
+    def _mark_masked(self, node: ast.BinOp) -> None:
+        """Let the operands of ``x & 0xFF`` wrap around. The mask drops the rest."""
+        masks = [_literal_int(node.left), _literal_int(node.right)]
+        if not any(mask is not None and mask >= 0 for mask in masks):
+            return
+        parts = _low_bit_parts(node)
+        while parts:
+            part = parts.pop()
+            self.masked[id(part)] = part
+            parts.extend(_low_bit_parts(part))
 
     def _unary_minus_type(self, node: ast.UnaryOp) -> str:
         literal = _negated_literal(node)
@@ -258,6 +325,8 @@ class _ExprMixin(_CompilerBase):
             return
         if wanted == "J" and self._long_arithmetic(node):
             return
+        if self._float_power(node, wanted):
+            return
         if wanted in {"F", "D"}:
             const = _negated_literal(node) or node
             if (
@@ -274,6 +343,20 @@ class _ExprMixin(_CompilerBase):
             raise self.error(node, "arithmetic needs int or float")
         _ = self._widen(kind, wanted)
 
+    def _float_power(self, node: ast.expr, wanted: str) -> bool:
+        """Compute an int power as a float, when the exponent can be negative.
+
+        Return ``False``, and emit nothing, when ``node`` is something else.
+        """
+        if wanted not in {"F", "D"} or not isinstance(node, ast.BinOp):
+            return False
+        if not isinstance(node.op, ast.Pow) or _literal_int(node.right) is not None:
+            return False
+        if self._type_of(node) not in {"I", "J"}:
+            return False
+        self._emit_power(node, wanted)
+        return True
+
     def _long_arithmetic(self, node: ast.expr) -> bool:
         """Compute int arithmetic in 64 bits, for a place that holds a ``long``.
 
@@ -288,7 +371,7 @@ class _ExprMixin(_CompilerBase):
             return True
         self._operand(node.operand, "J")
         if isinstance(node.op, ast.USub):
-            self._instruction("lneg")
+            self._emit_negate(node, "J")
         if isinstance(node.op, ast.Invert):
             self._instruction("ldc2_w -1")
             self._instruction("lxor")
@@ -298,7 +381,10 @@ class _ExprMixin(_CompilerBase):
         """Emit the operation ``node``, which gives a ``kind``."""
         letter = kind.lower().replace("j", "l").replace("z", "i")
         shift = isinstance(node.op, ast.LShift | ast.RShift)
-        if isinstance(node.op, ast.Pow):
+        exact = self._is_exact(node, kind)
+        if isinstance(node.op, ast.BitAnd):
+            self._mark_masked(node)
+        if isinstance(node.op, ast.Pow) or (exact and isinstance(node.op, ast.LShift)):
             self._emit_power(node, kind)
             return kind
         if isinstance(node.op, ast.Mod) and kind in {"F", "D"}:
@@ -312,6 +398,10 @@ class _ExprMixin(_CompilerBase):
             self._emit_whole_floor(node, kind)
             return kind
         self._operand(node.right, "I" if shift else kind)
+        method = _EXACT_METHODS.get(type(node.op)) if exact else None
+        if method is not None:
+            self._instruction(f"invokestatic java/lang/Math/{method}({kind}{kind}){kind}")
+            return kind
         name = _ARITHMETIC.get(type(node.op)) or _BIT_OPCODES[type(node.op)]
         self._instruction(f"{letter}{name}")
         return kind
@@ -367,9 +457,12 @@ class _ExprMixin(_CompilerBase):
         if kind in {"I", "J"}:
             self._operand(node.left, "J")
             self._operand(node.right, "J")
-            self._instruction("invokestatic py2apk/int_pow(JJ)J")
+            exact = self._is_exact(node, kind)
+            name = _THROUGH_LONG[type(node.op)][exact]
+            self._instruction(f"invokestatic py2apk/{name}(JJ)J")
             if kind == "I":
-                self._instruction("l2i")
+                narrow = "invokestatic java/lang/Math/toIntExact(J)I"
+                self._instruction(narrow if exact else "l2i")
             return
         self._operand(node.left, "D")
         self._operand(node.right, "D")
@@ -500,7 +593,32 @@ class _ExprMixin(_CompilerBase):
             return body
         return self._common_type(node, body, self._type_of(node.orelse))
 
+    def _common_item(self, node: ast.AST, left: str, right: str) -> str:
+        """Return one type for an item of two tuples. ``1`` stays an ``int``."""
+        if left != right and _numeric(left) and _numeric(right):
+            return _OBJECT
+        try:
+            return self._common_type(node, left, right)
+        except JasminCompilerError:
+            return _OBJECT
+
+    def _common_sequence(self, node: ast.AST, left: str, right: str) -> str | None:
+        """Return the type of two different tuples, or of a tuple and a list."""
+        if _is_tuple(left) != _is_tuple(right):
+            kinds = (self._sequence_element(left), self._sequence_element(right))
+            return None if None in kinds else _OBJECT
+        first, second = _tuple_items(left), _tuple_items(right)
+        if left != right or left != _OBJECT_ARRAY or first == second:
+            return None
+        if first is None or second is None or len(first) != len(second):
+            return _tuple_of(_OBJECT)
+        pairs = zip(first, second, strict=True)
+        return _fixed_tuple(tuple(self._common_item(node, *pair) for pair in pairs))
+
     def _common_type(self, node: ast.AST, left: str, right: str) -> str:
+        merged = self._common_sequence(node, left, right)
+        if merged is not None:
+            return merged
         if left == right or self._compatible(right, left):
             return left
         element = _list_element(left) or _list_element(right)
@@ -508,10 +626,9 @@ class _ExprMixin(_CompilerBase):
             return _array_of(element)
         if self._compatible(left, right):
             return right
-        if "null" in {left, right}:
-            boxed = _BOXED.get(right if left == "null" else left)
-            if boxed is not None:
-                return boxed
+        boxed = _boxed_beside_none(left, right)
+        if boxed is not None:
+            return boxed
         if _converts_box(left, right):
             return left if left in _UNBOXED else right
         wider = _wider_number(left, right)
@@ -974,7 +1091,10 @@ def _emit_builder_piece(compiler: _ExprMixin, piece: _FStringPiece) -> str:
         return _STRING
     if actual == _BOXED["Z"]:
         return _emit_optional_bool(compiler, actual)
+    if compiler._view_text(actual):
+        return _STRING
     if actual not in _UNBOXED and compiler._needs_text(actual):
+        compiler._box(actual)
         compiler._instruction(f"invokestatic py2apk/text({_OBJECT}){_STRING}")
         return _STRING
     compiler._none_text(piece.value, actual)

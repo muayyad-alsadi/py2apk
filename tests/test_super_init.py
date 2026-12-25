@@ -22,6 +22,7 @@ from Py2APK.compiler_j import (
     compile_py2j,
     index_project_types,
 )
+from Py2APK.compiler_j.types import Target
 from Py2APK.jar_index import JarCatalog
 from Py2APK.stdlib_cache import _runtime_catalog
 
@@ -319,7 +320,7 @@ def _compile_files(
             source = source_root / target
             output = root / f"{source.stem}.j"
             written = compile_py2j(
-                source, output, catalog, project, min_api=min_api
+                source, output, catalog, project, Target(min_api)
             )
         finally:
             catalog.close()

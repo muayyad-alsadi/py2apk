@@ -154,6 +154,9 @@ L_map:
     goto L_true
 L_array:
     aload_0
+    invokestatic py2apk/bare(Ljava/lang/Object;)Ljava/lang/Object;
+    astore_0
+    aload_0
     invokevirtual java/lang/Object/getClass()Ljava/lang/Class;
     invokevirtual java/lang/Class/isArray()Z
     ifeq L_true
@@ -169,7 +172,29 @@ L_false:
 .end method
 """
 
+# ``left < right`` with the methods of the class of ``left``: 1 is true, 0 is
+# false, 2 is NotImplemented, and 3 shows that the class has no such method.
+_ORDER_WITH = """\
+.method public static order_with(Ljava/lang/Object;Ljava/lang/Object;I)I
+    .limit stack 3
+    .limit locals 3
+    aload_0
+    instanceof py2apk/Ordered
+    ifne L_ordered
+    iconst_3
+    ireturn
+L_ordered:
+    aload_0
+    checkcast py2apk/Ordered
+    iload_2
+    aload_1
+    invokeinterface py2apk/Ordered/order_with(ILjava/lang/Object;)I 3
+    ireturn
+.end method
+"""
+
 RUNTIME_METHODS = {
+    "order_with": _ORDER_WITH,
     "next_or": _NEXT_OR,
     "floor_div": _FLOOR_DIV,
     "floor_mod": _FLOOR_MOD,

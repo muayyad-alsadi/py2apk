@@ -122,7 +122,10 @@ Attached facts:
   fixed-point `$grown[T]` parameter promotion in `infer.py`.
 
 `passes/calls.py` also holds `iter_builtin` (lowering `iter(x)` and
-`iter(callable, sentinel)`), and `passes/statements.py` holds
+`iter(callable, sentinel)`), `pow_call` (`pow(a, b)` to `a ** b`),
+`empty_test` (`x in {}` and `len({})` to a constant), `from_keys`
+(`dict.fromkeys` to a dict comprehension), and `many_loops` (`d.update(b=2)`
+and `s.union(a, b)` to calls with one argument). `passes/statements.py` holds
 `chained_assign` (lowering non-constant `a = b = v` inside functions before
 `closures_nested` and `function_facts`).
 

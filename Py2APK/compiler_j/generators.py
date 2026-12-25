@@ -10,12 +10,12 @@ from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.infer import _own_nodes
 from Py2APK.compiler_j.passes.call_forms import all_parameters
 from Py2APK.compiler_j.types import (
-    _BOX_METHODS,
     _JAVA_ITERATOR,
     _UNBOX_METHODS,
     JasminCompilerError,
     LocalType,
     _async_interface_ref,
+    _bare_lines,
     _descriptor,
     _internal_name,
     _jvm_descriptor,
@@ -393,6 +393,7 @@ def _sync_generator_throw_lines(internal: str, yield_desc: str) -> list[str]:
         lines.append(f"    checkcast {box_owner}")
         lines.append(f"    invokevirtual {box_owner}/{unbox_name}{unbox_desc}")
     elif yield_desc.startswith("["):
+        lines.extend(_bare_lines(yield_desc))
         lines.append(f"    checkcast {yield_desc}")
     elif yield_desc.startswith("L") and yield_desc != "Ljava/lang/Object;":
         lines.append(f"    checkcast {_internal_name(yield_desc)}")
@@ -1286,8 +1287,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self._emit_int(state)
         self._instruction(f"putfield {self.generator_internal}/$state I")
         self._load_local("$yield")
-        if element in _BOX_METHODS:
-            self._box(element)
+        self._box(element)
         self._instruction("areturn")
         self._instruction(f"{resume}:", indented=False)
         cont = self._label("genresume")
@@ -1396,6 +1396,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self._instruction(f"invokevirtual {owner}/{name}{descriptor}")
             return element
         if element.startswith("["):
+            for line in _bare_lines(element):
+                self._instruction(line.strip())
             self._instruction(f"checkcast {element}")
             return element
         if element.startswith("L") or _list_element(element) is not None:

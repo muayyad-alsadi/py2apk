@@ -150,7 +150,7 @@ class BuildCommandTests(_BuildTestCase):
                 _ = (project_root / "jars.db").write_bytes(b"")
                 return 0
 
-            def compile_first(project_root: Path) -> int:
+            def compile_first(project_root: Path, **_options: bool) -> int:
                 order.append("compile")
                 return 1
 
@@ -204,7 +204,7 @@ class BuildCommandTests(_BuildTestCase):
             r8_commands: list[list[str]] = []
             self._add_cached_dependency(root)
 
-            def compile_first(project_root: Path) -> int:
+            def compile_first(project_root: Path, **_options: bool) -> int:
                 self.assertEqual(project_root, root.resolve())
                 events.append("compile")
                 return 0
@@ -397,7 +397,7 @@ class BuildCommandTests(_BuildTestCase):
                 signer=Path("/tools/uber-apk-signer.jar"),
             )
 
-            def compile_first(project_root: Path) -> int:
+            def compile_first(project_root: Path, **_options: bool) -> int:
                 _ = project_root
                 return 0
 

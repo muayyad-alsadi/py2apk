@@ -19,6 +19,7 @@ from _compile_helpers import (
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j, index_project_types
 from Py2APK.compiler_j.calls import _guard_builtin_keywords
 from Py2APK.compiler_j.compiler import _Compiler
+from Py2APK.compiler_j.types import Target
 from Py2APK.jar_index import API_CLASS_MEMBER, API_SCHEMA, JarCatalog
 
 _STRING = "Ljava/lang/String;"
@@ -104,7 +105,7 @@ def _compile_java(
         project = index_project_types(root / "src")
         catalog = JarCatalog(database)
         try:
-            compile_py2j(source, output, catalog, project, options.min_api)
+            compile_py2j(source, output, catalog, project, Target(options.min_api))
         finally:
             catalog.close()
         return output.read_text()

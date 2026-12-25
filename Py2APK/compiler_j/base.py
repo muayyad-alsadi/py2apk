@@ -15,6 +15,7 @@ from Py2APK.compiler_j.generic import (
     _OBJECT,
     _conflict,
     _container_type,
+    _is_tuple,
     _items_of,
     _tuple_items,
     _Typed,
@@ -23,6 +24,7 @@ from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
     _ARRAY_LOAD,
+    _ARRAY_STORE,
     _BOX_METHODS,
     _BUILTIN_TYPES,
     _EXIT_ARG,
@@ -35,7 +37,9 @@ from Py2APK.compiler_j.types import (
     BUILTIN_CLASSES,
     JasminCompilerError,
     LocalType,
+    Target,
     _array_descriptor,
+    _boxes,
     _callable_parts,
     _converts_box,
     _descriptor,
@@ -208,10 +212,10 @@ class _CompilerCore:
         tree: ast.Module,
         catalog: JarCatalog,
         project: dict[str, LocalType],
-        min_api: int | None = None,
+        target: Target | None = None,
     ) -> None:
         self.source: Path = source
-        self.min_api: int | None = min_api
+        self._init_target(target or Target())
         self.output: Path = output
         self.tree: ast.Module = tree
         self.catalog: JarCatalog = catalog
@@ -303,6 +307,11 @@ class _CompilerCore:
             and node.attr == internal.rsplit("/", 1)[-1]
         )
 
+    def _init_target(self, target: Target) -> None:
+        self.min_api: int | None = target.min_api
+        self.checked_int: bool = target.checked_int
+        self.masked: dict[int, ast.expr] = {}
+
     def _init_regions(self) -> None:
         self.loops: list[tuple[str, str]] = []
         self.handlers: list[str] = []
@@ -366,8 +375,27 @@ class _CompilerCore:
         items = _items_of(descriptor)
         return items[0] if items else descriptor[1:]
 
+    def _load_item(self, element: str) -> None:
+        """Replace an array and an index with the ``element`` there."""
+        self._instruction(_ARRAY_LOAD.get(element, "aaload"))
+        if _is_tuple(element):
+            _ = self._restore_yield_type(element)
+
+    def _store_item(self, element: str) -> None:
+        """Store the ``element`` on the stack in the array below it."""
+        if _is_tuple(element):
+            self._box(element)
+        self._instruction(_ARRAY_STORE.get(element, "aastore"))
+
     def _box(self, descriptor: str) -> None:
+        if _is_tuple(descriptor):
+            self._instruction(
+                f"invokestatic py2apk/tuple_of({_OBJECT})Lpy2apk/Tuple;"
+            )
+            return
         if descriptor == "null" or descriptor.startswith(("L", "[")):
+            return
+        if _list_element(descriptor) is not None:
             return
         boxed = _BOX_METHODS.get(descriptor)
         if boxed is None:
@@ -631,7 +659,7 @@ class _CompilerCore:
             return True
         if _converts_box(actual, wanted):
             return True
-        return wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS
+        return wanted == "Ljava/lang/Object;" and _boxes(actual)
 
     def _unbox(self, actual: str) -> str:
         """Change an ``Integer`` on the stack to an ``int``. ``None`` raises."""
@@ -705,7 +733,7 @@ class _CompilerCore:
         if self._wide_number(node, wanted):
             return wanted
         actual = self._widen(self._expression_expected(node, wanted), wanted)
-        if wanted == _OBJECT and actual in _BOX_METHODS:
+        if wanted == _OBJECT and _boxes(actual):
             self._box(actual)
             return wanted
         if actual == _OBJECT and wanted not in {_OBJECT, "V"}:
@@ -713,7 +741,14 @@ class _CompilerCore:
         return self._fit_list(node, actual, wanted)
 
     def _wide_number(self, node: ast.expr, wanted: str) -> bool:
-        """Emit a literal or int arithmetic with 64 bits, if ``wanted`` has them."""
+        """Emit a literal or int arithmetic with 64 bits, if ``wanted`` has them.
+
+        ``2 ** n`` in a ``float`` place is a float power, because ``n`` can be
+        negative.
+        """
+        if self._float_power(node, _unboxed(wanted)):
+            _ = self._widen(_unboxed(wanted), wanted)
+            return True
         literal = _wide_literal(node, wanted)
         if literal is None:
             if _unboxed(wanted) != "J" or not self._long_arithmetic(node):
@@ -1085,7 +1120,7 @@ class _CompilerCore:
             self._instruction("iand")
             return
         if descriptor.startswith("["):
-            self._instruction(_ARRAY_LOAD.get(element, "aaload"))
+            self._load_item(element)
             return
         self._instruction(f"invokevirtual {_ARRAY_LIST_OWNER}/get(I)Ljava/lang/Object;")
         boxed = {
@@ -1351,6 +1386,26 @@ class _CompilerCore:
     def _python_builtin(self, node: ast.Call, *, emit: bool) -> str | None:
         raise NotImplementedError((node, emit))
 
+    def _order_method(self, owner: str, name: str) -> _MethodSignature | None:
+        raise NotImplementedError((owner, name))
+
+    def _has_order_method(self, descriptor: str) -> bool:
+        raise NotImplementedError(descriptor)
+
+    def _view_text(self, descriptor: str) -> bool:
+        raise NotImplementedError(descriptor)
+
+    def _freeze(self) -> None:
+        raise NotImplementedError
+
+    def _side_item(self, node: ast.expr) -> str:
+        raise NotImplementedError(node)
+
+    def _emit_collection(
+        self, node: ast.expr, receiver: str, *, any_type: bool = False
+    ) -> None:
+        raise NotImplementedError((node, receiver, any_type))
+
     def _needs_text(self, descriptor: str) -> bool:
         raise NotImplementedError(descriptor)
 
@@ -1475,6 +1530,9 @@ class _CompilerCore:
 
     def _fit_conditional(self, node: ast.expr, result: str) -> None:
         raise NotImplementedError((node, result))
+
+    def _float_power(self, node: ast.expr, wanted: str) -> bool:
+        raise NotImplementedError((node, wanted))
 
     def _long_arithmetic(self, node: ast.expr) -> bool:
         raise NotImplementedError(node)

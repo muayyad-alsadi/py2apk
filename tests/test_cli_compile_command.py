@@ -84,7 +84,7 @@ def _api_project(
     connection.close()
 
 
-def _run_compiler(root: Path) -> tuple[int, str, str]:
+def _run_compiler(root: Path, *, checked_int: bool = False) -> tuple[int, str, str]:
     output = io.StringIO()
     errors = io.StringIO()
     FakeProgress.descriptions = []
@@ -94,7 +94,7 @@ def _run_compiler(root: Path) -> tuple[int, str, str]:
         contextlib.redirect_stdout(output),
         contextlib.redirect_stderr(errors),
     ):
-        status = compile_project(root)
+        status = compile_project(root, checked_int=checked_int)
     return status, output.getvalue(), errors.getvalue()
 
 
@@ -178,6 +178,17 @@ class MinApiCompileTests(unittest.TestCase):
                 self.assertIn(expected, errors)
 
 
+def _only_error(test: unittest.TestCase, source: str, min_sdk: int) -> str:
+    """Return the one error line of a project that does not compile."""
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        _api_project(root, min_sdk=min_sdk, source=source)
+        status, _output, errors = _run_compiler(root)
+    test.assertEqual(status, 1)
+    test.assertEqual(errors.count("error: "), 1)
+    return errors
+
+
 class MinApiFieldAndClassCompileTests(unittest.TestCase):
     def test_rejects_field_read_and_class_reference_newer_than_min_sdk(self) -> None:
         cases = (
@@ -185,15 +196,54 @@ class MinApiFieldAndClassCompileTests(unittest.TestCase):
             ("class", _CLASS_SOURCE, "Host.py:4:", "demo.NewType requires API 26"),
         )
         for label, source, location, detail in cases:
-            with self.subTest(label), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                _api_project(root, min_sdk=21, source=source)
-                status, _output, errors = _run_compiler(root)
-                self.assertEqual(status, 1)
-                self.assertEqual(errors.count("error: "), 1)
+            with self.subTest(label):
+                errors = _only_error(self, source, 21)
                 self.assertIn(detail, errors)
                 self.assertIn("minSdkVersion is 21", errors)
                 self.assertIn(location, errors)
+
+
+class CheckedIntCompileTests(unittest.TestCase):
+    def test_the_option_compiles_the_project_again(self) -> None:
+        source = "def f(a: int, b: int) -> int:\n    return (a * b & 255) + a\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _api_project(root, min_sdk=26, source=source)
+            host = root / ".py2apk" / "j" / "com" / "example" / "Host.j"
+            for checked, modified in ((False, 2), (True, 2), (True, 0), (False, 2)):
+                with self.subTest(checked=checked, modified=modified):
+                    status, output, errors = _run_compiler(root, checked_int=checked)
+                    self.assertEqual(status, 0, errors)
+                    self.assertIn(f"modified: {modified};", output)
+                    text = host.read_text(encoding="utf-8")
+                    self.assertEqual("Math/addExact(II)I" in text, checked)
+                    self.assertIn("imul", text)
+
+
+class SourceErrorCompileTests(unittest.TestCase):
+    def test_names_the_file_and_the_line_of_the_user(self) -> None:
+        late = "async def f() -> int:\n    return 1\nX: int = asyncio.run(f())\n"
+        cases = (
+            (
+                "import",
+                "import asyncio\n\nfrom collections import OrderedDict\n",
+                "Host.py:3: unsupported import collections: ",
+            ),
+            (
+                "default",
+                "def f(x: long = 1.5) -> long:\n    return x\n",
+                "Host.py:1: default for parameter 'x'",
+            ),
+            ("type", "\ndef f(x: Missing) -> None:\n    pass\n", "Host.py:2: "),
+            ("syntax", "def f() -> None:\n    x = = 1\n", "Host.py:2: invalid"),
+            ("late", f"import asyncio\n{late}", "Host.py:4: asyncio.run at module"),
+        )
+        for label, source, expected in cases:
+            with self.subTest(label):
+                errors = _only_error(self, source, 26)
+                self.assertEqual(len(errors.splitlines()), 1, errors)
+                self.assertTrue(errors.startswith("error: "), errors)
+                self.assertIn(expected, errors)
 
 
 class CompileCommandTests(unittest.TestCase):

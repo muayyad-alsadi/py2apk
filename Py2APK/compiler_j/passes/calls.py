@@ -8,11 +8,13 @@ import math
 from typing import TYPE_CHECKING
 
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
+from Py2APK.compiler_j.generic import _is_empty_container
 from Py2APK.compiler_j.infer import expr_type_of, iter_elem_type_of
 from Py2APK.compiler_j.passes.closures import (
     _enclosing_context,
     _iter_param_type,
     _target_iterator_elem,
+    is_type_of,
 )
 
 if TYPE_CHECKING:
@@ -77,7 +79,10 @@ def lower_starred_sequence(node: ast.AST, ctx: Ctx) -> ast.AST:
     _ = ctx
     if not isinstance(node, (ast.List, ast.Tuple)):
         return node
-    return _expand_starred_elts(node.elts)
+    joined = _expand_starred_elts(node.elts)
+    if isinstance(node, ast.List):
+        return joined
+    return ast.Call(ast.Name("tuple", ast.Load()), [joined], [])
 
 
 def is_yield_from(node: ast.AST, ctx: Ctx) -> bool:
@@ -221,42 +226,208 @@ def lower_asyncio_task(node: ast.AST, ctx: Ctx) -> ast.AST:
     return node.args[0]
 
 
-def _dict_comp_from_gen(node: ast.Call) -> ast.DictComp | None:
-    """Return ``{k: v for ...}`` for ``dict((k, v) for ...)``."""
-    if len(node.args) != 1 or node.keywords:
-        return None
-    arg = node.args[0]
-    if not isinstance(arg, ast.GeneratorExp):
-        return None
-    if not isinstance(arg.elt, ast.Tuple) or len(arg.elt.elts) != 2:
-        return None
-    return ast.DictComp(arg.elt.elts[0], arg.elt.elts[1], arg.generators)
+def _as_dict(value: ast.expr, ctx: Ctx) -> ast.expr:
+    """Return a dict for ``value``, which can be a dict or a loop over pairs."""
+    if isinstance(value, ast.GeneratorExp):
+        elt = value.elt
+        if isinstance(elt, ast.Tuple) and len(elt.elts) == 2:
+            return ast.DictComp(elt.elts[0], elt.elts[1], value.generators)
+        value = _listed(value)
+    known, local = _enclosing_context(ctx)
+    if is_type_of(expr_type_of(value, known, local), "dict"):
+        return value
+    if iter_elem_type_of(value, known, local) is None:
+        return value
+    names = [ctx.new_name("key"), ctx.new_name("value")]
+    targets: list[ast.expr] = [ast.Name(name, ast.Store()) for name in names]
+    loop = ast.comprehension(ast.Tuple(targets, ast.Store()), value, [], 0)
+    key, item = (ast.Name(name, ast.Load()) for name in names)
+    return ast.DictComp(key, item, [loop])
 
 
-def _made_container(node: ast.Call) -> ast.expr | None:
+def _joined_dict(values: list[ast.expr], keywords: list[ast.keyword]) -> ast.Dict:
+    """Return ``{**value, "name": item}`` for each value and each keyword."""
+    keys: list[ast.expr | None] = [None for _ in values]
+    keys.extend(
+        None if item.arg is None else ast.Constant(item.arg) for item in keywords
+    )
+    return ast.Dict(keys, [*values, *(item.value for item in keywords)])
+
+
+_SET_JOINS = {
+    "union": "copy",
+    "intersection": "copy",
+    "difference": "copy",
+    "update": "union",
+    "difference_update": "union",
+    "intersection_update": "intersection",
+}
+"""The methods of a set that accept any number of loops, and what they use."""
+
+
+def is_many_loops(node: ast.AST, ctx: Ctx) -> bool:
+    """Match ``d.update(b=2)`` and ``s.union(a, b)`` on a known dict or set."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    if node.func.attr not in _SET_JOINS:
+        return False
+    if any(isinstance(item, ast.Starred) for item in node.args):
+        return False
+    if node.func.attr != "update" and len(node.args) == 1:
+        return False
+    known, local = _enclosing_context(ctx)
+    kind = expr_type_of(node.func.value, known, local)
+    if is_type_of(kind, "dict"):
+        return node.func.attr == "update" and len(node.args) <= 1
+    many = len(node.args) != 1 and not node.keywords
+    return many and is_type_of(kind, "set", "frozenset")
+
+
+def lower_many_loops(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Return ``d.update({"b": 2})`` or ``s.union(a).union(b)``."""
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return node
+    known, local = _enclosing_context(ctx)
+    if is_type_of(expr_type_of(node.func.value, known, local), "dict"):
+        made_dicts: list[ast.expr] = [_as_dict(value, ctx) for value in node.args]
+        if node.keywords or not made_dicts:
+            made_dicts = [_joined_dict(made_dicts, node.keywords)]
+        elif made_dicts[0] is node.args[0]:
+            return node
+        return ast.Call(node.func, made_dicts, [])
+    used = _SET_JOINS[node.func.attr]
+    if used == "copy":
+        name, made, rest = node.func.attr, node.func.value, node.args
+    elif node.args:
+        name, rest = used, node.args[1:]
+        first = _listed(node.args[0])
+        made = ast.SetComp(first.elt, first.generators)
+    else:
+        return ast.Call(
+            ast.Attribute(node.func.value, "update", ast.Load()), [ast.List([], ast.Load())], []
+        )
+    for item in rest:
+        made = ast.Call(ast.Attribute(made, name, ast.Load()), [item], [])
+    if used != "copy":
+        return ast.Call(node.func, [made], [])
+    if not rest:
+        return ast.Call(ast.Attribute(made, "copy", ast.Load()), [], [])
+    return made
+
+
+def is_empty_test(node: ast.AST, ctx: Ctx) -> bool:
+    """Match ``len({})``, and ``x in {}`` when ``x`` does no work."""
+    if isinstance(node, ast.Call):
+        is_len = _is_call_to(node, {"len"}) and len(node.args) == 1
+        if not is_len or node.keywords or _is_shadowed_in_ctx("len", ctx):
+            return False
+        item = node.args[0]
+        no_items = isinstance(item, ast.Tuple) and not item.elts
+        return no_items or _is_empty_container(item)
+    return (
+        isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], ast.In | ast.NotIn)
+        and isinstance(node.left, ast.Constant | ast.Name)
+        and _is_empty_container(node.comparators[0])
+    )
+
+
+def lower_empty_test(node: ast.AST, ctx: Ctx) -> ast.AST:
+    _ = ctx
+    if isinstance(node, ast.Call):
+        return ast.Constant(0)
+    if not isinstance(node, ast.Compare):
+        return node
+    return ast.Constant(isinstance(node.ops[0], ast.NotIn))
+
+
+def is_from_keys(node: ast.AST, ctx: Ctx) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and _is_call_to(node, {"dict.fromkeys"})
+        and 1 <= len(node.args) <= 2
+        and not node.keywords
+        and not any(isinstance(item, ast.Starred) for item in node.args)
+        and not _is_shadowed_in_ctx("dict", ctx)
+    )
+
+
+def lower_from_keys(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Return ``{key: value for key in keys}``. All keys share one ``value``."""
+    if not isinstance(node, ast.Call):
+        return node
+    value = node.args[1] if len(node.args) == 2 else ast.Constant(None)
+    name = ctx.new_name("key")
+    loops = [ast.comprehension(ast.Name(name, ast.Store()), node.args[0], [], 0)]
+    if not isinstance(value, ast.Constant | ast.Name):
+        held = ctx.new_name("value")
+        once = ast.List([value], ast.Load())
+        loops.insert(0, ast.comprehension(ast.Name(held, ast.Store()), once, [], 0))
+        value = ast.Name(held, ast.Load())
+    return ast.DictComp(ast.Name(name, ast.Load()), value, loops)
+
+
+def _extreme_by_key(node: ast.Call, name: str) -> ast.expr | None:
+    """Return the first item of ``sorted`` for ``min`` and ``max`` with a key.
+
+    ``sorted`` keeps the order of equal items, so the first one wins.
+    """
+    keys = [item for item in node.keywords if item.arg == "key"]
+    defaults = [item for item in node.keywords if item.arg == "default"]
+    if len(keys) + len(defaults) != len(node.keywords) or not node.args:
+        return None
+    values = node.args[0]
+    if len(node.args) > 1:
+        values = ast.List(node.args, ast.Load())
+    elif isinstance(values, ast.GeneratorExp):
+        values = _listed(values)
+    back = ast.keyword("reverse", ast.Constant(name == "max"))
+    ready = ast.Call(ast.Name("sorted", ast.Load()), [values], [*keys, back])
+    if not defaults:
+        return ast.Subscript(ready, ast.Constant(0), ast.Load())
+    if len(node.args) > 1:
+        return None
+    first = ast.Subscript(ready, ast.Slice(None, ast.Constant(1), None), ast.Load())
+    return ast.Call(node.func, [first], defaults)
+
+
+def is_pow_call(node: ast.AST, ctx: Ctx) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "pow"
+        and len(node.args) == 2
+        and not node.keywords
+        and not any(isinstance(item, ast.Starred) for item in node.args)
+        and not _is_shadowed_in_ctx("pow", ctx)
+    )
+
+
+def lower_pow_call(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Return ``a ** b`` for ``pow(a, b)``."""
+    _ = ctx
+    if not isinstance(node, ast.Call):
+        return node
+    return ast.BinOp(node.args[0], ast.Pow(), node.args[1])
+
+
+def _made_container(node: ast.Call, ctx: Ctx) -> ast.expr | None:
     """Return the literal or the comprehension for ``list(x)`` and its relatives."""
     name = node.func.id if isinstance(node.func, ast.Name) else ""
     if name == "dict" and len(node.args) <= 1:
-        comp = _dict_comp_from_gen(node)
-        if comp is not None:
-            return comp
-        keys: list[ast.expr | None] = [None for _ in node.args]
-        for keyword in node.keywords:
-            named = keyword.arg is not None
-            keys.append(ast.Constant(keyword.arg) if named else None)
-        values = [*node.args, *(keyword.value for keyword in node.keywords)]
-        return ast.Dict(keys, values)
-    if name in {"min", "max"} and [item.arg for item in node.keywords] == ["key"]:
-        # ``sorted`` keeps the order of equal items, so the first one wins.
-        back = ast.keyword("reverse", ast.Constant(name == "max"))
-        ready = ast.Call(
-            ast.Name("sorted", ast.Load()), node.args, [*node.keywords, back]
-        )
-        return ast.Subscript(ready, ast.Constant(0), ast.Load())
+        made = [_as_dict(value, ctx) for value in node.args]
+        if made and not node.keywords and isinstance(made[0], ast.DictComp):
+            return made[0]
+        return _joined_dict(made, node.keywords)
+    if name in {"min", "max"} and any(item.arg == "key" for item in node.keywords):
+        return _extreme_by_key(node, name)
     if node.keywords:
         return None
     if name == "list" and not node.args:
         return ast.List([], ast.Load())
+    if name == "tuple" and not node.args:
+        return ast.Tuple([], ast.Load())
     if name == "map" and len(node.args) == 2:
         called = _builtin_applied(node.args[0])
         if called is None:
@@ -265,8 +436,12 @@ def _made_container(node: ast.Call) -> ast.expr | None:
         return ast.ListComp(called, [loop])
     if len(node.args) != 1:
         return None
-    if name in {"list", "tuple"}:
+    if name == "list":
         return _listed(node.args[0])
+    if name == "tuple":
+        if isinstance(node.args[0], ast.ListComp):
+            return None
+        return ast.Call(node.func, [_listed(node.args[0])], [])
     if name == "set":
         listed = _listed(node.args[0])
         return ast.SetComp(listed.elt, listed.generators)
@@ -287,7 +462,7 @@ def lower_made_container(node: ast.AST, ctx: Ctx) -> ast.AST:
     _ = ctx
     if not isinstance(node, ast.Call):
         return node
-    made = _made_container(node)
+    made = _made_container(node, ctx)
     return made if made is not None else node
 
 

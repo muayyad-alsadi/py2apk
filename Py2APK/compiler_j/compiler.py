@@ -25,7 +25,8 @@ from Py2APK.compiler_j.places import _PlacesMixin
 from Py2APK.compiler_j.types import (
     JasminCompilerError,
     LocalType,
-    _DefaultValueError,
+    Target,
+    _NodeError,
     _project_root,
 )
 from Py2APK.jar_index import JarCatalog
@@ -58,12 +59,9 @@ def compile_py2j(
     output: Path,
     catalog: JarCatalog,
     project: dict[str, LocalType],
-    min_api: int | None = None,
+    target: Target | None = None,
 ) -> list[Path]:
-    """Compile one typed Python-like source file into a Jasmin ``.j`` file.
-
-    ``min_api`` is the project ``minSdkVersion``; ``None`` disables the check.
-    """
+    """Compile one typed Python-like source file into a Jasmin ``.j`` file."""
     source = Path(source)
     output = Path(output)
     try:
@@ -73,11 +71,11 @@ def compile_py2j(
         raise JasminCompilerError(f"{location}: invalid syntax: {exc.msg}") from exc
 
     tree = lower(tree, source=source)
-    compiler = _Compiler(source, output, tree, catalog, project, min_api)
+    compiler = _Compiler(source, output, tree, catalog, project, target)
     compiler.project_root = _project_root(source)
     try:
         jasmin = compiler.emit()
-    except _DefaultValueError as exc:
+    except _NodeError as exc:
         raise exc.located(source) from exc
     output.parent.mkdir(parents=True, exist_ok=True)
     _ = output.write_text(jasmin, encoding="utf-8")

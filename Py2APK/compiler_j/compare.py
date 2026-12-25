@@ -9,9 +9,11 @@ from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.generic import (
     _OBJECT_ARRAY,
     _conflict,
+    _fixed_tuple,
+    _has_entries,
     _is_empty_container,
+    _is_tuple,
     _items_of,
-    _tuple_items,
 )
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
@@ -21,6 +23,7 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _UNBOXED,
     _WIDEN,
+    ORDER_METHODS,
     _equality_width,
     _internal_name,
     _is_none,
@@ -51,28 +54,27 @@ def _is_set(descriptor: str) -> bool:
 def _empty_operand(node: ast.expr) -> str | None:
     """Return the type of an inline ``[]``, ``()``, ``set()``, or a similar call."""
     if isinstance(node, ast.List | ast.Tuple):
-        return None if node.elts else _OBJECT_ARRAY
+        blank = _OBJECT_ARRAY if isinstance(node, ast.List) else _fixed_tuple(())
+        return None if node.elts else blank
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
         return None
     if node.args or node.keywords:
         return None
-    kinds = {"set": _HASH_SET, "list": _OBJECT_ARRAY, "tuple": _OBJECT_ARRAY}
+    kinds = {"set": _HASH_SET, "list": _OBJECT_ARRAY, "tuple": _fixed_tuple(())}
     return kinds.get(node.func.id)
 
 
-def _sequence_kind(node: ast.expr, descriptor: str) -> str | None:
-    """Return ``list`` or ``tuple`` when the code or the type shows which one.
-
-    An ``ArrayList`` shows neither, because ``tuple(xs)`` makes one too.
-    """
-    if isinstance(node, ast.Tuple) or _tuple_items(descriptor) is not None:
+def _sequence_kind(compiler: _CompilerBase, node: ast.expr, kind: str) -> str | None:
+    """Return ``list`` or ``tuple``, or None for a value that is no sequence."""
+    if isinstance(node, ast.Tuple) or _is_tuple(kind):
         return "tuple"
-    return "list" if isinstance(node, ast.List) else None
+    is_list = isinstance(node, ast.List) or compiler._sequence_element(kind)
+    return "list" if is_list else None
 
 
 def _has_order(compiler: _CompilerBase, left: str, right: str) -> bool:
     """Return whether ``<`` accepts two types. An ``object`` is tested later."""
-    if _OBJECT in {left, right}:
+    if _OBJECT in {left, right} or (_is_tuple(left) and _is_tuple(right)):
         return True
     first, second = _unboxed(left), _unboxed(right)
     if first == second == _STRING or (_numeric(first) and _numeric(second)):
@@ -81,6 +83,8 @@ def _has_order(compiler: _CompilerBase, left: str, right: str) -> bool:
         return not _set_element_conflict(left, right)
     if "[B" in {left, right}:
         return left == right
+    if compiler._has_order_method(left) or compiler._has_order_method(right):
+        return True
     one, other = compiler._sequence_element(left), compiler._sequence_element(right)
     return one is not None and other is not None and _has_order(compiler, one, other)
 
@@ -92,7 +96,7 @@ def _set_element_conflict(left: str, right: str) -> bool:
     if len(left_items) != 1 or len(right_items) != 1:
         return False
     first, second = left_items[0], right_items[0]
-    if _OBJECT in {first, second}:
+    if _OBJECT in {first, second} or (_is_tuple(first) and _is_tuple(second)):
         return False
     if _numeric(_unboxed(first)) and _numeric(_unboxed(second)):
         return False
@@ -191,7 +195,7 @@ class _CompareMixin(_CompilerBase):
         if _empty_operand(node) is None:
             self._emit_as(node, _OBJECT)
             return
-        _ = self._emit_compare_operand(node)
+        self._box(self._emit_compare_operand(node))
 
     def _compare_type(self, node: ast.Compare) -> str:
         if len(node.ops) != len(node.comparators) or not node.ops:
@@ -215,9 +219,29 @@ class _CompareMixin(_CompilerBase):
         right: str,
     ) -> None:
         """Raise an error for two operands of ``<`` that never have an order."""
-        kinds = {_sequence_kind(sides[0], left), _sequence_kind(sides[1], right)}
+        pairs = zip(sides, (left, right), strict=True)
+        kinds = {_sequence_kind(self, node, kind) for node, kind in pairs}
         if kinds == {"list", "tuple"} or not _has_order(self, left, right):
             raise self.error(node, _ORDER_ERROR)
+
+    def _order_method(self, owner: str, name: str) -> _MethodSignature | None:
+        """Return the order method ``name`` of a project class or of its base."""
+        seen: set[str] = set()
+        while owner and owner not in seen:
+            seen.add(owner)
+            if owner == self.class_internal and name in self.methods:
+                return self.methods[name]
+            local = self.project.get(owner)
+            if local is None:
+                return None
+            if name in local.methods:
+                return local.methods[name]
+            owner = local.base or ""
+        return None
+
+    def _has_order_method(self, descriptor: str) -> bool:
+        owner = self._owner_of(descriptor)
+        return any(self._order_method(owner, name) for name in ORDER_METHODS)
 
     def _bool_type(self, node: ast.BoolOp) -> str:
         """Return the type of the value that ``and`` or ``or`` chooses.
@@ -400,7 +424,7 @@ class _CompareMixin(_CompilerBase):
         if left in {"I", "Z"} and right in {"I", "Z"}:
             self._instruction(f"{opcode} {label}")
             return
-        if _OBJECT in {left, right}:
+        if _OBJECT in {left, right} or _reference(left) != _reference(right):
             left_slot, right_slot = self._park_pair(left, right, swapped=False)
             self._reload(left_slot, left)
             self._box(left)
@@ -507,10 +531,18 @@ class _CompareMixin(_CompilerBase):
         if _numeric(kinds[0]) and _numeric(kinds[1]):
             return kinds[0] == kinds[1] and kinds[0] not in {"F", "D"}
         if _is_set(left) and _is_set(right):
+            if _has_entries(left) or _has_entries(right):
+                return False
             return self._java_equals(self._item_of(left), self._item_of(right))
+        return self._arrays_equal(left, right)
+
+    def _arrays_equal(self, left: str, right: str) -> bool:
+        """Return whether ``Arrays.equals`` is right. A type without items is."""
         first, second = self._sequence_element(left), self._sequence_element(right)
         if first is None or second is None:
             return True
+        if _is_tuple(left) != _is_tuple(right):
+            return False
         nested = self._sequence_element(first) and self._sequence_element(second)
         if nested and not (first == second and first.startswith("[")):
             return False

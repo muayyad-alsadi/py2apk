@@ -17,7 +17,6 @@ from Py2APK.compiler_j.generic import (
 )
 from Py2APK.compiler_j.passes.calls import _YIELD_FROM_ATTR
 from Py2APK.compiler_j.types import (
-    _ARRAY_LOAD,
     _JAVA_ITERATOR,
     _STRING,
     JasminCompilerError,
@@ -185,11 +184,10 @@ class _LoopsMixin(_CompilerBase):
         )
         self._instruction("athrow")
         self._instruction(f"{ok}:", indented=False)
-        load = _ARRAY_LOAD.get(slot, "aaload")
         for index, name in enumerate(names):
             self._load_local(pair)
             self._emit_int(index)
-            self._instruction(load)
+            self._load_item(slot)
             self._store(name, slot)
 
     def _store_tuple(

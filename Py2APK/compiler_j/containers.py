@@ -14,14 +14,19 @@ from Py2APK.compiler_j.generic import (
     _array_of,
     _conflict,
     _entry_type,
+    _fixed_tuple,
+    _grown_list,
     _has_entries,
     _is_empty_container,
+    _is_tuple,
     _items_of,
     _keys_view,
     _map_items,
     _map_type,
+    _mark_of,
     _set_type,
     _tuple_items,
+    _tuple_of,
     _tuple_type,
     _Typed,
 )
@@ -123,7 +128,16 @@ _SET_OPERATORS: dict[type[ast.operator], str] = {
 }
 _VIEW_METHODS = {("isdisjoint", 1): _SET_METHODS["isdisjoint", 1]}
 """The methods of ``d.keys()`` that are not Java methods."""
+_ENTRIES_METHODS = {
+    ("isdisjoint", 1): _Method(_helper("isdisjoint", _OBJECT * 2, "Z"), "a", "Z"),
+}
+"""The methods of ``d.items()``. It needs a set of tuples first."""
 _NOT_OF_VIEW = frozenset(name for name, _ in _SET_METHODS)
+_CHANGES_SET = frozenset(
+    {"add", "clear", "discard", "pop", "remove", "update"}
+    | {name for name in _NOT_OF_VIEW if name.endswith("_update")}
+)
+"""The methods that a ``frozenset`` does not have."""
 _OBJECT_METHODS = {
     ("pop", 0): _Method(_helper("pop", _OBJECT, _OBJECT), "", "x"),
     ("pop", 1): _Method(_helper("pop_key", _OBJECT * 2, _OBJECT), "x", "x"),
@@ -138,6 +152,7 @@ _DICT_METHODS = {
     ("pop", 1): _Method(_helper("dict_pop", _DICT + _OBJECT, _OBJECT), "f", "v"),
     ("pop", 2): _Method(_helper("dict_take", _DICT + _OBJECT + _OBJECT, _OBJECT), "fd", "d"),
     ("popitem", 0): _Method(_helper("dict_popitem", _DICT, _OBJECT_ARRAY), "", "pair"),
+    ("setdefault", 1): _Method(_helper("dict_setdefault", _DICT + _OBJECT + _OBJECT, _OBJECT), "k", "?", "aconst_null"),
     ("setdefault", 2): _Method(_helper("dict_setdefault", _DICT + _OBJECT + _OBJECT, _OBJECT), "kv", "v"),
     ("update", 1): _Method(f"invokeinterface {_MAP}/putAll({_DICT})V 2", "c"),
     ("clear", 0): _Method(f"invokeinterface {_MAP}/clear()V 1"),
@@ -165,8 +180,8 @@ _STR_METHODS = {
     ("split", 1): _text_method("split", "s", _STRING_ARRAY, "iconst_m1"),
     ("split", 2): _text_method("split", "si", _STRING_ARRAY),
     ("splitlines", 0): _text_method("lines", "", _STRING_ARRAY),
-    ("partition", 1): _text_method("partition", "s", _STRING_ARRAY),
-    ("rpartition", 1): _text_method("rpartition", "s", _STRING_ARRAY),
+    ("partition", 1): _text_method("partition", "s", _tuple_of(_STRING)),
+    ("rpartition", 1): _text_method("rpartition", "s", _tuple_of(_STRING)),
     ("strip", 1): _text_method("strip", "s"),
     ("lstrip", 0): _text_method("lstrip", "", _STRING, _BLANK),
     ("lstrip", 1): _text_method("lstrip", "s"),
@@ -199,7 +214,9 @@ _STR_METHODS = {
     ("encode", 1): _Method(_helper("str_encode", _STRING + _STRING, "[B"), "s", "[B"),
 }
 _BYTES_METHODS = {
-    ("partition", 1): _Method(_helper("bytes_partition", "[B[B", "[[B"), "b", "[[B"),
+    ("partition", 1): _Method(
+        _helper("bytes_partition", "[B[B", "[[B"), "b", _tuple_of("[B")
+    ),
     ("find", 1): _Method(_helper("bytes_find", "[B[B", "I"), "b", "I"),
     ("startswith", 1): _Method(_helper("bytes_startswith", "[B[B", "Z"), "b", "Z"),
     ("endswith", 1): _Method(_helper("bytes_endswith", "[B[B", "Z"), "b", "Z"),
@@ -274,6 +291,8 @@ class _ContainersMixin(_CompilerBase):
             return _OBJECT_METHODS
         if _keys_view(receiver):
             return _VIEW_METHODS
+        if _has_entries(receiver) and receiver != _HASH_SET:
+            return _ENTRIES_METHODS
         if not _items_of(receiver):
             return {}  # A Java collection keeps its Java methods.
         if receiver == _HASH_SET:
@@ -287,9 +306,7 @@ class _ContainersMixin(_CompilerBase):
             return None
         if self._is_super_call(func.value):
             return None
-        if _is_empty_container(func.value):
-            return None
-        receiver = self._type_of(func.value)
+        receiver = self._receiver_type(func.value)
         value = func.value
         reads = func.attr in _READ_ONLY and receiver.startswith("[")
         if reads and receiver != "[B" and self._sequence_element(receiver) is not None:
@@ -308,6 +325,7 @@ class _ContainersMixin(_CompilerBase):
         if receiver.startswith("[") and func.attr in GROW_METHODS:
             raise self.error(node, "this list is an array and cannot be changed")
         found = methods.get((func.attr, len(arguments)))
+        self._reject_change(node, receiver, func.attr)
         if found is None:
             self._reject_view(node, receiver, func.attr)
         if found is None or keywords:
@@ -318,14 +336,41 @@ class _ContainersMixin(_CompilerBase):
             func.attr, methods, found, value, receiver, arguments, emit=emit
         )
 
+    def _receiver_type(self, node: ast.expr) -> str:
+        """Return the type of ``node``. The items of ``{}`` can have any type."""
+        if not _is_empty_container(node):
+            return self._type_of(node)
+        if _is_empty_kind(node, ast.Dict, "dict"):
+            return _map_type(_OBJECT, _OBJECT)
+        if _is_empty_kind(node, ast.Set, "set"):
+            return _set_type(_OBJECT)
+        return _grown_list(_OBJECT)
+
+    def _reject_change(self, node: ast.Call, receiver: str, name: str) -> None:
+        """Raise when ``name`` changes a ``frozenset``, or stores a wrong ``None``."""
+        frozen = receiver == _HASH_SET and _mark_of(receiver) == "frozen"
+        if frozen and name in _CHANGES_SET:
+            raise self.error(node, f"frozenset has no {name}()")
+        if name == "setdefault" and len(node.args) == 1 and self._is_map(receiver):
+            value = _map_items(receiver)[1]
+            if value in _BOX_METHODS:
+                raise self.error(
+                    node,
+                    "setdefault() with no default stores None; the dict needs"
+                    " values of a type such as int | None",
+                )
+
+    def _freeze(self) -> None:
+        """Change the collection on the stack to a ``frozenset``."""
+        self._instruction(_helper("frozen", _COLLECTION, _SET))
+
     def _reject_view(self, node: ast.AST, receiver: str, name: str) -> None:
         """Raise when ``name`` is a set method that a dict view does not have."""
         if name not in _NOT_OF_VIEW:
             return
-        if _has_entries(receiver):
-            raise self.error(node, "dict.items() has no set operators")
-        if _keys_view(receiver):
-            raise self.error(node, f"dict.keys() has no {name}()")
+        if _has_entries(receiver) or _keys_view(receiver):
+            view = "items" if _has_entries(receiver) else "keys"
+            raise self.error(node, f"dict.{view}() has no {name}()")
 
     def _finish_container_call(
         self,
@@ -350,7 +395,10 @@ class _ContainersMixin(_CompilerBase):
             return "V"
         result = self._container_result(found, receiver, arguments)
         if emit:
-            _ = self._expression(value)
+            if _is_empty_container(value):
+                _ = self._empty_container(value, receiver)
+            else:
+                _ = self._expression(value)
             self._emit_container_call(found, receiver, arguments, result)
         return result
 
@@ -379,7 +427,8 @@ class _ContainersMixin(_CompilerBase):
             return self._default_type(value, arguments[1])
         if method.result == "u":
             other = self._side_item(arguments[0])
-            return _set_type(_joined_item(self._item_of(receiver), other))
+            joined = _joined_item(self._item_of(receiver), other)
+            return _set_type(joined, _mark_of(receiver))
         results = {
             "pair": _tuple_type((key, value)),
             "x": self._item_of(receiver),
@@ -441,6 +490,8 @@ class _ContainersMixin(_CompilerBase):
             self._emit_pair((key, value), result)
         elif method.result in {"x", "k", "v", "d", "?"}:
             self._restore(result)
+        elif receiver == _HASH_SET and _mark_of(result) == "frozen":
+            self._freeze()
 
     def _emit_argument(
         self, letter: str, argument: ast.expr, receiver: str, kind: str
@@ -528,8 +579,10 @@ class _ContainersMixin(_CompilerBase):
         if _OBJECT in {actual, held}:
             return False
         source, target = _unboxed(actual), _unboxed(held)
-        if source == target or not (_numeric(source) and _numeric(target)):
+        if source == target:
             return True
+        if not (_numeric(source) and _numeric(target)):
+            return not (_is_tuple(actual) or _is_tuple(held))
         exact = source == "I" and target in {"J", "D"}
         return exact or _wide_literal(node, target) is not None
 
@@ -719,7 +772,7 @@ class _ContainersMixin(_CompilerBase):
             return self._expression(node)
         if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp):
             return self._comprehension_for(node, wanted)
-        return None
+        return self._tuple_for(node, wanted)
 
     def _comprehension_for(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp, wanted: str
@@ -819,6 +872,8 @@ class _ContainersMixin(_CompilerBase):
         """
         ready = self._label("typed")
         internal = wanted if wanted.startswith("[") else _internal_name(_ARRAY_LIST)
+        if _is_tuple(wanted):
+            self._instruction(_helper("bare", _OBJECT, _OBJECT))
         if element not in {"J", "F", "D"}:
             self._instruction("dup")
             self._instruction(f"instanceof {internal}")
@@ -829,6 +884,14 @@ class _ContainersMixin(_CompilerBase):
         self._instruction(f"{ready}:", indented=False)
         self._instruction(f"checkcast {internal}")
         return wanted
+
+    def _tuple_for(self, node: ast.expr, wanted: str) -> str | None:
+        """Emit ``tuple(items)`` with the item type of ``wanted``."""
+        if _mark_of(wanted) != "tuple" or not isinstance(node, ast.Call):
+            return None
+        if ast.unparse(node.func) != "tuple" or len(node.args) != 1:
+            return None
+        return self._literal_for(node.args[0], wanted)
 
     # Operators
 
@@ -850,8 +913,8 @@ class _ContainersMixin(_CompilerBase):
             element = self._sequence_element(right)
         if element is None or not isinstance(node.op, ast.Add):
             return None
-        if _tuple_items(left) is not None:
-            raise self.error(node, "a tuple with items of different types has no +")
+        if _is_tuple(left) or _is_tuple(right):
+            return self._tuple_sum(node, left, right, emit=emit)
         result = _Typed(f"arraylist:{element}", (element,))
         if emit:
             self._emit_as_list(node.left, result)
@@ -861,6 +924,29 @@ class _ContainersMixin(_CompilerBase):
             other = self._sequence_element(right)
             if other != element and not _is_empty_container(node.left):
                 raise self.error(node, f"cannot add {right} to {left}")
+        return result
+
+    def _tuple_sum(
+        self, node: ast.BinOp, left: str, right: str, *, emit: bool
+    ) -> str:
+        """Lower ``+`` on two tuples."""
+        if not _is_tuple(left) or not _is_tuple(right):
+            raise self.error(node, "a tuple has + only with another tuple")
+        first, second = _tuple_items(left), _tuple_items(right)
+        one, other = self._item_of(left), self._item_of(right)
+        if first is not None and second is not None:
+            result = _fixed_tuple((*first, *second))
+        elif first == () or second == ():
+            result = right if first == () else left
+        else:
+            alike = one == other and not _conflict(one, other)
+            result = _tuple_of(one if alike else _OBJECT)
+        if emit:
+            element = self._item_of(result)
+            self._emit_as_list(node.left, _grown_list(one))
+            self._emit_as_list(node.right, _grown_list(other))
+            self._instruction(_helper("list_concat", _LIST + _LIST, _LIST))
+            self._emit_to_array(element)
         return result
 
     def _special_container_binop(
@@ -894,9 +980,7 @@ class _ContainersMixin(_CompilerBase):
         """Raise when a side of a set operator has the wrong type."""
         if type(node.op) not in _SET_OPERATORS:
             raise self.error(node, "a set has the operators |, &, -, and ^")
-        if any(map(_has_entries, kinds)):
-            raise self.error(node, "dict.items() has no set operators")
-        if any(map(_keys_view, kinds)):
+        if any(_keys_view(kind) or _has_entries(kind) for kind in kinds):
             return
         for side, kind in zip((node.left, node.right), kinds, strict=True):
             if kind != _HASH_SET and not _is_empty_kind(side, ast.Set, "set"):
@@ -919,8 +1003,12 @@ class _ContainersMixin(_CompilerBase):
             if first != "null":
                 self._align_sides(_HASH_SET, first, second)
             self._instruction(_helper(f"set_{name}", _SET_AND_ITEMS, _SET))
+        frozen = kinds[0] == _HASH_SET and _mark_of(kinds[0]) == "frozen"
+        mark = "frozen" if frozen else ""
+        if emit and frozen:
+            self._freeze()
         keeps_left = isinstance(node.op, ast.Sub | ast.BitAnd) and first != "null"
-        return _set_type(first if keeps_left else _joined_item(first, second))
+        return _set_type(first if keeps_left else _joined_item(first, second), mark)
 
     def _emit_set_side(self, node: ast.expr, kind: str) -> None:
         """Push one side of a set operator as a ``java.util.Set``."""
@@ -1040,6 +1128,10 @@ class _ContainersMixin(_CompilerBase):
             self._emit_as_list(value, result)
             _ = self._number(count)
             self._instruction(_helper("list_repeat", _LIST + "I", _LIST))
+        if _is_tuple(left):
+            if emit:
+                self._emit_to_array(element)
+            return _tuple_of(element)
         return result
 
     def _counts(self, descriptor: str) -> bool:

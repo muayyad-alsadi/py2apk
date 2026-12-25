@@ -53,7 +53,7 @@ the Jasmin writer:
 3. **`_each_value` (`builtins.py:204`):** used by `sum`, `any`, `all`,
    `min`, `max`, and `async_await.py:563`, and lazy positions (`x and
    any(...)`) cannot hoist with `ctx.before`, so the writer must keep it.
-4. **`_times_minus_one` (`expr.py:108`):** applies only to `object`
+4. **`_times_minus_one` (`expr.py:164`):** applies only to `object`
    values and needs exact Java types.
 
 This keeps `Ctx` unchanged in this goal (`async-suspend` is the sole

@@ -181,7 +181,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(output, "")
         self.assertEqual(errors, "")
-        build_project.assert_called_once_with(Path(), debug=False)
+        build_project.assert_called_once_with(Path(), debug=False, checked_int=False)
 
     def test_build_forwards_debug(self) -> None:
         for arguments in (("--debug", "app"), ("app", "--debug")):
@@ -193,7 +193,9 @@ class CliTests(unittest.TestCase):
 
                 self.assertEqual(status, 0)
                 self.assertEqual(errors, "")
-                build_project.assert_called_once_with(Path("app"), debug=True)
+                build_project.assert_called_once_with(
+                    Path("app"), debug=True, checked_int=False
+                )
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from Py2APK.compiler_j.compare import _has_order
 from Py2APK.compiler_j.comprehensions import _listed
 from Py2APK.compiler_j.generic import (
     _OBJECT,
+    _fixed_tuple,
     _has_entries,
     _is_empty_container,
     _items_of,
@@ -19,7 +20,9 @@ from Py2APK.compiler_j.generic import (
     _map_items,
     _map_type,
     _set_type,
+    _stored,
     _tuple_items,
+    _tuple_of,
     _tuple_type,
 )
 from Py2APK.compiler_j.passes.facts import (
@@ -30,7 +33,6 @@ from Py2APK.compiler_j.passes.facts import (
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
-    _ARRAY_LOAD,
     _ARRAY_STORE,
     _HASH_SET,
     _HASH_SET_OWNER,
@@ -281,8 +283,6 @@ class _CollectionsMixin(_CompilerBase):
         wanted = self.wanted_items.get(id(node))
         if wanted is not None:
             return wanted * len(node.elts)
-        if not node.elts:
-            raise self.error(node, "an empty tuple has no element type")
         kinds: list[str] = []
         for item in node.elts:
             if isinstance(item, ast.Starred):
@@ -323,7 +323,7 @@ class _CollectionsMixin(_CompilerBase):
         if element is None:
             raise self.error(node, "subscript needs an array, a list, or a string")
         if sequence.startswith("["):
-            self._instruction(_ARRAY_LOAD.get(element, "aaload"))
+            self._load_item(element)
             return element
         self._instruction(f"invokevirtual {_ARRAY_LIST_OWNER}/get(I)Ljava/lang/Object;")
         return self._restore_yield_type(element)
@@ -377,10 +377,9 @@ class _CollectionsMixin(_CompilerBase):
         self._wrap_index(target.slice, sequence)
         self._load_local(held)
         if sequence.startswith("["):
-            self._instruction(_ARRAY_STORE.get(element, "aastore"))
+            self._store_item(element)
             return
-        if not element.startswith(("L", "[")):
-            self._box(element)
+        self._box(element)
         self._instruction(
             f"invokevirtual {_ARRAY_LIST_OWNER}/set(ILjava/lang/Object;)Ljava/lang/Object;"
         )
@@ -460,10 +459,28 @@ class _CollectionsMixin(_CompilerBase):
         if sequence == _STRING:
             return sequence
         if sequence.startswith("["):
+            if _tuple_items(sequence) is not None:
+                return self._type_of_tuple_slice(node.slice, sequence)
             element = sequence[1:]
             if element in _NEWARRAY or element.startswith(("L", "[")):
                 return sequence
         raise self.error(node, "subscript needs an array, a list, or a string")
+
+    def _type_of_tuple_slice(self, bounds: ast.expr, sequence: str) -> str:
+        """Return the type of a slice of a tuple with items of different types."""
+        parts = (
+            (bounds.lower, bounds.upper, bounds.step)
+            if isinstance(bounds, ast.Slice)
+            else ()
+        )
+        found = [None if part is None else _literal_int(part) for part in parts]
+        if any(
+            number is None and part is not None
+            for part, number in zip(parts, found, strict=True)
+        ):
+            return _tuple_of(_OBJECT)
+        items = _tuple_items(sequence) or ()
+        return _fixed_tuple(items[slice(*found)])
 
     def _subscript_slice_load(self, node: ast.Subscript) -> str:
         bounds = node.slice
@@ -711,6 +728,7 @@ class _CollectionsMixin(_CompilerBase):
         if kind is not None:
             self._instruction(f"newarray {kind}")
             return
+        element = _stored(element)
         internal = (
             element[1:-1]
             if element.startswith("L") and element.endswith(";")
@@ -808,7 +826,8 @@ class _CollectionsMixin(_CompilerBase):
     def _tuple_literal(self, node: ast.Tuple) -> str:
         kinds = self._tuple_types(node)
         if len(set(kinds)) == 1:
-            return self._java_array(node, kinds[0])
+            _ = self._java_array(node, kinds[0])
+            return _tuple_of(kinds[0])
         return self._emit_tuple(node, kinds)
 
     def _list_literal(self, node: ast.List) -> str:
@@ -850,18 +869,15 @@ class _CollectionsMixin(_CompilerBase):
             if current in {"lambda", "V"}:
                 raise self.error(item, f"a {kind} element needs a value type")
             element = self._joined_type(node, element, current, kind)
-        if element is None:
-            return _OBJECT  # All items are empty containers.
-        if element == "null":
-            raise self.error(node, f"a {kind} element needs a value type")
-        return element
+        # All items are empty containers, or ``None``.
+        return _OBJECT if element in {None, "null"} else element
 
     def _joined_type(
         self, node: ast.AST, known: str | None, current: str, kind: str
     ) -> str:
         """Return the one type of two items, such as float for an int and a float."""
         current = _jvm_descriptor(current)
-        if known is None or known == current:
+        if known is None:
             return current
         try:
             return self._common_type(node, known, current)
@@ -874,24 +890,14 @@ class _CollectionsMixin(_CompilerBase):
         count = ast.Constant(value=len(node.elts))
         ast.copy_location(count, node)
         _ = self._constant(count)
-        kind = _NEWARRAY.get(element)
-        if kind is None:
-            internal = (
-                element[1:-1]
-                if element.startswith("L") and element.endswith(";")
-                else element
-            )
-            self._instruction(f"anewarray {internal}")
-        else:
-            self._instruction(f"newarray {kind}")
-        store = _ARRAY_STORE.get(element, "aastore")
+        self._emit_blank_array(element)
         for index, item in enumerate(node.elts):
             self._instruction("dup")
             position = ast.Constant(value=index)
             ast.copy_location(position, node)
             _ = self._constant(position)
             self._emit_as(item, element)
-            self._instruction(store)
+            self._store_item(element)
         return _array_descriptor(element)
 
     def _array_list(self, node: ast.List, element: str) -> str:
@@ -936,14 +942,17 @@ class _CollectionsMixin(_CompilerBase):
         value_type: str | None = None
         for key, value in zip(node.keys, node.values, strict=True):
             current_key, current_value = self._entry_types(key, value)
-            if current_key in {"null", "lambda"} or current_value in {"V", "lambda"}:
+            if current_key in {"V", "lambda"} or current_value in {"V", "lambda"}:
                 raise self.error(node, "a dict key and value need value types")
             key_type = self._joined_type(node, key_type, current_key, "dict key")
             if not _is_empty_container(value):
                 value_type = self._joined_type(node, value_type, current_value, "dict")
         if key_type is None:
             raise self.error(node, "a dict has no key type")
-        return key_type, _OBJECT if value_type in {None, "null"} else value_type
+        return (
+            _OBJECT if key_type == "null" else key_type,
+            _OBJECT if value_type in {None, "null"} else value_type,
+        )
 
     def _entry_types(self, key: ast.expr | None, value: ast.expr) -> tuple[str, str]:
         """Return the types of one entry, or of all entries of ``**value``."""
@@ -1003,12 +1012,7 @@ class _CollectionsMixin(_CompilerBase):
         self._instruction("dup")
         size = self._require_method(_ARRAY_LIST_OWNER, "size", (), static=False)
         self._invoke(size, "size")
-        internal = (
-            element[1:-1]
-            if element.startswith("L") and element.endswith(";")
-            else element
-        )
-        self._instruction(f"anewarray {internal}")
+        self._emit_blank_array(element)
         signature = self._require_method(
             _ARRAY_LIST_OWNER,
             "toArray",

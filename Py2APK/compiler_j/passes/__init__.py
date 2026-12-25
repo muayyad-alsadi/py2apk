@@ -426,6 +426,10 @@ register_processor("iter_builtin", _calls.is_iter_builtin, _calls.lower_iter_bui
 register_processor("math_constant", _calls.is_math_constant, _calls.lower_math_constant)
 register_processor("builtin_key", _calls.is_builtin_key, _calls.lower_builtin_key)
 register_processor("asyncio_task", _calls.is_asyncio_task, _calls.lower_asyncio_task)
+register_processor("pow_call", _calls.is_pow_call, _calls.lower_pow_call)
+register_processor("empty_test", _calls.is_empty_test, _calls.lower_empty_test)
+register_processor("from_keys", _calls.is_from_keys, _calls.lower_from_keys)
+register_processor("many_loops", _calls.is_many_loops, _calls.lower_many_loops)
 register_processor("made_container", _calls.is_made_container, _calls.lower_made_container)
 register_processor(
     "loaded_dataclass", _calls.is_loaded_dataclass, _calls.lower_loaded_dataclass

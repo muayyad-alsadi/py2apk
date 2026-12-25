@@ -9,7 +9,17 @@ from typing import Any, ClassVar, cast
 
 from Py2APK.compiler_j.base import _CompilerBase
 from Py2APK.compiler_j.comprehensions import _Emit, _InnerFor, _listed
-from Py2APK.compiler_j.generic import _OBJECT, _items_of, _tuple_type, _Typed
+from Py2APK.compiler_j.generic import (
+    _OBJECT,
+    _is_empty_container,
+    _is_tuple,
+    _items_of,
+    _set_type,
+    _tuple_of,
+    _tuple_type,
+    _Typed,
+    _view_name,
+)
 from Py2APK.compiler_j.types import (
     _BOX_METHODS,
     _BOXED,
@@ -36,10 +46,25 @@ _INSTANCE_CLASSES = {
     "int": "java/lang/Integer",
     "float": _FLOAT_CLASS,
     "bool": "java/lang/Boolean",
-    "list": "java/util/List",
+    "list": "list",
+    "tuple": "tuple",
     "dict": "java/util/Map",
-    "set": "java/util/Set",
+    "set": "set",
+    "frozenset": "py2apk/FrozenSet",
 }
+_VALUE_OF = {"I": "I", "J": "J", "C": "C", "B": "I", "S": "I"}
+"""The parameter of ``String.valueOf`` for each number type."""
+_RUNTIME_CLASSES = {
+    "set": ("is_set", "java/util/Set"),
+    "list": ("is_list", "java/util/List"),
+    "tuple": ("is_tuple", ""),
+}
+"""The Python types that ``instanceof`` cannot test: the function and the class.
+
+A tuple has no class here, because its items have no known type.
+"""
+
+
 def _call_name(name: str, *arguments: ast.expr) -> ast.Call:
     return ast.Call(ast.Name(name, ast.Load()), list(arguments), [])
 
@@ -60,6 +85,10 @@ class _BuiltinsMixin(_CompilerBase):
         "sum": "_sum_call",
         "any": "_any_call",
         "all": "_all_call",
+        "len": "_len_of_range",
+        "pow": "_mod_pow_call",
+        "frozenset": "_frozenset_call",
+        "tuple": "_tuple_call",
         "min": "_extreme_call",
         "max": "_extreme_call",
         "round": "_round_call",
@@ -106,7 +135,7 @@ class _BuiltinsMixin(_CompilerBase):
         """Return whether the Java text of a value is not the Python text."""
         if descriptor in {"Z", "F", "D", "null", _OBJECT} or descriptor in _UNBOXED:
             return True
-        if self._sequence_element(descriptor) is not None:
+        if self._sequence_element(descriptor) is not None or _is_tuple(descriptor):
             return True
         if not descriptor.startswith("L"):
             return False
@@ -138,13 +167,9 @@ class _BuiltinsMixin(_CompilerBase):
                 self._instruction("invokestatic py2apk/fmt_f2d(F)D")
             self._instruction(f"invokestatic py2apk/float_text(D){_STRING}")
             return _STRING
-        if descriptor in {"I", "J", "C"}:
-            self._instruction(
-                f"invokestatic java/lang/String/valueOf({descriptor}){_STRING}"
-            )
-            return _STRING
-        if descriptor in {"B", "S"}:
-            self._instruction(f"invokestatic java/lang/String/valueOf(I){_STRING}")
+        number = _VALUE_OF.get(descriptor)
+        if number is not None:
+            self._instruction(f"invokestatic java/lang/String/valueOf({number}){_STRING}")
             return _STRING
         if descriptor == "Z":
             self._instruction(f"invokestatic py2apk/fmt_bool(Z){_STRING}")
@@ -156,9 +181,21 @@ class _BuiltinsMixin(_CompilerBase):
         ):
             self._instruction(f"invokestatic py2apk/exception_repr({_OBJECT}){_STRING}")
             return _STRING
+        if self._view_text(descriptor):
+            return _STRING
+        self._box(descriptor)
         name = "represent" if node.quoted else "text"
         self._instruction(f"invokestatic py2apk/{name}({_OBJECT}){_STRING}")
         return _STRING
+
+    def _view_text(self, descriptor: str) -> bool:
+        """Change a view of a dict on the stack to its text, such as ``dict_keys``."""
+        name = _view_name(descriptor)
+        if not name:
+            return False
+        self._instruction(f'ldc "{name}"')
+        self._instruction(f"invokestatic py2apk/view_text({_OBJECT}{_STRING}){_STRING}")
+        return True
 
     def _str_call(self, node: ast.Call, emit: bool) -> str:
         if not node.args:
@@ -303,11 +340,76 @@ class _BuiltinsMixin(_CompilerBase):
         self._instruction(f"{done}:", indented=False)
         return "Z"
 
+    def _len_of_range(self, node: ast.Call, emit: bool) -> str | None:
+        """Lower ``len(range(...))`` to a number, with no list."""
+        source = node.args[0] if len(node.args) == 1 and not node.keywords else None
+        if not isinstance(source, ast.Call) or not isinstance(source.func, ast.Name):
+            return None
+        if source.func.id != "range" or self._is_shadowed("range"):
+            return None
+        if self._type_of(source) != "Lpy2apk$gen$1;":
+            return None
+        if emit:
+            start, step = ast.Constant(0), ast.Constant(1)
+            bounds = [start, *source.args] if len(source.args) == 1 else source.args
+            for bound in [*bounds, step][:3]:
+                self._emit_as(_placed(bound, node), "I")
+            self._instruction("invokestatic py2apk/range_len(III)I")
+        return "I"
+
+    def _frozenset_call(self, node: ast.Call, emit: bool) -> str:
+        """Lower ``frozenset(items)`` and ``frozenset()``."""
+        if len(node.args) > 1 or node.keywords:
+            raise self.error(node, "frozenset() accepts one argument")
+        empty = not node.args or _is_empty_container(node.args[0])
+        item = _OBJECT if empty else self._side_item(node.args[0])
+        if emit:
+            blank = _placed(ast.List([], ast.Load()), node)
+            source = blank if empty else node.args[0]
+            self._emit_collection(source, _set_type(_OBJECT), any_type=True)
+            self._freeze()
+        return _set_type(item, "frozen")
+
+    def _mod_pow_call(self, node: ast.Call, emit: bool) -> str:
+        """Lower ``pow(a, b, m)``. A processor lowers ``pow(a, b)``."""
+        if len(node.args) != 3 or node.keywords:
+            raise self.error(node, "pow() accepts two or three values")
+        kinds = [self._number_type(item) for item in node.args]
+        if not set(kinds) <= {"I", "J"}:
+            raise self.error(node, "pow() with three arguments needs int")
+        if emit:
+            for item in node.args:
+                self._emit_as(item, "J")
+            self._instruction("invokestatic py2apk/mod_pow(JJJ)J")
+            if kinds[2] == "I":
+                self._instruction("l2i")
+        return kinds[2]
+
+    def _extreme_or_default(self, node: ast.Call, emit: bool) -> str:
+        """Lower ``min(xs, default=d)``. ``d`` is only for an empty ``xs``."""
+        name = cast("ast.Name", node.func).id
+        if len(node.args) != 1 or [item.arg for item in node.keywords] != ["default"]:
+            raise self.error(node, f"{name}() accepts default= only with one iterable")
+        default = node.keywords[0].value
+        values = _listed(node.args[0])
+        item = self._item_of(self._type_of(values))
+        result = self._unify_default_type(item, self._type_of(default), node)
+        if not emit:
+            return result
+        held = self._hold_value(values)
+        self._emit_as(default, result)
+        best = self._named_temp(result, node).id
+        found = _call_name(name, held)
+        keep = ast.Assign([ast.Name(best, ast.Store())], found)
+        self._statement(_placed(ast.If(_call_name("len", held), [keep], []), node))
+        self._load_local(best)
+        return result
+
     def _extreme_call(self, node: ast.Call, emit: bool) -> str | None:
         """Lower ``min`` and ``max``. Two numbers use the Java method."""
-        name = cast("ast.Name", node.func).id
         if node.keywords:
-            raise self.error(node, f"{name}() accepts only values")
+            return self._extreme_or_default(node, emit)
+        name = cast("ast.Name", node.func).id
         if len(node.args) == 2:
             kinds = [self._number_type(item) for item in node.args]
             if all(kind in _BOX_METHODS for kind in kinds):
@@ -336,6 +438,15 @@ class _BuiltinsMixin(_CompilerBase):
         self._each_value(node, held, keep)
         self._load_local(best)
         return result
+
+    def _tuple_call(self, node: ast.Call, emit: bool) -> str:
+        """Lower ``tuple(items)``. A pass changed ``items`` to a comprehension."""
+        source = self._one_argument(node, "tuple")
+        element = self._item_of(self._type_of(source))
+        if emit:
+            _ = self._expression(source)
+            self._emit_to_array(element)
+        return _tuple_of(element)
 
     def _zip_call(self, node: ast.Call, emit: bool) -> str:
         if len(node.args) < 2 or node.keywords:
@@ -385,7 +496,8 @@ class _BuiltinsMixin(_CompilerBase):
             raise self.error(
                 node, f"default has type {default_desc}, expected {item_desc}"
             )
-        if _OBJECT in {item_desc, default_desc}:
+        tuples = _is_tuple(item_desc) and _is_tuple(default_desc)
+        if tuples or _OBJECT in {item_desc, default_desc}:
             return _OBJECT
         wider = _wider_number(item_desc, default_desc)
         if wider is not None:
@@ -451,8 +563,7 @@ class _BuiltinsMixin(_CompilerBase):
             return result_desc
         _ = self._expression(node.args[0])
         actual_default = self._expression(node.args[1])
-        if actual_default in _BOX_METHODS:
-            self._box(actual_default)
+        self._box(actual_default)
         self._instruction(
             "invokestatic py2apk/next_or"
             "(Ljava/util/Iterator;Ljava/lang/Object;)Ljava/lang/Object;"
@@ -497,7 +608,11 @@ class _BuiltinsMixin(_CompilerBase):
         done = self._label("instance")
         for internal in classes:
             self._load_local(held)
-            self._instruction(f"instanceof {internal}")
+            tested = _RUNTIME_CLASSES.get(internal)
+            if tested is None:
+                self._instruction(f"instanceof {internal}")
+            else:
+                self._instruction(f"invokestatic py2apk/{tested[0]}({_OBJECT})Z")
             if internal != classes[-1]:
                 self._instruction("dup")
                 self._instruction(f"ifne {done}")
@@ -520,9 +635,24 @@ class _BuiltinsMixin(_CompilerBase):
         local = self.locals.get(name)
         if local is None or len(classes) != 1:
             return None
-        wanted = "D" if classes[0] == _FLOAT_CLASS else _descriptor(classes[0])
+        proved = _RUNTIME_CLASSES.get(classes[0], ("", classes[0]))[1]
+        if not proved:
+            return None
+        wanted = "D" if proved == _FLOAT_CLASS else _descriptor(proved)
         listed = name in self.list_elements or not local[1].startswith("L")
         return None if listed or local[1] == wanted else (name, wanted)
+
+    def _proved_place(self, name: str, wanted: str) -> tuple[int, str]:
+        """Convert the local ``name`` to ``wanted``, and return its new place."""
+        self._load_local(name)
+        if wanted == "D":
+            self._instruction("checkcast java/lang/Number")
+            self._instruction("invokevirtual java/lang/Number/doubleValue()D")
+        elif wanted == "Ljava/util/List;":
+            self._instruction(f"invokestatic py2apk/as_list({_OBJECT}){wanted}")
+        else:
+            self._instruction(f"checkcast {_internal_name(wanted)}")
+        return self.locals[self._hold_temp(wanted)]
 
     @contextmanager
     def _narrowed(
@@ -545,17 +675,8 @@ class _BuiltinsMixin(_CompilerBase):
                 continue
             name, wanted = found
             saved.setdefault(name, self.locals[name])
-            if emit:
-                self._load_local(name)
-                if wanted == "D":
-                    self._instruction("checkcast java/lang/Number")
-                    self._instruction("invokevirtual java/lang/Number/doubleValue()D")
-                else:
-                    self._instruction(f"checkcast {_internal_name(wanted)}")
-                held = self._hold_temp(wanted)
-                self.locals[name] = self.locals[held]
-            else:
-                self.locals[name] = (self.locals[name][0], wanted)
+            held = (self.locals[name][0], wanted)
+            self.locals[name] = self._proved_place(name, wanted) if emit else held
         try:
             yield
         finally:

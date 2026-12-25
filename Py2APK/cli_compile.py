@@ -23,6 +23,7 @@ from Py2APK.compiler_j import (
     index_project_types,
 )
 from Py2APK.compiler_j.infer import function_list_param_facts, method_kind
+from Py2APK.compiler_j.types import Target
 from Py2APK.jar_index import JarCatalog, missing_jar
 from Py2APK.module_resolve import resolve_module, stdlib_root
 from Py2APK.stdlib_cache import (
@@ -75,26 +76,50 @@ def _parse_source(source: Path) -> ast.Module | None:
         return None
 
 
-def _imported_modules(source: Path) -> list[str]:
+def _import_lines(source: Path) -> list[tuple[str, int]]:
+    """Return the name and the line of each module that ``source`` imports."""
     tree = _parse_source(source)
     if tree is None:
         return []
-    names: list[str] = []
+    found: list[tuple[str, int]] = []
     for node in ast.walk(tree):
+        names: list[str | None] = []
         if isinstance(node, ast.Import):
-            names.extend(
-                alias.name
-                for alias in node.names
-                if alias.name not in {"typing", "collections.abc", "dataclasses"}
-            )
-        elif (
-            isinstance(node, ast.ImportFrom)
-            and node.level == 0
-            and node.module
-            not in {None, "__future__", "typing", "collections.abc", "dataclasses"}
-        ):
-            names.append(node.module)
-    return names
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            names = [node.module]
+        line = getattr(node, "lineno", 0)
+        found.extend(
+            (name, line)
+            for name in names
+            if name is not None and name not in _IGNORED_IMPORTS
+        )
+    return found
+
+
+def _imported_modules(source: Path) -> list[str]:
+    return [name for name, _line in _import_lines(source)]
+
+
+def _import_site(
+    failed: Path | None, sources: list[Path], project_root: Path
+) -> str:
+    """Return the import of the user that leads to ``failed``, as a prefix.
+
+    The result is empty when ``failed`` is a file of the user.
+    """
+    source_root = project_root / "src"
+    if failed is None or _is_under(failed, source_root):
+        return ""
+    target = failed.resolve()
+    for source in sources:
+        if not _is_under(source, source_root):
+            continue
+        for name, line in _import_lines(source):
+            found = resolve_module(name, project_root)
+            if found is not None and target in _closure([found], project_root):
+                return f"{source}:{line}: unsupported import {name}: "
+    return ""
 
 
 def _closure(sources: list[Path], project_root: Path) -> list[Path]:
@@ -143,7 +168,9 @@ def _needs_runtime(source: Path) -> bool:
     return any(isinstance(node, _RUNTIME_NODES) for node in ast.walk(tree))
 
 
-def compile_project(project_root: Path | None = None) -> int:
+def compile_project(
+    project_root: Path | None = None, *, checked_int: bool = False
+) -> int:
     root = Path.cwd() if project_root is None else project_root
     required = [root / relative for relative in REQUIRED_PATHS]
     missing = [path for path in required if not path.exists()]
@@ -177,7 +204,7 @@ def compile_project(project_root: Path | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     try:
-        min_api = _min_api(root)
+        target = Target(_min_api(root), checked_int)
     except (RuntimeError, TypeError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -193,28 +220,36 @@ def compile_project(project_root: Path | None = None) -> int:
     catalog = (
         JarCatalog.of_project(root / "jars.db") if (root / "jars.db").is_file() else None
     )
-    modified = _modified_sources(sources, root, jasmin_root)
-    extras = [source for source in sources if not _is_under(source, source_root)]
-    project_types = (
-        index_project_types(source_root, extras, catalog=catalog) if modified else {}
+    options = " checked-int" if checked_int else ""
+    modified = (
+        _modified_sources(sources, root, jasmin_root)
+        if stamp_matches(jasmin_root, options)
+        else list(sources)
     )
+    extras = [source for source in sources if not _is_under(source, source_root)]
     compiled = 0
-    with tqdm(modified, desc="compiling ...") as progress:
-        try:
+    try:
+        project_types = (
+            index_project_types(source_root, extras, catalog=catalog)
+            if modified
+            else {}
+        )
+        with tqdm(modified, desc="compiling ...") as progress:
             for source in progress:
                 progress.set_description(_display_path(source, root) if _is_under(source, root) else source.name)
-                _compile_source(source, root, jasmin_root, catalog, project_types, min_api)
+                _compile_source(source, root, jasmin_root, catalog, project_types, target)
                 compiled += 1
-        except (JasminCompilerError, OSError) as error:
-            print(f"error: {error}", file=sys.stderr)
-            print(f"scanned: {len(sources)}; modified: {len(modified)}; compiled: {compiled}")
-            if catalog is not None:
-                catalog.close()
-            return 1
+    except (JasminCompilerError, OSError) as error:
+        site = _import_site(getattr(error, "source", None), sources, root)
+        print(f"error: {site}{error}", file=sys.stderr)
+        print(f"scanned: {len(sources)}; modified: {len(modified)}; compiled: {compiled}")
+        if catalog is not None:
+            catalog.close()
+        return 1
 
     if modified:
         _update_interface_cache(sources, modified, root, jasmin_root)
-        write_stamp(jasmin_root)
+        write_stamp(jasmin_root, options)
 
     print(
         f"scanned: {len(sources)}; modified: {len(modified)}; compiled: {compiled}"
@@ -509,8 +544,6 @@ def _update_interface_cache(
 
 
 def _modified_sources(sources: list[Path], project_root: Path, jasmin_root: Path) -> list[Path]:
-    if not stamp_matches(jasmin_root):
-        return list(sources)
     directly_modified: list[Path] = []
     config = project_root / "apktool.yml"
     config_mtime = config.stat().st_mtime_ns if config.is_file() else 0
@@ -557,7 +590,7 @@ def _compile_source(
     jasmin_root: Path,
     catalog: JarCatalog | None,
     project_types: dict[str, LocalType],
-    min_api: int | None,
+    target: Target,
 ) -> None:
     output = _output_for(source, project_root, jasmin_root)
     if _is_under(source, stdlib_root()):
@@ -565,7 +598,10 @@ def _compile_source(
         return
     if catalog is None:
         raise JasminCompilerError("jars.db is missing")
-    compile_py2j(source, output, catalog, project_types, min_api)
+    try:
+        compile_py2j(source, output, catalog, project_types, target)
+    except JasminCompilerError as error:
+        raise error.of(source) from None
 
 
 def _copy_cached(source: Path, output: Path) -> None:

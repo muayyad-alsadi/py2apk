@@ -23,7 +23,6 @@ from Py2APK.compiler_j.generic import (
     _tuple_items,
 )
 from Py2APK.compiler_j.types import (
-    _ARRAY_STORE,
     _BOX_METHODS,
     _JSON_DUMPS,
     _JSON_OBJECT,
@@ -38,6 +37,7 @@ from Py2APK.compiler_j.types import (
     JasminCompilerError,
     LocalType,
     _array_descriptor,
+    _boxes,
     _converts_box,
     _DefaultField,
     _descriptor,
@@ -137,7 +137,7 @@ _UNTYPED_CASTS = {
 def _needs_boxing(parameters: tuple[str, ...], arguments: tuple[str, ...]) -> bool:
     return any(
         _converts_box(actual, wanted)
-        or (wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS)
+        or (wanted == "Ljava/lang/Object;" and _boxes(actual))
         for actual, wanted in zip(arguments, parameters, strict=False)
     )
 
@@ -2419,7 +2419,7 @@ class _CallsMixin(_CompilerBase):
                     f"parameter; pass list({argument.id}) to copy",
                 )
         actual = self._expression_as(argument, wanted)
-        if wanted == "Ljava/lang/Object;" and actual in _BOX_METHODS:
+        if wanted == "Ljava/lang/Object;" and _boxes(actual):
             self._box(actual)
             actual = wanted
         if not self._compatible(actual, wanted):
@@ -2431,16 +2431,12 @@ class _CallsMixin(_CompilerBase):
 def _emit_empty_tuple(
     compiler: _CallsMixin, argument: ast.expr, wanted: str
 ) -> bool:
-    if not _is_empty_tuple(argument):
+    if not _is_empty_tuple(argument) or wanted == _OBJECT:
         return False
     if wanted.startswith("["):
         element = compiler._sequence_element(wanted) or wanted[1:]
         compiler._emit_int(0)
         compiler._emit_blank_array(element)
-        return True
-    if wanted == _OBJECT:
-        compiler._emit_int(0)
-        compiler._emit_blank_array(_OBJECT)
         return True
     return False
 
@@ -2585,7 +2581,7 @@ def _emit_call_arguments(
             compiler._instruction(
                 f"getstatic {slot.owner}/{slot.field_name} {_jvm_descriptor(slot.descriptor)}"
             )
-            if wanted == _OBJECT and slot.descriptor in _BOX_METHODS:
+            if wanted == _OBJECT and _boxes(slot.descriptor):
                 compiler._box(slot.descriptor)
             continue
         if id(slot) in held:
@@ -2657,7 +2653,6 @@ def _emit_varargs(
     if not any(isinstance(item, ast.Starred) for item in varargs):
         compiler._emit_int(len(varargs))
         compiler._emit_blank_array(elem_desc)
-        store = _ARRAY_STORE.get(elem_desc, "aastore")
         for idx, item in enumerate(varargs):
             compiler._instruction("dup")
             compiler._emit_int(idx)
@@ -2665,7 +2660,7 @@ def _emit_varargs(
                 compiler._load_local(held[id(item)][0])
             else:
                 compiler._emit_expected_argument(item, elem_desc)
-            compiler._instruction(store)
+            compiler._store_item(elem_desc)
         return
     compiler._instruction("new java/util/ArrayList")
     compiler._instruction("dup")
@@ -2680,8 +2675,7 @@ def _emit_varargs(
             compiler._load_local(held[id(item)][0])
         else:
             compiler._emit_expected_argument(item, elem_desc)
-        if elem_desc in _BOX_METHODS:
-            compiler._box(elem_desc)
+        compiler._box(elem_desc)
         compiler._instruction(
             "invokevirtual java/util/ArrayList/add(Ljava/lang/Object;)Z"
         )
@@ -2714,14 +2708,10 @@ def _emit_starred_into_list(
         compiler._load_local(buf)
         compiler._emit_element(seq_name, seq_desc, index, src_elem)
         if src_elem == _OBJECT and elem_desc != _OBJECT:
-            _ = compiler._from_object(elem_desc)
-            if elem_desc in _BOX_METHODS:
-                compiler._box(elem_desc)
+            compiler._box(compiler._from_object(elem_desc))
         elif (src_elem, elem_desc) in _WIDEN:
-            _ = compiler._widen(src_elem, elem_desc)
-            if elem_desc in _BOX_METHODS:
-                compiler._box(elem_desc)
-        elif src_elem in _BOX_METHODS:
+            compiler._box(compiler._widen(src_elem, elem_desc))
+        else:
             compiler._box(src_elem)
         compiler._instruction(
             "invokevirtual java/util/ArrayList/add(Ljava/lang/Object;)Z"
@@ -2759,8 +2749,7 @@ def _emit_kwargs(
             compiler._load_local(held[id(val_expr)][0])
         else:
             compiler._emit_expected_argument(val_expr, val_desc)
-        if val_desc in _BOX_METHODS:
-            compiler._box(val_desc)
+        compiler._box(val_desc)
         compiler._instruction(
             "invokevirtual java/util/LinkedHashMap/put"
             "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"

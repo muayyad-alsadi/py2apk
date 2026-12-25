@@ -37,9 +37,9 @@ Read [facts.md](facts.md) first. Do not run in parallel with
 
 - [x] Add one shared helper in `Py2APK/compiler_j/base.py` emitting
       `Float/... F` or `Double/... D` for non-finite values; wire it into
-      `_constant` (`Py2APK/compiler_j/base.py:440`), `_expression_as`
+      `_constant` (`Py2APK/compiler_j/base.py:469`), `_expression_as`
       (`Py2APK/compiler_j/base.py:663`), and `_operand`
-      (`Py2APK/compiler_j/expr.py:228`); guard `_float_text` (`Py2APK/compiler_j/types.py:731`)
+      (`Py2APK/compiler_j/expr.py:228`); guard `_float_text` (`Py2APK/compiler_j/types.py:764`)
       and `_wide_literal` (`Py2APK/compiler_j/types.py:753`). Register any missing JVM fields in
       `Py2APK/stdlib_cache.py` and `tests/_compile_helpers.py`.
 - [x] Add `inf` and `nan` to `_MATH_VALUES` in
