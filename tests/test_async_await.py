@@ -525,21 +525,20 @@ class AsyncAwaitCompileTests(unittest.TestCase):
         self.assertIn(
             ".method public run(Lpy2apk/Promise;I)Lpy2apk/Promise;", owner
         )
-        self.assertIn("new py2apk/Promise", owner)
+        self.assertIn("new Host/Host$async$1", owner)
         self.assertIn(
-            "invokevirtual py2apk/Promise/schedule(Ljava/lang/Runnable;)V", owner
+            "invokevirtual py2apk/Promise/schedule_self()V", owner
         )
-        self.assertIn(".implements java/lang/Runnable", task)
-        self.assertIn('.field private "$promise" Lpy2apk/Promise;', task)
+        self.assertIn(".super py2apk/Promise", task)
         self.assertIn('.field private "$self" LHost/Host;', task)
         self.assertIn('.field private "promise" Lpy2apk/Promise;', task)
         self.assertIn('.field private "delta" I', task)
-        self.assertIn(".method public $body()I", task)
-        self.assertIn(".method public static pause$direct()V", module)
+        self.assertIn(".method public $step()V", task)
+        self.assertIn(".method public static pause$enter()Lpy2apk/Promise;", module)
         self.assertIn(
-            ".method public run$direct(Lpy2apk/Promise;I)I", owner
+            ".method public run$enter(Lpy2apk/Promise;I)Lpy2apk/Promise;", owner
         )
-        self.assertIn("invokestatic Host/pause$direct()V", task)
+        self.assertIn("invokestatic Host/pause$enter()Lpy2apk/Promise;", task)
         self.assertIn(".catch java/lang/Throwable", task)
         self.assertIn("py2apk/Promise/complete(Ljava/lang/Object;)V", task)
         self.assertIn("py2apk/Promise/fail(Ljava/lang/Throwable;)V", task)
@@ -559,6 +558,21 @@ class AsyncAwaitCompileTests(unittest.TestCase):
 
     def test_async_with_rejection_table(self) -> None:
         _assert_rejected_compile_cases(self, _ASYNC_WITH_REJECTED_CASES)
+
+    def test_rejects_await_inside_java_lock_with(self) -> None:
+        source = """\
+from java.util.concurrent.locks import Lock
+
+async def step() -> int:
+    return 1
+
+async def bad(lock: Lock) -> int:
+    with lock:
+        return await step()
+"""
+        with self.assertRaises(JasminCompilerError) as raised:
+            _ = _compiled_host_output(source)
+        self.assertIn("asyncio.Lock", str(raised.exception))
 
     def test_generator_and_list_unboxing_checkcast(self) -> None:
         source = """\
@@ -612,9 +626,9 @@ async def top() -> int:
             {"Helper.py": helper, "Main.py": caller}
         )
         self.assertIn(
-            "invokevirtual Helper/Worker/calc$direct(I)I", task_text
+            "invokevirtual Helper/Worker/calc$enter(I)Lpy2apk/Promise;", task_text
         )
-        self.assertIn("invokestatic Helper/value$direct()I", task_text)
+        self.assertIn("invokestatic Helper/value$enter()Lpy2apk/Promise;", task_text)
 
 
 class AsyncAwaitJvmTests(unittest.TestCase):
@@ -1126,6 +1140,216 @@ def bad() -> None:
             JasminCompilerError, "unknown type 'asyncio.Nope'"
         ):
             _compiled_with_stdlib_outputs(bad_source)
+
+
+    def test_phase2_suspend_forms_and_overrides_at_ceiling_one(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("JVM tools not available")
+        jasmin_jar, _, java_bin = tools
+        source = """\
+import asyncio
+from contextlib import aclosing
+from py2apk import Promise, resolved
+
+class SyncBase:
+    async def run(self, x: int) -> int:
+        return x + 1
+
+class PausingSub(SyncBase):
+    async def run(self, x: int) -> int:
+        await asyncio.sleep(0.0)
+        return (await super().run(x)) + 10
+
+class PausingBase:
+    async def run(self, x: int) -> int:
+        await asyncio.sleep(0.0)
+        return x + 2
+
+class SyncSub(PausingBase):
+    async def run(self, x: int) -> int:
+        return x + 20
+
+class DefSub(PausingBase):
+    def run(self, x: int) -> Promise[int]:
+        return resolved(x + 30)
+
+class Gate:
+    log: list[str]
+
+    def __init__(self, log: list[str]) -> None:
+        self.log = log
+
+    async def __aenter__(self) -> int:
+        await asyncio.sleep(0.0)
+        self.log.append("enter")
+        return 7
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> bool:
+        await asyncio.sleep(0.0)
+        self.log.append("exit")
+        return False
+
+class WaitingIter:
+    cur: int
+
+    def __init__(self) -> None:
+        self.cur = 0
+
+    def __aiter__(self) -> WaitingIter:
+        return self
+
+    async def __anext__(self) -> int:
+        await asyncio.sleep(0.0)
+        if self.cur >= 2:
+            raise StopAsyncIteration
+        val = self.cur
+        self.cur = self.cur + 1
+        return val
+
+async def step(v: int, log: list[int]) -> int:
+    await asyncio.sleep(0.0)
+    log.append(v)
+    return v
+
+async def add2(a: int, b: int) -> int:
+    await asyncio.sleep(0.0)
+    return a + b
+
+async def ret_in_finally(log: list[str]) -> int:
+    try:
+        await asyncio.sleep(0.0)
+        return 1
+    finally:
+        await asyncio.sleep(0.0)
+        log.append("fin")
+        return 42
+
+async def agen(log: list[str]) -> int:
+    try:
+        await asyncio.sleep(0.0)
+        yield 10
+        await asyncio.sleep(0.0)
+        yield 20
+    finally:
+        await asyncio.sleep(0.0)
+        log.append("agen_fin")
+
+def sync_get(p: Promise[int]) -> int:
+    return p.get()
+
+async def run() -> None:
+    b1: SyncBase = PausingSub()
+    b2: PausingBase = SyncSub()
+    b3: PausingBase = DefSub()
+    print(f"ovr:{await b1.run(1)},{await b2.run(1)},{await b3.run(1)}")
+
+    log: list[int] = []
+    two = await add2(await step(2, log), await step(3, log))
+    a_and = (await step(0, log)) and (await step(99, log))
+    a_or = (await step(5, log)) or (await step(98, log))
+    tern = (await step(11, log)) if (await step(1, log)) > 0 else (await step(97, log))
+    chk = (await step(1, log)) < (await step(2, log)) < (await step(3, log))
+    fstr = f"v={await step(6, log)}"
+    assert (await step(1, log)) == 1
+    mval = 0
+    match await step(2, log):
+        case 2:
+            mval = 22
+        case _:
+            mval = 0
+    arr = [10, 20, 30]
+    sub = arr[await step(1, log)]
+    acc = 4
+    acc += await step(5, log)
+    if (await step(1, log)) == 1:
+        acc += 1
+    w = 0
+    while (await step(w, log)) < 2:
+        w += 1
+    else:
+        w += 10
+    lc = [await step(i, log) for i in range(3) if (await step(i, log)) > 0]
+    sc = {await step(i, log) for i in range(2)}
+    dc = {i: await step(i + 10, log) for i in range(2)}
+    print(f"forms:{two},{a_and},{a_or},{tern},{chk},{fstr},{mval},{sub},{acc},{w},{len(lc)},{len(sc)},{dc[1]}")
+
+    slog: list[str] = []
+    rf = await ret_in_finally(slog)
+    async with Gate(slog) as gv:
+        slog.append(f"g={gv}")
+    async def inner(k: int) -> int:
+        await asyncio.sleep(0.0)
+        return k + gv
+    iv = await inner(3)
+    print(f"ctx:{rf},{iv},{','.join(slog)}")
+
+    sleep_res = await asyncio.sleep(0.01, "ok")
+    sem = asyncio.Semaphore(0)
+    lock = asyncio.Lock()
+    await lock.acquire()
+    bsem = asyncio.BoundedSemaphore(1)
+    await bsem.acquire()
+
+    async def releaser(
+        s: asyncio.Semaphore, lk: asyncio.Lock, bs: asyncio.BoundedSemaphore
+    ) -> None:
+        await asyncio.sleep(0.0)
+        s.release()
+        lk.release()
+        bs.release()
+
+    t = asyncio.create_task(releaser(sem, lock, bsem))
+    await sem.acquire()
+    await lock.acquire()
+    lock.release()
+    await bsem.acquire()
+    bsem.release()
+    await t
+    print(f"sync:{sleep_res},{lock.locked()},{bsem.locked()}")
+
+    glog: list[str] = []
+    async for x in agen(glog):
+        if x == 10:
+            break
+    g2 = agen(glog)
+    v1 = await anext(g2)
+    await g2.aclose()
+    vdef = await anext(g2, -1)
+    async with aclosing(agen(glog)) as g3:
+        v3 = await anext(g3)
+    wseen: list[int] = []
+    async for wv in WaitingIter():
+        wseen.append(wv)
+    got = sync_get(step(77, log))
+    print(f"gen:{v1},{vdef},{v3},{len(wseen)},{got},{len(glog)}")
+
+def main(args: list[str]) -> None:
+    asyncio.run(run())
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            classes = _compile_and_assemble(
+                Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+            )
+            result = _run_verified_class(
+                java_bin, classes, "Main", jvm_args=("-Dpy2apk.pool.max=1",)
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [
+                    "ovr:12,21,31",
+                    "forms:5,0,5,11,True,v=6,22,20,10,12,2,2,11",
+                    "ctx:42,10,fin,enter,g=7,exit",
+                    "sync:ok,False,False",
+                    "gen:10,-1,10,2,77,3",
+                ],
+            )
 
 
 if __name__ == "__main__":

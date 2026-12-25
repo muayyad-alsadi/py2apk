@@ -6,9 +6,7 @@
 """
 
 from java.lang import AutoCloseable, Object, Throwable
-from java.lang.reflect import (
-    InvocationTargetException,  # ty: ignore[missing-module-member]
-)
+from py2apk import Promise, aclose_promise
 
 
 class contextmanager:
@@ -44,23 +42,8 @@ class aclosing:
         exc_value: BaseException | None,
         traceback: object,
     ) -> None:
-        method = self.thing.getClass().getMethod("aclose", None)  # ty: ignore[missing-attribute]
-        try:
-            result = method.invoke(self.thing, None)
-        except InvocationTargetException as error:
-            cause = error.getCause()
-            if cause is not None:
-                raise cause  # noqa: B904
-            raise
-        if result is not None:
-            getter = result.getClass().getMethod("get", None)
-            try:
-                getter.invoke(result, None)
-            except InvocationTargetException as error:
-                cause = error.getCause()
-                if cause is not None:
-                    raise cause  # noqa: B904
-                raise
+        pending: Promise[Object] = aclose_promise(self.thing)  # ty: ignore[invalid-type-form]
+        await pending  # ty: ignore[invalid-await]
 
 
 class nullcontext:

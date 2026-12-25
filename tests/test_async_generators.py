@@ -773,8 +773,8 @@ class Host:
             '.field private "gate" Lpy2apk/Promise;',
             ".method public __aiter__()Lpy2apk/AsyncIterator;",
             ".method public __anext__()Lpy2apk/Promise;",
-            ".method public $anext_direct()Ljava/lang/Object;",
-            ".method public $aclose_direct()V",
+            ".method public $anext_enter()Lpy2apk/Promise;",
+            ".method public $aclose_enter()Lpy2apk/Promise;",
             ".method private $step()Ljava/lang/Object;",
             ".method public run()V",
             "invokevirtual py2apk/Promise/schedule(Ljava/lang/Runnable;)V",
@@ -857,7 +857,7 @@ class Later:
         combined = "\n".join(outputs.values())
         self.assertIn("Later$agen$1", combined)
         self.assertIn(
-            "invokevirtual Host/Later$agen$1/$anext_direct()Ljava/lang/Object;",
+            "invokevirtual Host/Later$agen$1/$anext_enter()Lpy2apk/Promise;",
             combined,
         )
 

@@ -226,6 +226,18 @@ def hash_of(value: Object) -> int:
     return value.hashCode()
 
 
+class CancelledError(Throwable):
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message)
+
+
+class InvalidStateError(Exception):
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message)
+
+
+
+
 class Promise(Runnable):
     value: Object
     error: Throwable
@@ -237,6 +249,13 @@ class Promise(Runnable):
     detached: AtomicBoolean
     observed: AtomicBoolean
     reported: AtomicBoolean
+    ready: AtomicBoolean
+    is_coroutine: bool
+    cancelled_flag: AtomicBoolean
+    wait_lock: Semaphore
+    waiters: ArrayList
+    waiting_on: "Promise"
+    cancel_hook: Runnable
 
     def __init__(self) -> None:
         self.value = cast(Object, None)
@@ -246,9 +265,30 @@ class Promise(Runnable):
         self.published = AtomicBoolean(False)
         self.task = cast(Runnable, None)
         self.started = AtomicBoolean(False)
+        self.ready = AtomicBoolean(True)
+        self.is_coroutine = False
         self.detached = AtomicBoolean(False)
         self.observed = AtomicBoolean(False)
         self.reported = AtomicBoolean(False)
+        self.cancelled_flag = AtomicBoolean(False)
+        self.wait_lock = Semaphore(1)
+        self.waiters = cast(ArrayList, None)
+        self.waiting_on = cast(Promise, None)
+        self.cancel_hook = cast(Runnable, None)
+
+    def mark_coroutine(self) -> None:
+        self.is_coroutine = True
+
+    def start_inline(self) -> None:
+        self.started.set(True)
+        self.ready.set(False)
+
+    def schedule_self(self) -> None:
+        executor().execute(self)
+
+    def claim_step(self) -> bool:
+        self.started.set(True)
+        return self.ready.compareAndSet(True, False)
 
     def schedule(self, task: Runnable) -> None:
         self.task = task
@@ -276,8 +316,88 @@ class Promise(Runnable):
         return self.settled.compareAndSet(False, True)
 
     def _publish(self) -> None:
-        self.published.set(True)
+        to_run = cast(ArrayList, None)
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            self.published.set(True)
+            to_run = self.waiters
+            self.waiters = cast(ArrayList, None)
+            self.waiting_on = cast(Promise, None)
+            self.cancel_hook = cast(Runnable, None)
+        finally:
+            self.wait_lock.release()
         self.sem.release()
+        if to_run is not None:
+            blocking = in_blocking_mode()
+            ex = executor()
+            i = 0
+            n = to_run.size()
+            while i < n:
+                waiter = cast(Runnable, to_run.get(i))
+                if isinstance(waiter, Promise):
+                    waiter.ready.set(True)
+                if blocking:
+                    run_task(waiter)
+                else:
+                    ex.execute(waiter)
+                i = i + 1
+
+    def then(self, waiter: Runnable) -> bool:
+        self.observed.set(True)
+        if self.published.get():
+            return False
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            if self.published.get():
+                return False
+            if self.waiters is None:
+                self.waiters = ArrayList()
+            self.waiters.add(waiter)
+            return True
+        finally:
+            self.wait_lock.release()
+
+    def set_waiting(self, inner: "Promise") -> None:
+        self.wait_lock.acquireUninterruptibly()
+        cancelled_now = False
+        try:
+            if self.cancelled_flag.get():
+                cancelled_now = True
+            else:
+                self.waiting_on = inner
+        finally:
+            self.wait_lock.release()
+        if cancelled_now and inner is not None:
+            inner.cancel()
+
+    def set_cancel_hook(self, hook: Runnable) -> None:
+        self.wait_lock.acquireUninterruptibly()
+        cancelled_now = False
+        try:
+            if self.cancelled_flag.get():
+                cancelled_now = True
+            else:
+                self.cancel_hook = hook
+        finally:
+            self.wait_lock.release()
+        if cancelled_now and hook is not None:
+            run_task(hook)
+
+    def try_claim_value(self, value: Object) -> bool:
+        if not self._claim():
+            return False
+        self.value = value
+        return True
+
+    def finish_publish(self) -> None:
+        self._publish()
+
+    def try_complete(self, value: Object) -> bool:
+        if not self._claim():
+            return False
+        self.value = value
+        self._publish()
+        return True
 
     def complete(self, value: Object) -> None:
         if not self._claim():
@@ -294,18 +414,92 @@ class Promise(Runnable):
             return
         self.error = error
         self._publish()
-        if not self.observed.get():
+        if not self.observed.get() and not isinstance(error, CancelledError):
             if self.detached.get():
                 if self.reported.compareAndSet(False, True):
                     report_error(error)
             else:
                 watch_error(self, error, self.observed, self.reported)
 
+    def cancel(self) -> bool:
+        if self.published.get():
+            return False
+        self.cancelled_flag.set(True)
+        inner = cast(Promise, None)
+        hook = cast(Runnable, None)
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            inner = self.waiting_on
+            hook = self.cancel_hook
+            self.waiting_on = cast(Promise, None)
+            self.cancel_hook = cast(Runnable, None)
+        finally:
+            self.wait_lock.release()
+        if hook is not None:
+            run_task(hook)
+        if inner is not None:
+            inner.cancel()
+        if self.is_coroutine and self.started.get():
+            return True
+        self.ready.set(False)
+        if self._claim():
+            self.error = CancelledError()
+            self._publish()
+            return True
+        return self.cancelled_flag.get() and isinstance(self.error, CancelledError)
+
+    def cancelled(self) -> bool:
+        return self.published.get() and isinstance(self.error, CancelledError)
+
+    def done(self) -> bool:
+        return self.published.get()
+
+    def result(self) -> Object:
+        if not self.published.get():
+            raise InvalidStateError("Result is not set.")
+        return self.value_or_throw()
+
+    def exception(self) -> Throwable:
+        if not self.published.get():
+            raise InvalidStateError("Exception is not set.")
+        if isinstance(self.error, CancelledError):
+            raise self.error
+        return self.error
+
+    def value_or_throw(self) -> Object:
+        self.observed.set(True)
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+    def resume_wait(self, wait: "Promise") -> Object:
+        if self.cancelled_flag.compareAndSet(True, False):
+            wait.observed.set(True)
+            if isinstance(wait.error, CancelledError):
+                raise wait.error
+            raise CancelledError()
+        return wait.value_or_throw()
+
     def get(self) -> Object:
         self.observed.set(True)
         if not self.is_done():
             if is_pool_thread():
-                self.run()
+                enter_blocking()
+                try:
+                    while not self.is_done():
+                        self.run()
+                        if self.is_done():
+                            break
+                        inner = self.waiting_on
+                        if inner is None:
+                            break
+                        try:  # noqa: SIM105
+                            inner.get()
+                        except Throwable:
+                            pass
+                        self.ready.set(True)
+                finally:
+                    exit_blocking()
             else:
                 check_not_ui_thread()
         self.sem.acquireUninterruptibly()
@@ -333,7 +527,7 @@ class _AnextDefaultTask(Runnable):
 
     def run(self) -> None:
         try:
-            value = self.source.get()
+            value = self.source.value_or_throw()
         except NoSuchElementException:
             self.target.complete(self.default)
             return
@@ -3056,6 +3250,28 @@ def is_pool_thread() -> bool:
     return False
 
 
+def in_blocking_mode() -> bool:
+    return False
+
+
+def enter_blocking() -> None:
+    return
+
+
+def exit_blocking() -> None:
+    return
+
+
+def schedule_delay(delay_ms: int, task: Runnable) -> Object:
+    _ = delay_ms
+    _ = task
+    return cast(Object, None)
+
+
+def cancel_delay(handle: Object) -> None:
+    _ = handle
+
+
 def warm_pool() -> None:
     return
 
@@ -3102,7 +3318,10 @@ def submit(task: Runnable) -> None:
 
 def anext_default(source: Promise, value: Object) -> Promise:
     result = Promise()
-    result.schedule(_AnextDefaultTask(source, value, result))
+    task = _AnextDefaultTask(source, value, result)
+    result.set_waiting(source)
+    if not source.then(task):
+        task.run()
     return result
 
 
@@ -3121,7 +3340,7 @@ def close_implicit(it: Object) -> None:
         err.println(error)
 
 
-def aclose_object(thing: Object) -> None:
+def aclose_promise(thing: Object) -> Promise:
     method = thing.getClass().getMethod("aclose", None)
     try:
         result = method.invoke(thing, None)
@@ -3131,7 +3350,12 @@ def aclose_object(thing: Object) -> None:
             raise cause  # noqa: B904
         raise
     if isinstance(result, Promise):
-        result.get()
+        return result
+    return resolved(cast(Object, None))
+
+
+def aclose_object(thing: Object) -> None:
+    aclose_promise(thing).get()
 
 
 def range(start: int, stop: int, step: int) -> Iterator[int]:

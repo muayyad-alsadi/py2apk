@@ -160,10 +160,15 @@ def _compiled_project_outputs(
 
 
 def _run_verified_class(
-    java_bin: str, classes: Path, main: str, *, timeout: int = 20
+    java_bin: str,
+    classes: Path,
+    main: str,
+    *,
+    timeout: int = 20,
+    jvm_args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
-        [java_bin, "-Xverify:all", "-cp", str(classes), main],
+        [java_bin, "-Xverify:all", *jvm_args, "-cp", str(classes), main],
         check=True,
         capture_output=True,
         text=True,
@@ -222,6 +227,7 @@ def _compile_files(
     _ = (root / "AndroidManifest.xml").write_text("<manifest />", encoding="utf-8")
     database = root / "jars.db"
     _alias_catalog(database)
+    _collection_catalog(database)
     _promise_catalog(database)
     with redirect_stdout(io.StringIO()):
         status = compile_project(root, checked_int=checked_int)
@@ -463,6 +469,8 @@ def _alias_catalog(database: Path) -> None:
         ("java/util/concurrent/atomic/AtomicBoolean", "get", "", "Z", 0, "invokevirtual"),
         ("java/util/concurrent/atomic/AtomicBoolean", "set", "Z", "V", 0, "invokevirtual"),
         ("java/lang/NullPointerException", "<init>", "Ljava/lang/String;", "V", 0, "invokespecial"),
+        ("java/lang/AssertionError", "<init>", "", "V", 0, "invokespecial"),
+        ("java/lang/AssertionError", "<init>", "Ljava/lang/Object;", "V", 0, "invokespecial"),
         ("java/net/SocketTimeoutException", "<init>", "", "V", 0, "invokespecial"),
         ("java/net/SocketTimeoutException", "<init>", string, "V", 0, "invokespecial"),
         ("java/util/LinkedHashMap", "get", "Ljava/lang/Object;", "Ljava/lang/Object;", 0, "invokevirtual"),
@@ -485,6 +493,8 @@ def _alias_catalog(database: Path) -> None:
             ("java/lang/reflect/Method", "java/lang/Object", 0),
             ("java/lang/RuntimeException", "java/lang/Exception", 0),
             ("java/lang/NullPointerException", "java/lang/RuntimeException", 0),
+            ("java/lang/AssertionError", "java/lang/Error", 0),
+            ("java/lang/Error", "java/lang/Throwable", 0),
             ("java/lang/IllegalArgumentException", "java/lang/RuntimeException", 0),
             ("java/util/Locale", "java/lang/Object", 0),
             ("java/math/BigDecimal", "java/lang/Object", 0),

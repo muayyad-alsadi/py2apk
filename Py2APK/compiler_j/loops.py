@@ -476,7 +476,12 @@ class _LoopsMixin(_CompilerBase):
         self._instruction(f"{start}:", indented=False)
         self._load_local(iterator)
         self._instruction(f"checkcast {owner}")
-        self._instruction(f"invokevirtual {owner}/$aclose_direct()V")
+        self._instruction(f"invokevirtual {owner}/$aclose_enter()Lpy2apk/Promise;")
+        if self._can_suspend():
+            self._emit_suspend_on_stack_promise()
+        else:
+            self._instruction("invokevirtual py2apk/Promise/get()Ljava/lang/Object;")
+        self._instruction("pop")
         self._instruction(f"{end}:", indented=False)
         self._instruction(f"goto {done}")
         self._instruction(f"{handler}:", indented=False)
@@ -580,12 +585,16 @@ class _LoopsMixin(_CompilerBase):
         next_label: str,
         got_label: str,
         break_label: str,
+        emit_next: Callable[[], None] | None = None,
     ) -> None:
         self._instruction(f"{test_label}:", indented=False)
         self._load_local(iterator)
         self._instruction(f"{next_label}:", indented=False)
-        for line in next_lines:
-            self._instruction(line)
+        if emit_next is not None:
+            emit_next()
+        else:
+            for line in next_lines:
+                self._instruction(line)
         self._instruction(f"{got_label}:", indented=False)
         _ = self._restore_yield_type(element)
         self.loops.append((test_label, break_label))
@@ -647,6 +656,7 @@ class _LoopsMixin(_CompilerBase):
         catch_type: str,
         *,
         auto_close: bool = False,
+        emit_next: Callable[[], None] | None = None,
     ) -> None:
         cleanup = self._for_cleanup(node, iterator, auto_close=auto_close)
         test_label = self._label("for")
@@ -670,6 +680,7 @@ class _LoopsMixin(_CompilerBase):
                 next_label,
                 got_label,
                 break_label,
+                emit_next=emit_next,
             )
 
         if cleanup is not None:

@@ -32,6 +32,20 @@ def _expand_catch(catch_type: str) -> list[str]:
     return [catch_type]
 
 
+def _node_has_await(node: ast.AST) -> bool:
+    if isinstance(node, ast.Await):
+        return True
+    if isinstance(
+        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    ):
+        return False
+    return any(_node_has_await(child) for child in ast.iter_child_nodes(node))
+
+
+def _stmts_have_await(stmts: list[ast.stmt]) -> bool:
+    return any(_node_has_await(stmt) for stmt in stmts)
+
+
 def _proved_after(statement: ast.stmt) -> ast.expr | None:
     """Return the test that is true after ``if not <test>: <leave>``."""
     if not isinstance(statement, ast.If) or statement.orelse:
@@ -286,6 +300,19 @@ class _ExceptionsMixin(_CompilerBase):
         manager = self._cursor_name("with")
         self._keep(manager, descriptor, item.context_expr)
         owner = _internal_name(descriptor)
+        if (
+            self.in_async
+            and (
+                owner == "java/util/concurrent/locks/Lock"
+                or self._related(owner, "java/util/concurrent/locks/Lock", set())
+            )
+            and _stmts_have_await(body)
+        ):
+            raise self.error(
+                item.context_expr,
+                "cannot await inside a with block on java.util.concurrent.locks.Lock; "
+                "use asyncio.Lock",
+            )
         enter = self._protocol(owner, "__enter__", item.context_expr)
         if enter.parameters:
             raise self.error(item.context_expr, "__enter__ takes no arguments")

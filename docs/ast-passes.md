@@ -138,7 +138,11 @@ results in `_BodyScanState`.
 exit truth test and first exit argument through the `_ExitTrue` and
 `_ExcArg` writer intrinsics.
 
-## Adding a processor
+`await_suspend.py` holds the `await_suspend` processor (registered after
+`async_with` and `chained_assign`, and before `closures_nested`). It lifts
+each `await` inside an `async def` into statement position as a `_Suspend`
+node while preserving left-to-right order, short-circuiting, and
+`while ... else` semantics, leaving typed dispatch to the Jasmin writer.
 
 `text_formats.py` holds `format_builtin`, `str_format`, `str_format_map`,
 and `percent_format`. Each lowers literal templates (and literal

@@ -650,5 +650,39 @@ class TextFormatsPassTests(unittest.TestCase):
         self.assertIn(":3:", str(raised.exception))
 
 
+class AwaitSuspendPassTests(unittest.TestCase):
+    def test_registration_order(self) -> None:
+        names = processor_names()
+        self.assertIn("await_suspend", names)
+        self.assertLess(names.index("chained_assign"), names.index("await_suspend"))
+        self.assertLess(names.index("await_suspend"), names.index("closures_nested"))
+        self.assertEqual(names[-1], "function_facts")
+
+    def test_lifts_await_in_expressions_and_control_flow(self) -> None:
+        src = """\
+async def f(a: int, b: int) -> int:
+    x = (await g(1)) + (await g(2))
+    y = (await g(3)) and (await g(4))
+    z = (await g(5)) if a > 0 else (await g(6))
+    ok = (await g(1)) < (await g(2)) < (await g(3))
+    while (await g(7)) > 0:
+        x = x + 1
+    else:
+        x = x + 2
+    vals = [await g(i) for i in range(3) if (await g(i)) > 0]
+    return x + y + z + len(vals) + (1 if ok else 0)
+"""
+        lowered = lower(ast.parse(src))
+        _validate_ast(self, lowered)
+        fn = lowered.body[0]
+        assert isinstance(fn, ast.AsyncFunctionDef)
+        # No raw ast.Await should remain in the lowered async def.
+        for node in ast.walk(fn):
+            self.assertNotEqual(type(node), ast.Await)
+        # Idempotent under a second pass.
+        twice = run_pass2(lowered)
+        self.assertEqual(ast.dump(lowered), ast.dump(twice))
+
+
 if __name__ == "__main__":
     unittest.main()

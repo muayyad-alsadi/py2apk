@@ -204,71 +204,69 @@ def _async_generator_aclose_lines(internal: str) -> list[str]:
     ]
 
 
-def _async_generator_anext_direct_lines(internal: str) -> list[str]:
+def _async_generator_anext_enter_lines(internal: str) -> list[str]:
     return [
-        ".method public $anext_direct()Ljava/lang/Object;",
+        ".method public $anext_enter()Lpy2apk/Promise;",
         "    .limit stack 32",
-        "    .limit locals 3",
-        "    .catch java/lang/Throwable from L_ad_start to L_ad_end using L_ad_fail",
+        "    .limit locals 2",
+        "    new py2apk/Promise",
+        "    dup",
+        "    invokespecial py2apk/Promise/<init>()V",
+        "    astore_1",
         "    aload_0",
         f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
         "    iconst_0",
         "    iconst_1",
         "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/compareAndSet(ZZ)Z",
-        "    ifne L_ad_start",
+        "    ifne L_ae_acquired",
+        "    aload_1",
         "    new java/lang/IllegalStateException",
         "    dup",
         '    ldc "asynchronous generator is already running"',
         "    invokespecial java/lang/IllegalStateException/<init>(Ljava/lang/String;)V",
-        "    athrow",
-        "L_ad_start:",
-        "    aload_0",
-        f"    invokespecial {internal}/$step()Ljava/lang/Object;",
-        "L_ad_end:",
-        "    astore_1",
-        "    aload_0",
-        f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
-        "    iconst_0",
-        "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
+        "    invokevirtual py2apk/Promise/fail(Ljava/lang/Throwable;)V",
         "    aload_1",
         "    areturn",
-        "L_ad_fail:",
-        "    astore_2",
+        "L_ae_acquired:",
         "    aload_0",
-        "    iconst_m1",
-        f"    putfield {internal}/$state I",
+        "    aload_1",
+        f"    putfield {internal}/$promise Lpy2apk/Promise;",
         "    aload_0",
-        f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
-        "    iconst_0",
-        "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
-        "    aload_2",
-        "    athrow",
+        f"    invokevirtual {internal}/run()V",
+        "    aload_1",
+        "    areturn",
         ".end method",
         "",
     ]
 
 
-def _async_generator_aclose_direct_lines(internal: str) -> list[str]:
+def _async_generator_aclose_enter_lines(internal: str) -> list[str]:
     return [
-        ".method public $aclose_direct()V",
+        ".method public $aclose_enter()Lpy2apk/Promise;",
         "    .limit stack 32",
         "    .limit locals 2",
-        "    .catch java/lang/Throwable from L_cd_start to L_cd_end using L_cd_fail",
+        "    new py2apk/Promise",
+        "    dup",
+        "    invokespecial py2apk/Promise/<init>()V",
+        "    astore_1",
         "    aload_0",
         f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
         "    iconst_0",
         "    iconst_1",
         "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/compareAndSet(ZZ)Z",
-        "    ifne L_cd_acquired",
+        "    ifne L_ce_acquired",
+        "    aload_1",
         "    new java/lang/IllegalStateException",
         "    dup",
         '    ldc "asynchronous generator is already running"',
         "    invokespecial java/lang/IllegalStateException/<init>(Ljava/lang/String;)V",
-        "    athrow",
-        "L_cd_acquired:",
+        "    invokevirtual py2apk/Promise/fail(Ljava/lang/Throwable;)V",
+        "    aload_1",
+        "    areturn",
+        "L_ce_acquired:",
         "    aload_0",
         f"    getfield {internal}/$state I",
-        "    ifgt L_cd_run",
+        "    ifgt L_ce_run",
         "    aload_0",
         "    iconst_m1",
         f"    putfield {internal}/$state I",
@@ -276,8 +274,12 @@ def _async_generator_aclose_direct_lines(internal: str) -> list[str]:
         f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
         "    iconst_0",
         "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
-        "    return",
-        "L_cd_run:",
+        "    aload_1",
+        "    aconst_null",
+        "    invokevirtual py2apk/Promise/complete(Ljava/lang/Object;)V",
+        "    aload_1",
+        "    areturn",
+        "L_ce_run:",
         "    aload_0",
         "    new py2apk/GeneratorExit",
         "    dup",
@@ -287,48 +289,13 @@ def _async_generator_aclose_direct_lines(internal: str) -> list[str]:
         "    aload_0",
         "    iconst_1",
         f"    putfield {internal}/$closing Z",
-        "L_cd_start:",
         "    aload_0",
-        f"    invokespecial {internal}/$step()Ljava/lang/Object;",
-        "    pop",
-        "L_cd_end:",
-        "    aload_0",
-        "    iconst_m1",
-        f"    putfield {internal}/$state I",
-        "    aload_0",
-        "    iconst_0",
-        f"    putfield {internal}/$closing Z",
-        "    aload_0",
-        f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
-        "    iconst_0",
-        "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
-        "    new java/lang/RuntimeException",
-        "    dup",
-        '    ldc "asynchronous generator ignored GeneratorExit"',
-        "    invokespecial java/lang/RuntimeException/<init>(Ljava/lang/String;)V",
-        "    athrow",
-        "L_cd_fail:",
-        "    astore_1",
-        "    aload_0",
-        "    iconst_m1",
-        f"    putfield {internal}/$state I",
-        "    aload_0",
-        "    iconst_0",
-        f"    putfield {internal}/$closing Z",
-        "    aload_0",
-        f"    getfield {internal}/$running Ljava/util/concurrent/atomic/AtomicBoolean;",
-        "    iconst_0",
-        "    invokevirtual java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
         "    aload_1",
-        "    instanceof py2apk/GeneratorExit",
-        "    ifne L_cd_ok",
+        f"    putfield {internal}/$promise Lpy2apk/Promise;",
+        "    aload_0",
+        f"    invokevirtual {internal}/run()V",
         "    aload_1",
-        "    instanceof py2apk/GeneratorClosed",
-        "    ifne L_cd_ok",
-        "    aload_1",
-        "    athrow",
-        "L_cd_ok:",
-        "    return",
+        "    areturn",
         ".end method",
         "",
     ]
@@ -352,6 +319,12 @@ def _async_generator_run_lines(
         "    aload_0",
         f"    invokespecial {internal}/$step()Ljava/lang/Object;",
         f"{end}:",
+        "    dup",
+        "    getstatic py2apk$Suspend/TOKEN Ljava/lang/Object;",
+        f"    if_acmpne {start}_ready",
+        "    pop",
+        "    return",
+        f"{start}_ready:",
         "    astore_2",
         "    aload_0",
         f"    getfield {internal}/$closing Z",
@@ -753,6 +726,7 @@ class _AsyncGeneratorSupportMixin(_CompilerBase):
             '.field private "$promise" Lpy2apk/Promise;',
             '.field private "$inject" Ljava/lang/Throwable;',
             '.field private "$closing" Z',
+            '.field private "$wait" Lpy2apk/Promise;',
         ]
         for name, descriptor in fields:
             lines.append(
@@ -841,8 +815,8 @@ class _AsyncGeneratorSupportMixin(_CompilerBase):
                 ".end method",
                 "",
                 *_async_generator_aclose_lines(internal),
-                *_async_generator_anext_direct_lines(internal),
-                *_async_generator_aclose_direct_lines(internal),
+                *_async_generator_anext_enter_lines(internal),
+                *_async_generator_aclose_enter_lines(internal),
                 ".method private $step()Ljava/lang/Object;",
                 "    .limit stack 32",
                 f"    .limit locals {max(limit, 1)}",
@@ -1202,6 +1176,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             self.preview_locals,
             self.generator_internal,
             self.generator_element,
+            self.suspend_internal,
             self.generator_fields,
             self.generator_spill_marks,
             self.generator_exhausted,
@@ -1220,6 +1195,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self.instructions, self.locals, self.next_local = [], {}, 1
         self.lambda_body, self.list_elements, self.preview_locals = False, {}, {}
         self.generator_internal, self.generator_element = internal, element
+        self.suspend_internal = None
         self.generator_fields, self.generator_spill_marks = {}, []
         self.yield_cursor = 0
         self.resume_labels = []
@@ -1287,6 +1263,7 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
                 self.preview_locals,
                 self.generator_internal,
                 self.generator_element,
+                self.suspend_internal,
                 self.generator_fields,
                 self.generator_spill_marks,
                 self.generator_exhausted,
@@ -1465,7 +1442,8 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
         self._instruction("athrow")
 
     def _spill_generator_fields(self) -> list[str]:
-        if self.generator_internal is None or self.generator_fields is None:
+        internal = self.generator_internal or self.suspend_internal
+        if internal is None or self.generator_fields is None:
             raise JasminCompilerError("generator spill without a generator class")
         lines: list[str] = []
         for slot in sorted(self.generator_fields):
@@ -1473,19 +1451,20 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             lines.append("    aload_0")
             lines.append(f"    {self._load_opcode(descriptor)} {slot}")
             lines.append(
-                f"    putfield {self.generator_internal}/{name} {_jvm_descriptor(descriptor)}"
+                f"    putfield {internal}/{name} {_jvm_descriptor(descriptor)}"
             )
         return lines
 
     def _reload_generator_fields(self) -> list[str]:
-        if self.generator_internal is None or self.generator_fields is None:
+        internal = self.generator_internal or self.suspend_internal
+        if internal is None or self.generator_fields is None:
             raise JasminCompilerError("generator reload without a generator class")
         lines: list[str] = []
         for slot in sorted(self.generator_fields):
             name, descriptor = self.generator_fields[slot]
             lines.append("    aload_0")
             lines.append(
-                f"    getfield {self.generator_internal}/{name} {_jvm_descriptor(descriptor)}"
+                f"    getfield {internal}/{name} {_jvm_descriptor(descriptor)}"
             )
             lines.append(f"    {self._store_opcode(descriptor)} {slot}")
         return lines
@@ -1559,5 +1538,11 @@ class _GeneratorsMixin(_AsyncGeneratorSupportMixin):
             raise JasminCompilerError(
                 f"cannot change local {name!r} from {local[1]} to {stored}"
             )
+        if self.generator_fields is not None and name != "$yield":
+            slot = local[0]
+            if slot not in self.generator_fields:
+                used = {fn for fn, _fd in self.generator_fields.values()}
+                field_name = name if name not in used else f"{name}${slot}"
+                self.generator_fields[slot] = (field_name, stored)
         self._instruction(f"{self._store_opcode(stored)} {local[0]}")
         return name

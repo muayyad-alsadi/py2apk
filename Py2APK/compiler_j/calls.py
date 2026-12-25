@@ -1844,9 +1844,10 @@ class _CallsMixin(_CompilerBase):
             return None
         owner, method, signature = bound
         _emit_call_arguments(self, node, signature)
+        _ = direct_result
         params = "".join(_jvm_descriptor(p) for p in signature.parameters)
         self._instruction(
-            f"invokestatic {owner}/{method}$direct({params}){direct_result}"
+            f"invokestatic {owner}/{method}$enter({params})Lpy2apk/Promise;"
         )
         return element
 
@@ -1868,24 +1869,25 @@ class _CallsMixin(_CompilerBase):
             raise self.error(
                 node, f"unknown super call {self.super_internal}.{attr}"
             )
-        direct_sig = _MethodSignature(
+        _ = direct_result
+        enter_sig = _MethodSignature(
             signature.parameters,
-            direct_result,
+            "Lpy2apk/Promise;",
             signature.opcode,
             signature.owner,
         )
         if self.lambda_body:
             self._load_local("self")
             _emit_call_arguments(self, node, signature)
-            bridge = _super_bridge(self, f"{attr}$direct", direct_sig)
+            bridge = _super_bridge(self, f"{attr}$enter", enter_sig)
             self._instruction(
-                f"invokevirtual {self.class_internal}/{bridge}{direct_sig.descriptor}"
+                f"invokevirtual {self.class_internal}/{bridge}{enter_sig.descriptor}"
             )
             return element
         self._instruction("aload_0")
         _emit_call_arguments(self, node, signature)
         self._instruction(
-            f"invokespecial {signature.owner or self.super_internal}/{attr}$direct{direct_sig.descriptor}"
+            f"invokespecial {signature.owner or self.super_internal}/{attr}$enter{enter_sig.descriptor}"
         )
         return element
 
@@ -1920,10 +1922,11 @@ class _CallsMixin(_CompilerBase):
                 node, self._unknown_method(owner, func.attr, types, static=False)
             )
         _emit_call_arguments(self, node, signature)
+        _ = direct_result
         declaring = signature.owner or owner
         params = "".join(_jvm_descriptor(p) for p in signature.parameters)
         self._instruction(
-            f"invokevirtual {declaring}/{func.attr}$direct({params}){direct_result}"
+            f"invokevirtual {declaring}/{func.attr}$enter({params})Lpy2apk/Promise;"
         )
         return element
 
@@ -1945,9 +1948,10 @@ class _CallsMixin(_CompilerBase):
         if signature is None:
             return None
         _emit_call_arguments(self, node, signature)
+        _ = direct_result
         params = "".join(_jvm_descriptor(p) for p in signature.parameters)
         self._instruction(
-            f"invokestatic {signature.owner or owner}/{func.attr}$direct({params}){direct_result}"
+            f"invokestatic {signature.owner or owner}/{func.attr}$enter({params})Lpy2apk/Promise;"
         )
         return element
 

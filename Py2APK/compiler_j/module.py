@@ -485,6 +485,9 @@ class _ModuleBaseMixin(_CompilerBase):
                 ("py2apk$LooperHolder.j", _LOOPER_HOLDER_JASMIN),
                 ("py2apk$ErrorRef.j", _ERROR_REF_JASMIN),
                 ("py2apk$ErrorReaper.j", _ERROR_REAPER_JASMIN),
+                ("py2apk$TimerFactory.j", _TIMER_FACTORY_JASMIN),
+                ("py2apk$TimerHolder.j", _TIMER_HOLDER_JASMIN),
+                ("py2apk$Suspend.j", _SUSPEND_MARK_JASMIN),
                 (
                     "AsyncIterator.j",
                     _async_interface_class("AsyncIterator", "__anext__()Lpy2apk/Promise;"),
@@ -2282,9 +2285,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.lines.extend(self.instructions)
         self.lines.append(".end method")
         self.lines.append("")
-        self._maybe_emit_async_override_direct(node, signature, constructor)
+        self._maybe_emit_async_override_enter(node, signature, constructor)
 
-    def _maybe_emit_async_override_direct(
+    def _maybe_emit_async_override_enter(
         self,
         node: ast.FunctionDef | ast.AsyncFunctionDef,
         signature: Any,
@@ -2301,7 +2304,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return
         element = self._promises_for_owner(self.super_internal, node.name)
         if element is not None:
-            self._emit_async_override_direct(node, signature, element)
+            self._emit_async_override_enter(node, signature)
 
     def _compile_chr_intrinsic(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
@@ -2458,6 +2461,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _emit_return(self, node: ast.Return) -> None:
         if self.generator_internal is not None:
             self._emit_generator_return(node)
+            return
+        if self.suspend_internal is not None:
+            self._emit_suspend_return(node)
             return
         self._emit_plain_return(node)
 
@@ -2651,6 +2657,8 @@ _POOL_THREAD_JASMIN = """.source py2apk.py
 .class public py2apk$PoolThread
 .super java/lang/Thread
 
+.field public "blocking" I
+
 .method public <init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V
     .limit stack 6
     .limit locals 6
@@ -2707,6 +2715,77 @@ _DAEMON_FACTORY_JASMIN = f""".source py2apk.py
     ldc2_w {ASYNC_POOL_STACK_BYTES}
     invokespecial py2apk$PoolThread/<init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V
     areturn
+.end method
+"""
+
+_SUSPEND_MARK_JASMIN = """.source py2apk.py
+.class public py2apk$Suspend
+.super java/lang/Object
+
+.field public static final "TOKEN" Ljava/lang/Object;
+
+.method static <clinit>()V
+    .limit stack 2
+    .limit locals 0
+    new java/lang/Object
+    dup
+    invokespecial java/lang/Object/<init>()V
+    putstatic py2apk$Suspend/TOKEN Ljava/lang/Object;
+    return
+.end method
+"""
+
+_TIMER_FACTORY_JASMIN = """.source py2apk.py
+.class public py2apk$TimerFactory
+.super java/lang/Object
+.implements java/util/concurrent/ThreadFactory
+
+.method public <init>()V
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    invokespecial java/lang/Object/<init>()V
+    return
+.end method
+
+.method public newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;
+    .limit stack 4
+    .limit locals 3
+    new java/lang/Thread
+    dup
+    aload_1
+    ldc "asyncio-timer"
+    invokespecial java/lang/Thread/<init>(Ljava/lang/Runnable;Ljava/lang/String;)V
+    astore_2
+    aload_2
+    iconst_1
+    invokevirtual java/lang/Thread/setDaemon(Z)V
+    aload_2
+    areturn
+.end method
+"""
+
+_TIMER_HOLDER_JASMIN = """.source py2apk.py
+.class public py2apk$TimerHolder
+.super java/lang/Object
+
+.field public static final "TIMER" Ljava/util/concurrent/ScheduledThreadPoolExecutor;
+
+.method static <clinit>()V
+    .limit stack 5
+    .limit locals 0
+    new java/util/concurrent/ScheduledThreadPoolExecutor
+    dup
+    iconst_1
+    new py2apk$TimerFactory
+    dup
+    invokespecial py2apk$TimerFactory/<init>()V
+    invokespecial java/util/concurrent/ScheduledThreadPoolExecutor/<init>(ILjava/util/concurrent/ThreadFactory;)V
+    dup
+    iconst_1
+    invokevirtual java/util/concurrent/ScheduledThreadPoolExecutor/setRemoveOnCancelPolicy(Z)V
+    putstatic py2apk$TimerHolder/TIMER Ljava/util/concurrent/ScheduledThreadPoolExecutor;
+    return
 .end method
 """
 

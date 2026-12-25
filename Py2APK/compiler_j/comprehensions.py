@@ -110,12 +110,14 @@ class _ComprehensionsMixin(_CompilerBase):
             self.list_elements,
             self.promise_elements,
             self.generator_fields,
+            self.suspend_internal,
             self.list_sink,
         )
         self.locals = dict(self.locals)
         self.list_elements = dict(self.list_elements)
         self.promise_elements = dict(self.promise_elements)
         self.generator_fields = None
+        self.suspend_internal = None
         self.list_sink = None
         try:
             yield
@@ -125,6 +127,7 @@ class _ComprehensionsMixin(_CompilerBase):
                 self.list_elements,
                 self.promise_elements,
                 self.generator_fields,
+                self.suspend_internal,
                 self.list_sink,
             ) = saved
 

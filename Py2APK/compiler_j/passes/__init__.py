@@ -363,6 +363,7 @@ def lower(
 
 # --- Processor registration (order here is execution order on one node) ---
 
+from Py2APK.compiler_j.passes import await_suspend as _await_suspend  # noqa: E402
 from Py2APK.compiler_j.passes import calls as _calls  # noqa: E402
 from Py2APK.compiler_j.passes import closures as _closures  # noqa: E402
 from Py2APK.compiler_j.passes import facts as _facts  # noqa: E402
@@ -457,6 +458,11 @@ register_processor(
 )
 register_processor(
     "chained_assign", _statements.is_chained_assign, _statements.lower_chained_assign
+)
+register_processor(
+    "await_suspend",
+    _await_suspend.is_await_suspend,
+    _await_suspend.lower_await_suspend,
 )
 register_processor(
     "closures_nested", _closures.is_closure_root, _closures.lower_closure_root

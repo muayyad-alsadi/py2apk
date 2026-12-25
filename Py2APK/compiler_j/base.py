@@ -254,6 +254,7 @@ class _CompilerCore:
         self.context_elements: dict[str, str] = {}
         self.generator_internal: str | None = None
         self.generator_element: str | None = None
+        self.suspend_internal: str | None = None
         self.generator_fields: dict[int, tuple[str, str]] | None = None
         self.generator_spill_marks: list[int] = []
         self.generator_exhausted: str | None = None
@@ -1214,15 +1215,32 @@ class _CompilerCore:
     def _named_call_owner(self, func: ast.Name) -> tuple[str, str] | None:
         raise NotImplementedError(func)
 
-    def _emit_async_override_direct(
-        self, node: ast.FunctionDef, signature: Any, element: str
+    def _emit_async_override_enter(
+        self, node: ast.FunctionDef, signature: Any
     ) -> None:
-        raise NotImplementedError((node, signature, element))
+        raise NotImplementedError((node, signature))
 
     def _emit_direct_async_call(
         self, node: ast.Call, element: str
     ) -> str | None:
         raise NotImplementedError((node, element))
+
+    def _emit_suspend_return(self, node: ast.Return) -> None:
+        raise NotImplementedError(node)
+
+    def _emit_suspend_on_stack_promise(self) -> None:
+        raise NotImplementedError
+
+    def _spill_generator_fields(self) -> list[str]:
+        raise NotImplementedError
+
+    def _reload_generator_fields(self) -> list[str]:
+        raise NotImplementedError
+
+    def _can_suspend(self) -> bool:
+        return self.suspend_internal is not None or (
+            self.generator_internal is not None and self.in_async
+        )
 
     def _compile_generator_body(
         self,
@@ -1630,9 +1648,12 @@ class _CompilerCore:
         iterator: str,
         next_lines: tuple[str, ...],
         catch_type: str,
+        *,
+        auto_close: bool = False,
+        emit_next: Callable[[], None] | None = None,
     ) -> None:
         raise NotImplementedError(
-            (node, names, element, iterator, next_lines, catch_type)
+            (node, names, element, iterator, next_lines, catch_type, auto_close, emit_next)
         )
 
     def _subscript_store(self, target: ast.Subscript, value: ast.expr) -> None:

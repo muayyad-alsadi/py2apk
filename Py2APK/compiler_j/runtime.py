@@ -210,6 +210,94 @@ _IS_POOL_THREAD = """.method public static is_pool_thread()Z
 .end method
 """
 
+_IN_BLOCKING_MODE = """.method public static in_blocking_mode()Z
+    .limit stack 2
+    .limit locals 1
+    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
+    astore_0
+    aload_0
+    instanceof py2apk$PoolThread
+    ifeq L_not_blocking
+    aload_0
+    checkcast py2apk$PoolThread
+    getfield py2apk$PoolThread/blocking I
+    ifle L_not_blocking
+    iconst_1
+    ireturn
+L_not_blocking:
+    iconst_0
+    ireturn
+.end method
+"""
+
+_ENTER_BLOCKING = """.method public static enter_blocking()V
+    .limit stack 3
+    .limit locals 1
+    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
+    astore_0
+    aload_0
+    instanceof py2apk$PoolThread
+    ifeq L_enter_done
+    aload_0
+    checkcast py2apk$PoolThread
+    dup
+    getfield py2apk$PoolThread/blocking I
+    iconst_1
+    iadd
+    putfield py2apk$PoolThread/blocking I
+L_enter_done:
+    return
+.end method
+"""
+
+_EXIT_BLOCKING = """.method public static exit_blocking()V
+    .limit stack 3
+    .limit locals 1
+    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
+    astore_0
+    aload_0
+    instanceof py2apk$PoolThread
+    ifeq L_exit_done
+    aload_0
+    checkcast py2apk$PoolThread
+    dup
+    getfield py2apk$PoolThread/blocking I
+    iconst_1
+    isub
+    putfield py2apk$PoolThread/blocking I
+L_exit_done:
+    return
+.end method
+"""
+
+_SCHEDULE_DELAY = """.method public static schedule_delay(ILjava/lang/Runnable;)Ljava/lang/Object;
+    .limit stack 5
+    .limit locals 2
+    getstatic py2apk$TimerHolder/TIMER Ljava/util/concurrent/ScheduledThreadPoolExecutor;
+    aload_1
+    iload_0
+    i2l
+    getstatic java/util/concurrent/TimeUnit/MILLISECONDS Ljava/util/concurrent/TimeUnit;
+    invokevirtual java/util/concurrent/ScheduledThreadPoolExecutor/schedule(Ljava/lang/Runnable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;
+    areturn
+.end method
+"""
+
+_CANCEL_DELAY = """.method public static cancel_delay(Ljava/lang/Object;)V
+    .limit stack 2
+    .limit locals 1
+    aload_0
+    ifnull L_cancel_delay_done
+    aload_0
+    checkcast java/util/concurrent/Future
+    iconst_0
+    invokeinterface java/util/concurrent/Future/cancel(Z)Z 2
+    pop
+L_cancel_delay_done:
+    return
+.end method
+"""
+
 _WARM_POOL = """.method public static warm_pool()V
     .limit stack 0
     .limit locals 0
@@ -257,6 +345,11 @@ RUNTIME_METHODS = {
     "truth": _TRUTH,
     "is_ui_thread": _IS_UI_THREAD,
     "is_pool_thread": _IS_POOL_THREAD,
+    "in_blocking_mode": _IN_BLOCKING_MODE,
+    "enter_blocking": _ENTER_BLOCKING,
+    "exit_blocking": _EXIT_BLOCKING,
+    "schedule_delay": _SCHEDULE_DELAY,
+    "cancel_delay": _CANCEL_DELAY,
     "warm_pool": _WARM_POOL,
     "report_error": _REPORT_ERROR,
     "watch_error": _WATCH_ERROR,

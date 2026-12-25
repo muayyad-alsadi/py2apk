@@ -182,6 +182,8 @@ class _Reader:
         self.local = local
 
     def type_of(self, node: ast.expr) -> ast.expr | None:
+        if isinstance(node, ast.Await):
+            return self._await(node)
         method = getattr(self, f"_{type(node).__name__.lower()}", None)
         return None if method is None else method(node)
 

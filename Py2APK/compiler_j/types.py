@@ -1439,6 +1439,10 @@ class _ExcArg(ast.expr):
     _attributes = ("lineno", "col_offset", "end_lineno", "end_col_offset")
 
 
+class _Suspend(ast.Await):
+    """One suspension point emitted by ``await_suspend`` inside ``async def``."""
+
+
 def _is_none(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and node.value is None
 
