@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
@@ -288,7 +288,38 @@ class _AsyncIteratorMixin(_CompilerBase):
         if binding is None:
             return None
         owner, name = binding
+        if owner == "asyncio" and name in {"shield", "wait_for"} and node.args:
+            return self._awaitable_element(node.args[0])
+        if owner == "asyncio/TaskGroup" and name == "create_task" and node.args:
+            return self._awaitable_element(node.args[0])
+        if owner == "asyncio" and name == "sleep":
+            res_arg = node.args[1] if len(node.args) >= 2 else None
+            if res_arg is None:
+                for kw in node.keywords:
+                    if kw.arg == "result":
+                        res_arg = kw.value
+                        break
+            if res_arg is not None:
+                res_type = self._type_of(res_arg)
+                return "V" if res_type == "null" else res_type
+        if (
+            owner == "asyncio"
+            and name == "_to_thread"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Lambda)
+        ):
+            body_type = self._type_of(node.args[0].body)
+            return "V" if body_type == "null" else body_type
         return self._promises_for_owner(owner, name)
+
+    def _awaitable_element(self, expr: ast.expr) -> str | None:
+        element = self._promise_element(expr)
+        if element is not None:
+            return element
+        actual = self._type_of(expr)
+        if actual.startswith("L") and actual.endswith(";"):
+            return self._promises_for_owner(_internal_name(actual), "__await__")
+        return None
 
     @staticmethod
     def _single_call_argument(node: ast.Call) -> ast.expr | None:
@@ -720,14 +751,30 @@ class _AsyncMixin(_AsyncIteratorMixin):
         if kinds == {"V"}:
             if emit:
                 held = [self._hold_value(item) for item in node.args]
-                for item in held:
-                    _ = self._expression(_waited(item))
+                if self._can_suspend() and len(held) > 1:
+                    self._emit_cancel_guard(
+                        held,
+                        lambda: [self._expression(_waited(item)) for item in held],
+                    )
+                else:
+                    for item in held:
+                        _ = self._expression(_waited(item))
             return "V"
         evaluated: list[ast.expr]
         if emit:
             held = [self._hold_value(item) for item in node.args]
             if self._can_suspend():
-                evaluated = [self._hold_value(_waited(item)) for item in held]
+                if len(held) > 1:
+                    collected: list[ast.expr] = []
+                    self._emit_cancel_guard(
+                        held,
+                        lambda: collected.extend(
+                            self._hold_value(_waited(item)) for item in held
+                        ),
+                    )
+                    evaluated = collected
+                else:
+                    evaluated = [self._hold_value(_waited(item)) for item in held]
             else:
                 evaluated = [_waited(item) for item in held]
         else:
@@ -738,6 +785,44 @@ class _AsyncMixin(_AsyncIteratorMixin):
         several = _tuple_of(evaluated, node)
         kind = self._expression(several) if emit else self._type_of(several)
         return _mixed_list(_tuple_items(kind) or ())
+
+    def _emit_cancel_guard(
+        self,
+        items: Sequence[ast.expr],
+        body: Callable[[], object],
+        *,
+        is_list: bool = False,
+    ) -> None:
+        try_start = self._label("gath_try")
+        try_end = self._label("gath_end")
+        catch_lbl = self._label("gath_cancel")
+        done_lbl = self._label("gath_done")
+        err_slot = self.next_local
+        self.next_local += 1
+        self._instruction(
+            f".catch py2apk/CancelledError from {try_start} to {try_end} using {catch_lbl}",
+            indented=False,
+        )
+        self._instruction(f"{try_start}:", indented=False)
+        body()
+        self._instruction(f"{try_end}:", indented=False)
+        self._instruction(f"goto {done_lbl}")
+        self._instruction(f"{catch_lbl}:", indented=False)
+        self._instruction(f"astore {err_slot}")
+        for item in items:
+            if isinstance(item, ast.Name):
+                self._load_local(item.id)
+                if is_list:
+                    self._instruction(
+                        "invokestatic py2apk/cancel_all(Ljava/util/ArrayList;)V"
+                    )
+                else:
+                    self._instruction(
+                        "invokestatic py2apk/cancel_if_promise(Ljava/lang/Object;)V"
+                    )
+        self._instruction(f"aload {err_slot}")
+        self._instruction("athrow")
+        self._instruction(f"{done_lbl}:", indented=False)
 
     def _await_each(self, node: ast.Call, source: ast.expr, *, emit: bool) -> str:
         started = _listed(source)
@@ -751,11 +836,27 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 items = (awaited_elem,)
         if items == ("V",):
             if emit:
-                self._each_value(
-                    node,
-                    self._hold_value(started),
-                    lambda value: [ast.copy_location(ast.Expr(_waited(value)), node)],
-                )
+                held_list = self._hold_value(started)
+                if self._can_suspend():
+                    self._emit_cancel_guard(
+                        [held_list],
+                        lambda: self._each_value(
+                            node,
+                            held_list,
+                            lambda value: [
+                                ast.copy_location(ast.Expr(_waited(value)), node)
+                            ],
+                        ),
+                        is_list=True,
+                    )
+                else:
+                    self._each_value(
+                        node,
+                        held_list,
+                        lambda value: [
+                            ast.copy_location(ast.Expr(_waited(value)), node)
+                        ],
+                    )
             return "V"
         if not emit:
             listed = _listed(started)
@@ -796,7 +897,11 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 ast.fix_missing_locations(append),
             ]
 
-        self._each_value(node, source, _append_step)
+        self._emit_cancel_guard(
+            [source],
+            lambda: self._each_value(node, source, _append_step),
+            is_list=True,
+        )
         self._load_local(out_name)
         return out_desc
 
@@ -1181,16 +1286,52 @@ class _AsyncMixin(_AsyncIteratorMixin):
     ) -> tuple[list[str], int]:
         self._bind_parameters(node, signature, static=is_static)
         self.method_result = _PROMISE_DESCRIPTOR
+        task_slot = self.next_local
+        self.next_local += 1
+        prev_slot = self.next_local
+        self.next_local += 1
+        err_slot = self.next_local
+        self.next_local += 1
+        try_lbl = self._label("enter_try")
+        end_lbl = self._label("enter_end")
+        catch_lbl = self._label("enter_catch")
+        self._instruction(
+            f".catch java/lang/Throwable from {try_lbl} to {end_lbl} using {catch_lbl}",
+            indented=False,
+        )
         self._instruction(f"new {task_internal}")
         self._instruction("dup")
         for _field_name, local_name, _capture_descriptor in capture_defs:
             self._load_local(local_name)
         self._instruction(f"invokespecial {task_internal}/<init>({ctor_params})V")
-        self._instruction("dup")
+        self._instruction(f"astore {task_slot}")
+        self._instruction(f"aload {task_slot}")
         self._instruction("invokevirtual py2apk/Promise/start_inline()V")
-        self._instruction("dup")
+        self._instruction(f"aload {task_slot}")
+        self._instruction(
+            "invokestatic py2apk/enter_inline(Lpy2apk/Promise;)Lpy2apk/Promise;"
+        )
+        self._instruction(f"astore {prev_slot}")
+        self._instruction(f"{try_lbl}:", indented=False)
+        self._instruction(f"aload {task_slot}")
         self._instruction(f"invokevirtual {task_internal}/$step()V")
+        self._instruction(f"{end_lbl}:", indented=False)
+        self._instruction(f"aload {prev_slot}")
+        self._instruction(
+            "invokestatic py2apk/swap_current_task(Lpy2apk/Promise;)Lpy2apk/Promise;"
+        )
+        self._instruction("pop")
+        self._instruction(f"aload {task_slot}")
         self._instruction("areturn")
+        self._instruction(f"{catch_lbl}:", indented=False)
+        self._instruction(f"astore {err_slot}")
+        self._instruction(f"aload {prev_slot}")
+        self._instruction(
+            "invokestatic py2apk/swap_current_task(Lpy2apk/Promise;)Lpy2apk/Promise;"
+        )
+        self._instruction("pop")
+        self._instruction(f"aload {err_slot}")
+        self._instruction("athrow")
         return list(self.instructions), self.next_local
 
     def _append_async_method(
@@ -1595,15 +1736,35 @@ class _AsyncMixin(_AsyncIteratorMixin):
 
     def _async_task_suspend_run(self, task_internal: str) -> list[str]:
         skip = self._label("async_skip")
+        try_lbl = self._label("async_run_try")
+        end_lbl = self._label("async_run_end")
+        catch_lbl = self._label("async_run_catch")
         return [
             ".method public run()V",
             "    .limit stack 4",
-            "    .limit locals 1",
+            "    .limit locals 3",
+            f".catch java/lang/Throwable from {try_lbl} to {end_lbl} using {catch_lbl}",
             "    aload_0",
             "    invokevirtual py2apk/Promise/claim_step()Z",
             f"    ifeq {skip}",
             "    aload_0",
+            "    invokestatic py2apk/swap_current_task(Lpy2apk/Promise;)Lpy2apk/Promise;",
+            "    astore_1",
+            f"{try_lbl}:",
+            "    aload_0",
             f"    invokevirtual {task_internal}/$step()V",
+            f"{end_lbl}:",
+            "    aload_1",
+            "    invokestatic py2apk/swap_current_task(Lpy2apk/Promise;)Lpy2apk/Promise;",
+            "    pop",
+            "    return",
+            f"{catch_lbl}:",
+            "    astore_2",
+            "    aload_1",
+            "    invokestatic py2apk/swap_current_task(Lpy2apk/Promise;)Lpy2apk/Promise;",
+            "    pop",
+            "    aload_2",
+            "    athrow",
             f"{skip}:",
             "    return",
             ".end method",

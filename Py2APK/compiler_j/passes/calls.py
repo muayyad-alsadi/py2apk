@@ -226,6 +226,44 @@ def lower_asyncio_task(node: ast.AST, ctx: Ctx) -> ast.AST:
     return node.args[0]
 
 
+def _has_raw_await(node: ast.AST) -> bool:
+    if type(node) is ast.Await:
+        return True
+    if isinstance(
+        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    ):
+        return False
+    return any(_has_raw_await(child) for child in ast.iter_child_nodes(node))
+
+
+def is_asyncio_to_thread(node: ast.AST, ctx: Ctx) -> bool:
+    _ = ctx
+    if not isinstance(node, ast.Call) or not node.args:
+        return False
+    if not _is_call_to(node, {"asyncio.to_thread"}):
+        return False
+    return not _has_raw_await(node)
+
+
+def lower_asyncio_to_thread(node: ast.AST, ctx: Ctx) -> ast.AST:
+    _ = ctx
+    if not isinstance(node, ast.Call) or not node.args:
+        return node
+    inner = ast.Call(node.args[0], list(node.args[1:]), list(node.keywords))
+    lam = ast.Lambda(
+        ast.arguments([], [], None, [], [], None, []),
+        inner,
+    )
+    func: ast.expr = (
+        ast.Attribute(node.func.value, "_to_thread", ast.Load())
+        if isinstance(node.func, ast.Attribute)
+        else ast.Name("_to_thread", ast.Load())
+    )
+    return ast.fix_missing_locations(
+        ast.copy_location(ast.Call(func, [lam], []), node)
+    )
+
+
 def _as_dict(value: ast.expr, ctx: Ctx) -> ast.expr:
     """Return a dict for ``value``, which can be a dict or a loop over pairs."""
     if isinstance(value, ast.GeneratorExp):

@@ -1274,6 +1274,8 @@ _ERRORS = frozenset(
         "AssertionError",
         "NotImplementedError",
         "GeneratorExit",
+        "ExceptionGroup",
+        "EOFError",
     }
 )
 

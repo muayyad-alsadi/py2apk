@@ -1373,6 +1373,8 @@ BUILTIN_CLASSES = {
     "UnicodeDecodeError": "java/nio/charset/CharacterCodingException",
     "ConnectionError": "java/net/SocketException",
     "TimeoutError": "java/net/SocketTimeoutException",
+    "ExceptionGroup": "py2apk/ExceptionGroup",
+    "EOFError": "java/io/EOFException",
 }
 """The Java class that each Python exception is at run time."""
 
@@ -1655,7 +1657,7 @@ def _matches_imported_ref(
         if dotted is not None:
             return dotted == internal
         owner = ast.unparse(node.value)
-        module_owner = imports.get(f"__mod__:{owner}")
+        module_owner = imports.get(f"__mod__:{owner}") or imports.get(owner)
         if module_owner is not None:
             return f"{module_owner}/{node.attr}" == internal
     return False
@@ -1667,7 +1669,9 @@ def _promise_type(element: str) -> str:
 
 
 def _is_promise_ref(node: ast.expr, imports: dict[str, str]) -> bool:
-    return _matches_imported_ref(node, imports, _PY2APK_PROMISE)
+    return _matches_imported_ref(node, imports, _PY2APK_PROMISE) or (
+        _matches_imported_ref(node, imports, "asyncio/Task")
+    )
 
 
 def _async_interface_ref(node: ast.expr, imports: dict[str, str]) -> str | None:

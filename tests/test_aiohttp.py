@@ -5,7 +5,10 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from _compile_helpers import (
@@ -521,6 +524,90 @@ def main(args: list[str]) -> None:
             for expected_n, line in zip((1, 10, 100), lines, strict=True):
                 self.assertIn(f"n={expected_n} ok={expected_n}", line)
                 self.assertIn("within=True", line)
+
+
+    def test_io_pool_60_barrier_and_total_timeout_stops_blocked_read(self) -> None:
+        gate_lock = threading.Lock()
+        gate_open = threading.Event()
+        opened = [0]
+
+        class _BarrierHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                if self.path == "/barrier":
+                    with gate_lock:
+                        opened[0] += 1
+                        if opened[0] >= 60:
+                            gate_open.set()
+                    if not gate_open.wait(timeout=15.0):
+                        self.send_response(500)
+                        self.end_headers()
+                        return
+                    body = b"ok"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == "/hang":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b"abc")
+                    self.wfile.flush()
+                    time.sleep(2.0)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _BarrierHandler)
+        srv.daemon_threads = True
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            source = f'''\
+import asyncio
+import aiohttp
+
+async def fetch(session: aiohttp.ClientSession, url: str) -> int:
+    async with session.get(url) as resp:
+        return resp.status
+
+async def run() -> None:
+    async with aiohttp.ClientSession() as session:
+        calls = [fetch(session, "{base}/barrier") for _ in range(100)]
+        codes = await asyncio.gather(*calls)
+        ok_count = 0
+        for c in codes:
+            if c == 200:
+                ok_count += 1
+        print(f"barrier={{ok_count}}")
+        timed = False
+        try:
+            async with session.get(
+                "{base}/hang",
+                timeout=aiohttp.ClientTimeout(total=0.15),
+            ) as resp:
+                _ = await resp.read()
+        except asyncio.TimeoutError:
+            timed = True
+        print(f"hang_timeout={{timed}}")
+
+def main(args: list[str]) -> None:
+    asyncio.run(run())
+'''
+            jvm_out = _run_program(self, source)
+            self.assertEqual(
+                jvm_out.strip().splitlines(),
+                ["barrier=100", "hang_timeout=True"],
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

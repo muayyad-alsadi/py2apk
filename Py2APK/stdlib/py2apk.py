@@ -9,7 +9,7 @@ throwable ``raise`` builds. ``cause`` starts null. ``raise Error() from other``
 is the only writer.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import cast
 
 from java.io import ByteArrayOutputStream
@@ -236,6 +236,28 @@ class InvalidStateError(Exception):
         super().__init__(message)
 
 
+class ExceptionGroup(Exception):
+    message: str
+    exceptions: list[Throwable]
+
+    def __init__(self, message: str, exceptions: list[Throwable]) -> None:
+        super().__init__(message)
+        self.message = message
+        self.exceptions = exceptions
+
+
+class _DoneCallbackTask(Runnable):
+    callback: Callable[[Object], None]
+    promise: Object
+
+    def __init__(self, callback: Callable[[Object], None], promise: Object) -> None:
+        self.callback = callback
+        self.promise = promise
+
+    def run(self) -> None:
+        self.callback(self.promise)
+
+
 
 
 class Promise(Runnable):
@@ -255,6 +277,7 @@ class Promise(Runnable):
     wait_lock: Semaphore
     waiters: ArrayList
     waiting_on: "Promise"
+    caller: "Promise"
     cancel_hook: Runnable
 
     def __init__(self) -> None:
@@ -274,6 +297,7 @@ class Promise(Runnable):
         self.wait_lock = Semaphore(1)
         self.waiters = cast(ArrayList, None)
         self.waiting_on = cast(Promise, None)
+        self.caller = cast(Promise, None)
         self.cancel_hook = cast(Runnable, None)
 
     def mark_coroutine(self) -> None:
@@ -398,6 +422,22 @@ class Promise(Runnable):
         self.value = value
         self._publish()
         return True
+
+    def try_fail(self, error: Throwable) -> bool:
+        if error is None:
+            raise NullPointerException(
+                "Promise.try_fail requires a non-null Throwable"
+            )
+        if not self._claim():
+            return False
+        self.error = error
+        self._publish()
+        return True
+
+    def add_done_callback(self, callback: Callable[[Object], None]) -> None:
+        task = _DoneCallbackTask(callback, self)
+        if not self.then(task):
+            submit(task)
 
     def complete(self, value: Object) -> None:
         if not self._claim():
@@ -3310,6 +3350,46 @@ def check_run_thread() -> None:
         raise RuntimeError(
             "asyncio.run() cannot be called from a running event loop"
         )
+
+
+def enter_inline(task: Promise) -> Promise:
+    return task
+
+
+def swap_current_task(task: Promise) -> Promise:
+    return task
+
+
+def current_task() -> Promise:
+    return cast(Promise, None)
+
+
+def caller_task() -> Promise:
+    me = current_task()
+    if me is not None and me.caller is not None:
+        return me.caller
+    return me
+
+
+def io_executor() -> ExecutorService:
+    return executor()
+
+
+def submit_io(task: Runnable) -> None:
+    io_executor().execute(task)
+
+
+def cancel_if_promise(item: Object) -> None:
+    if isinstance(item, Promise):
+        item.cancel()
+
+
+def cancel_all(items: ArrayList) -> None:
+    i = 0
+    n = items.size()
+    while i < n:
+        cancel_if_promise(items.get(i))
+        i = i + 1
 
 
 def submit(task: Runnable) -> None:

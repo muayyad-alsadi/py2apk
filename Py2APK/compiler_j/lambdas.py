@@ -364,6 +364,10 @@ class _LambdasMixin(_CompilerBase):
                 self._instruction("pop2" if produced in {"D", "J"} else "pop")
             self._instruction("return")
             return
+        if produced == "V" and result == "Ljava/lang/Object;":
+            self._instruction("aconst_null")
+            self._instruction("areturn")
+            return
         if produced != result:
             raise self.error(node, mismatch.format(produced=produced, result=result))
         self._instruction(_return_opcode(result))

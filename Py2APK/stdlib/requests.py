@@ -16,7 +16,7 @@ from java.io import (
     InputStream,
     IOException,
 )
-from java.lang import Object, String, StringBuilder, System, Throwable
+from java.lang import Object, Runnable, String, StringBuilder, System, Throwable
 from java.net import (
     URI,
     URL,
@@ -31,6 +31,7 @@ from java.net import (
     UnknownHostException,
 )
 from java.util import ArrayList, Collection, HashMap, List, Map
+from java.util.concurrent import Semaphore as _JavaSemaphore
 from javax.net.ssl import SSLException
 from py2apk import as_array, bare, is_array, is_list, is_tuple, text
 from requests.exceptions import (
@@ -809,6 +810,46 @@ def _read_body_or_raise(
         raise
 
 
+class _ConnectionCancel(Runnable):
+    guard: _JavaSemaphore
+    conn: HttpURLConnection | None
+    cancelled: bool
+
+    def __init__(self) -> None:
+        self.guard = _JavaSemaphore(1)
+        self.conn = None
+        self.cancelled = False
+
+    def attach(self, conn: HttpURLConnection) -> None:
+        should_close = False
+        self.guard.acquireUninterruptibly()
+        try:
+            self.conn = conn
+            if self.cancelled:
+                should_close = True
+        finally:
+            self.guard.release()
+        if should_close:
+            try:  # noqa: SIM105
+                conn.disconnect()
+            except Throwable:
+                pass
+
+    def run(self) -> None:
+        target = cast(HttpURLConnection, None)
+        self.guard.acquireUninterruptibly()
+        try:
+            self.cancelled = True
+            target = self.conn
+        finally:
+            self.guard.release()
+        if target is not None:
+            try:  # noqa: SIM105
+                target.disconnect()
+            except Throwable:
+                pass
+
+
 def _send_raw(
     method: str,
     url: str,
@@ -822,6 +863,7 @@ def _send_raw(
     cookie_manager: CookieManager | None = None,
     extra_cookies: Map | None = None,
     skip_ip_cookies: bool = False,
+    canceller: _ConnectionCancel | None = None,
 ) -> _RawReply:
     eff_connect = _effective_ms(connect_timeout_ms, has_deadline, deadline_ms)
     eff_read = _effective_ms(read_timeout_ms, has_deadline, deadline_ms)
@@ -838,6 +880,8 @@ def _send_raw(
     connection = _open_connection(
         method, url, send_headers, payload, eff_connect, eff_read, proxy_url
     )
+    if canceller is not None:
+        canceller.attach(connection)
     _connect_or_raise(connection, has_deadline, deadline_ms)
     status, reason, header_pairs, stream = _read_head_or_raise(
         connection, payload, has_deadline, deadline_ms

@@ -15,6 +15,7 @@ from typing import cast
 from urllib.parse import urlsplit as _urlsplit
 
 from java.lang import Object as _Object
+from java.lang import Runnable as _Runnable
 from java.lang import String as _String
 from java.lang import Throwable as _Throwable
 from java.net import CookieManager as _CookieManager
@@ -22,6 +23,9 @@ from java.net import CookiePolicy as _CookiePolicy
 from java.net import SocketTimeoutException as _SocketTimeoutException
 from java.util import Map as _Map
 from py2apk import Promise as _Promise
+from py2apk import cancel_delay as _cancel_delay
+from py2apk import schedule_delay as _schedule_delay
+from py2apk import submit_io as _submit_io
 from py2apk import text as _text
 from requests import CaseInsensitiveDict as _CaseInsensitiveDict
 from requests import ConnectTimeout as _ReqConnectTimeout
@@ -34,6 +38,7 @@ from requests import SSLError as _ReqSSLError
 from requests import (
     _basic_auth_header,
     _build_multipart,
+    _ConnectionCancel,
     _extract_charset,
     _headers_from_pairs,
     _now_ms,
@@ -449,6 +454,134 @@ def _limit_ms(value: float | None) -> int:
     return _seconds_to_ms(value)
 
 
+def _map_req_error(exc: _Throwable) -> _Throwable:
+    if isinstance(exc, _ReqTotalTimeoutError):
+        return cast(_Throwable, TimeoutError(str(exc)))
+    if isinstance(exc, _ReqConnectTimeout):
+        return cast(_Throwable, ConnectionTimeoutError(str(exc)))
+    if isinstance(exc, _ReqReadTimeout):
+        return cast(_Throwable, SocketTimeoutError(str(exc)))
+    if isinstance(exc, _ReqUnknownHostError):
+        return cast(_Throwable, ClientConnectorDNSError(str(exc)))
+    if isinstance(exc, _ReqSSLError):
+        return cast(_Throwable, ClientSSLError(str(exc)))
+    if isinstance(exc, _ReqConnectError):
+        return cast(_Throwable, ClientConnectorError(str(exc)))
+    if isinstance(exc, _ReqDisconnectedError):
+        return cast(_Throwable, ServerDisconnectedError(str(exc)))
+    if isinstance(exc, _ReqPayloadError):
+        return cast(_Throwable, ClientPayloadError(str(exc)))
+    if isinstance(exc, _ReqInvalidSchema):
+        return cast(_Throwable, NonHttpUrlClientError(str(exc)))
+    if isinstance(exc, _ReqMissingSchema):
+        return cast(_Throwable, InvalidURL(str(exc)))
+    if isinstance(exc, _ReqInvalidURL):
+        return cast(_Throwable, InvalidURL(str(exc)))
+    if isinstance(exc, _ReqException):
+        return cast(_Throwable, ClientError(str(exc)))
+    return exc
+
+
+class _ExchangeTimeout(_Runnable):
+    target: _Promise
+    canceller: _ConnectionCancel
+
+    def __init__(self, target: _Promise, canceller: _ConnectionCancel) -> None:
+        self.target = target
+        self.canceller = canceller
+
+    def run(self) -> None:
+        if self.target.try_fail(cast(_Throwable, TimeoutError("total timeout expired"))):
+            self.canceller.run()
+
+
+class _ExchangeCancel(_Runnable):
+    canceller: _ConnectionCancel
+    timer: _Object
+
+    def __init__(self, canceller: _ConnectionCancel, timer: _Object) -> None:
+        self.canceller = canceller
+        self.timer = timer
+
+    def run(self) -> None:
+        _cancel_delay(self.timer)
+        self.canceller.run()
+
+
+class _ExchangeJob(_Runnable):
+    target: _Promise
+    canceller: _ConnectionCancel
+    timer: _Object
+    method: str
+    url: str
+    headers: _CaseInsensitiveDict
+    body: bytes | None
+    connect_ms: int
+    read_ms: int
+    has_deadline: bool
+    deadline_ms: int
+    proxy_url: str | None
+    cookie_manager: _CookieManager | None
+    extra_cookies: _Map | None
+
+    def __init__(
+        self,
+        target: _Promise,
+        canceller: _ConnectionCancel,
+        timer: _Object,
+        method: str,
+        url: str,
+        headers: _CaseInsensitiveDict,
+        body: bytes | None,
+        connect_ms: int,
+        read_ms: int,
+        has_deadline: bool,
+        deadline_ms: int,
+        proxy_url: str | None,
+        cookie_manager: _CookieManager | None,
+        extra_cookies: _Map | None,
+    ) -> None:
+        self.target = target
+        self.canceller = canceller
+        self.timer = timer
+        self.method = method
+        self.url = url
+        self.headers = headers
+        self.body = body
+        self.connect_ms = connect_ms
+        self.read_ms = read_ms
+        self.has_deadline = has_deadline
+        self.deadline_ms = deadline_ms
+        self.proxy_url = proxy_url
+        self.cookie_manager = cookie_manager
+        self.extra_cookies = extra_cookies
+
+    def run(self) -> None:
+        try:
+            raw = _send_raw(
+                self.method,
+                self.url,
+                self.headers,
+                self.body,
+                self.connect_ms,
+                self.read_ms,
+                self.has_deadline,
+                self.deadline_ms,
+                self.proxy_url,
+                self.cookie_manager,
+                self.extra_cookies,
+                True,
+                self.canceller,
+            )
+            _cancel_delay(self.timer)
+            self.target.try_complete(
+                _Reply(raw.status, raw.reason, raw.headers, raw.body)
+            )
+        except _Throwable as exc:
+            _cancel_delay(self.timer)
+            self.target.try_fail(_map_req_error(exc))
+
+
 async def _exchange(
     method: str,
     url: str,
@@ -462,9 +595,21 @@ async def _exchange(
     cookie_manager: _CookieManager | None,
     extra_cookies: _Map | None,
 ) -> _Reply:
-    """Send one HTTP hop and return the raw reply. This is the transport seam."""
-    try:
-        raw = _send_raw(
+    """Send one HTTP hop on the I/O pool and return the raw reply."""
+    target: _Promise[_Reply] = _Promise()  # ty: ignore[invalid-type-form]
+    canceller = _ConnectionCancel()
+    timer = cast(_Object, None)
+    if has_deadline:
+        rem = deadline_ms - _now_ms()
+        if rem <= 0:
+            raise TimeoutError("total timeout expired")
+        timer = _schedule_delay(int(rem), _ExchangeTimeout(target, canceller))
+    target.set_cancel_hook(_ExchangeCancel(canceller, timer))
+    _submit_io(
+        _ExchangeJob(
+            target,
+            canceller,
+            timer,
             method,
             url,
             headers,
@@ -476,33 +621,9 @@ async def _exchange(
             proxy_url,
             cookie_manager,
             extra_cookies,
-            True,
         )
-    except _ReqTotalTimeoutError as exc:
-        raise TimeoutError(str(exc))  # noqa: B904
-    except _ReqConnectTimeout as exc:
-        raise ConnectionTimeoutError(str(exc))  # noqa: B904
-    except _ReqReadTimeout as exc:
-        raise SocketTimeoutError(str(exc))  # noqa: B904
-    except _ReqUnknownHostError as exc:
-        raise ClientConnectorDNSError(str(exc))  # noqa: B904
-    except _ReqSSLError as exc:
-        raise ClientSSLError(str(exc))  # noqa: B904
-    except _ReqConnectError as exc:
-        raise ClientConnectorError(str(exc))  # noqa: B904
-    except _ReqDisconnectedError as exc:
-        raise ServerDisconnectedError(str(exc))  # noqa: B904
-    except _ReqPayloadError as exc:
-        raise ClientPayloadError(str(exc))  # noqa: B904
-    except _ReqInvalidSchema as exc:
-        raise NonHttpUrlClientError(str(exc))  # noqa: B904
-    except _ReqMissingSchema as exc:
-        raise InvalidURL(str(exc))  # noqa: B904
-    except _ReqInvalidURL as exc:
-        raise InvalidURL(str(exc))  # noqa: B904
-    except _ReqException as exc:
-        raise ClientError(str(exc))  # noqa: B904
-    return _Reply(raw.status, raw.reason, raw.headers, raw.body)
+    )
+    return await target  # ty: ignore[invalid-await]
 
 
 def _is_aiohttp_redirect(status: int, headers: _Headers) -> bool:

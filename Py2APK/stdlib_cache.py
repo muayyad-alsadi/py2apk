@@ -252,6 +252,7 @@ _CONTAINER_METHODS = (
     *_rows("java/lang/IndexOutOfBoundsException", "invokespecial", f"<init>({_STRING})V"),
     *_rows("java/lang/ClassCastException", "invokespecial", f"<init>({_STRING})V"),
     *_rows("java/util/NoSuchElementException", "invokespecial", f"<init>({_STRING})V"),
+    *_rows("java/io/EOFException", "invokespecial", f"<init>()V <init>({_STRING})V"),
     *_rows("java/lang/StringBuilder", "invokevirtual", "length()I"),
     *_rows("java/io/ByteArrayOutputStream", "invokevirtual", "write([BII)V"),
     *_rows(
@@ -302,6 +303,7 @@ _TLS = "javax/net/ssl"
 _NETWORK_CLASSES = (
     ("java/lang/ArithmeticException", "java/lang/RuntimeException", 0),
     ("java/lang/Long", "java/lang/Number", 0),
+    ("java/io/EOFException", "java/io/IOException", 0),
     ("java/net/SocketTimeoutException", "java/io/IOException", 0),
     ("java/net/ProtocolException", "java/io/IOException", 0),
     (f"{_TLS}/SSLException", "java/io/IOException", 0),

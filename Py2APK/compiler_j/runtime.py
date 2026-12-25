@@ -337,6 +337,91 @@ _RUN_TASK = """.method public static run_task(Ljava/lang/Runnable;)V
 .end method
 """
 
+_ENTER_INLINE = """.method public static enter_inline(Lpy2apk/Promise;)Lpy2apk/Promise;
+    .limit stack 3
+    .limit locals 3
+    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
+    astore_1
+    aload_1
+    instanceof py2apk$PoolThread
+    ifeq L_not_pool
+    aload_1
+    checkcast py2apk$PoolThread
+    dup
+    getfield py2apk$PoolThread/current_task Lpy2apk/Promise;
+    astore_2
+    aload_0
+    aload_2
+    putfield py2apk/Promise/caller Lpy2apk/Promise;
+    aload_0
+    putfield py2apk$PoolThread/current_task Lpy2apk/Promise;
+    aload_2
+    areturn
+L_not_pool:
+    aconst_null
+    areturn
+.end method
+"""
+
+_SWAP_CURRENT_TASK = """.method public static swap_current_task(Lpy2apk/Promise;)Lpy2apk/Promise;
+    .limit stack 3
+    .limit locals 3
+    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
+    astore_1
+    aload_1
+    instanceof py2apk$PoolThread
+    ifeq L_not_pool
+    aload_1
+    checkcast py2apk$PoolThread
+    dup
+    getfield py2apk$PoolThread/current_task Lpy2apk/Promise;
+    astore_2
+    aload_0
+    putfield py2apk$PoolThread/current_task Lpy2apk/Promise;
+    aload_2
+    areturn
+L_not_pool:
+    aconst_null
+    areturn
+.end method
+"""
+
+_CURRENT_TASK = """.method public static current_task()Lpy2apk/Promise;
+    .limit stack 2
+    .limit locals 1
+    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
+    astore_0
+    aload_0
+    instanceof py2apk$PoolThread
+    ifeq L_not_pool
+    aload_0
+    checkcast py2apk$PoolThread
+    getfield py2apk$PoolThread/current_task Lpy2apk/Promise;
+    areturn
+L_not_pool:
+    aconst_null
+    areturn
+.end method
+"""
+
+_IO_EXECUTOR = """.method public static io_executor()Ljava/util/concurrent/ExecutorService;
+    .limit stack 1
+    .limit locals 0
+    getstatic py2apk$IoExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    areturn
+.end method
+"""
+
+_SUBMIT_IO = """.method public static submit_io(Ljava/lang/Runnable;)V
+    .limit stack 2
+    .limit locals 1
+    getstatic py2apk$IoExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    aload_0
+    invokeinterface java/util/concurrent/ExecutorService/execute(Ljava/lang/Runnable;)V 2
+    return
+.end method
+"""
+
 RUNTIME_METHODS = {
     "order_with": _ORDER_WITH,
     "next_or": _NEXT_OR,
@@ -354,5 +439,10 @@ RUNTIME_METHODS = {
     "report_error": _REPORT_ERROR,
     "watch_error": _WATCH_ERROR,
     "run_task": _RUN_TASK,
+    "enter_inline": _ENTER_INLINE,
+    "swap_current_task": _SWAP_CURRENT_TASK,
+    "current_task": _CURRENT_TASK,
+    "io_executor": _IO_EXECUTOR,
+    "submit_io": _SUBMIT_IO,
 }
 """The text that replaces each method of the same name in ``py2apk.py``."""

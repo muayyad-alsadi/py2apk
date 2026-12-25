@@ -1352,5 +1352,216 @@ def main(args: list[str]) -> None:
             )
 
 
+    def test_phase3_primitives_tasks_timeout_taskgroup_to_thread_and_streams(
+        self,
+    ) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("JVM tools not available")
+        jasmin_jar, _, java_bin = tools
+        source = """\
+import asyncio
+from java.lang import Object, Thread
+from java.net import ServerSocket
+
+def blocking_add(a: int, b: int) -> int:
+    Thread.sleep(15)
+    return a + b
+
+def blocking_noop(box: list[int]) -> None:
+    box.append(99)
+
+async def slow_value(delay: float, val: int, log: list[str]) -> int:
+    try:
+        await asyncio.sleep(delay)
+        log.append(f"done:{val}")
+        return val
+    except asyncio.CancelledError:
+        log.append(f"cancel:{val}")
+        raise
+    finally:
+        log.append(f"fin:{val}")
+
+async def run() -> None:
+    # 1. Event
+    ev = asyncio.Event()
+    async def setter(e: asyncio.Event) -> None:
+        await asyncio.sleep(0.01)
+        e.set()
+    t_ev: asyncio.Task[None] = asyncio.create_task(setter(ev))
+    await ev.wait()
+    await t_ev
+    print(f"event:{ev.is_set()}")
+
+    # 2. Condition
+    cond = asyncio.Condition()
+    ready: list[int] = []
+    async def waiter(c: asyncio.Condition, box: list[int]) -> int:
+        async with c:
+            while len(box) == 0:
+                await c.wait()
+            return box[0]
+    t_c = asyncio.create_task(waiter(cond, ready))
+    await asyncio.sleep(0.01)
+    async with cond:
+        ready.append(55)
+        cond.notify()
+    c_res = await t_c
+    print(f"cond:{c_res}")
+
+    # 3. Queue with cancellation safety (no lost items)
+    q = asyncio.Queue(1)
+    await q.put(1)
+    async def put_second(qu: asyncio.Queue, v: int) -> None:
+        await qu.put(v)
+    t_put_cancel = asyncio.create_task(put_second(q, 2))
+    t_put_keep = asyncio.create_task(put_second(q, 3))
+    await asyncio.sleep(0.01)
+    t_put_cancel.cancel()
+    try:
+        await t_put_cancel
+    except asyncio.CancelledError:
+        pass
+    g1 = q.get_nowait()
+    q.task_done()
+    await t_put_keep
+    g2 = await q.get()
+    q.task_done()
+    await q.join()
+    print(f"queue:{g1},{g2},{q.empty()}")
+
+    # 4. Cancelled wait on Lock and Semaphore loses no permit
+    lk = asyncio.Lock()
+    await lk.acquire()
+    async def lock_waiter(m: asyncio.Lock, out: list[int], tag: int) -> None:
+        async with m:
+            out.append(tag)
+    l_out: list[int] = []
+    t_l1 = asyncio.create_task(lock_waiter(lk, l_out, 1))
+    t_l2 = asyncio.create_task(lock_waiter(lk, l_out, 2))
+    await asyncio.sleep(0.01)
+    t_l1.cancel()
+    try:
+        await t_l1
+    except asyncio.CancelledError:
+        pass
+    lk.release()
+    await t_l2
+    print(f"lock_cancel:{l_out[0]},{lk.locked()}")
+
+    # 5. Task methods: done, result, exception, cancelled, add_done_callback
+    cb_log: list[str] = []
+    async def ok_task() -> int:
+        await asyncio.sleep(0.01)
+        return 7
+    t_ok: asyncio.Task[int] = asyncio.create_task(ok_task())
+    t_ok.add_done_callback(lambda _t: cb_log.append("cb"))
+    r_ok = await t_ok
+    await asyncio.sleep(0.01)
+    print(f"task:{r_ok},{t_ok.done()},{t_ok.cancelled()},{t_ok.result()},{t_ok.exception() is None},{len(cb_log)}")
+
+    # 6. shield protects inner task from cancel
+    s_log: list[str] = []
+    inner = asyncio.create_task(slow_value(0.04, 8, s_log))
+    shielded = asyncio.shield(inner)
+    shielded.cancel()
+    try:
+        await shielded
+    except asyncio.CancelledError:
+        pass
+    inner_res = await inner
+    print(f"shield:{inner_res},{inner.cancelled()}")
+
+    # 7. wait_for and timeout
+    wf_log: list[str] = []
+    wf_timed = False
+    try:
+        await asyncio.wait_for(slow_value(1.0, 1, wf_log), 0.02)
+    except asyncio.TimeoutError:
+        wf_timed = True
+    tm_timed = False
+    try:
+        async with asyncio.timeout(0.02):
+            await asyncio.sleep(1.0)
+    except asyncio.TimeoutError:
+        tm_timed = True
+    print(f"timeout:{wf_timed},{tm_timed}")
+
+    # 8. TaskGroup + ExceptionGroup cancels siblings
+    tg_log: list[str] = []
+    async def boom() -> None:
+        await asyncio.sleep(0.01)
+        raise ValueError("bad")
+    eg_count = 0
+    try:
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(slow_value(1.0, 9, tg_log))
+            tg.create_task(boom())
+    except ExceptionGroup as eg:
+        eg_count = len(eg.exceptions)
+    print(f"tg:{eg_count},{','.join(tg_log)}")
+
+    # 9. to_thread (value + void)
+    tt_val = await asyncio.to_thread(blocking_add, 20, 22)
+    tt_box: list[int] = []
+    await asyncio.to_thread(blocking_noop, tt_box)
+    print(f"thread:{tt_val},{tt_box[0]}")
+
+    # 10. Streams: readexactly + readuntil on I/O pool
+    srv = ServerSocket(0)
+    port = srv.getLocalPort()
+    def serve_once() -> None:
+        cli = srv.accept()
+        out = cli.getOutputStream()
+        out.write(b"hello::world123")
+        out.flush()
+        cli.close()
+        srv.close()
+    srv_task = asyncio.to_thread(serve_once)
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    part1 = await reader.readuntil(b"::")
+    part2 = await reader.readexactly(5)
+    inc = False
+    try:
+        await reader.readexactly(10)
+    except asyncio.IncompleteReadError:
+        inc = True
+    writer.close()
+    await writer.wait_closed()
+    await srv_task
+    print(f"stream:{part1.decode('utf-8')}|{part2.decode('utf-8')}|{inc}")
+
+def main(args: list[str]) -> None:
+    asyncio.run(run())
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            classes = _compile_and_assemble(
+                Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+            )
+            for ceiling in ("1", "16"):
+                result = _run_verified_class(
+                    java_bin,
+                    classes,
+                    "Main",
+                    jvm_args=(f"-Dpy2apk.pool.max={ceiling}",),
+                )
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(
+                    result.stdout.splitlines(),
+                    [
+                        "event:True",
+                        "cond:55",
+                        "queue:1,3,True",
+                        "lock_cancel:2,False",
+                        "task:7,True,False,7,True,1",
+                        "shield:8,False",
+                        "timeout:True,True",
+                        "tg:1,cancel:9,fin:9",
+                        "thread:42,99",
+                        "stream:hello::|world|True",
+                    ],
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

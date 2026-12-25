@@ -482,6 +482,8 @@ class _ModuleBaseMixin(_CompilerBase):
                 ("py2apk$PoolReject.j", _POOL_REJECT_JASMIN),
                 ("py2apk$WarmUp.j", _WARM_UP_JASMIN),
                 ("py2apk$ExecutorHolder.j", _EXECUTOR_HOLDER_JASMIN),
+                ("py2apk$IoDaemonFactory.j", _IO_DAEMON_FACTORY_JASMIN),
+                ("py2apk$IoExecutorHolder.j", _IO_EXECUTOR_HOLDER_JASMIN),
                 ("py2apk$LooperHolder.j", _LOOPER_HOLDER_JASMIN),
                 ("py2apk$ErrorRef.j", _ERROR_REF_JASMIN),
                 ("py2apk$ErrorReaper.j", _ERROR_REAPER_JASMIN),
@@ -2652,12 +2654,16 @@ ASYNC_POOL_READY = 4
 ASYNC_POOL_MAX = 16
 ASYNC_POOL_IDLE_MS = 60000
 ASYNC_POOL_STACK_BYTES = 8 * 1024 * 1024
+IO_POOL_READY = 4
+IO_POOL_MAX = 64
+IO_POOL_IDLE_MS = 60000
 
 _POOL_THREAD_JASMIN = """.source py2apk.py
 .class public py2apk$PoolThread
 .super java/lang/Thread
 
 .field public "blocking" I
+.field public "current_task" Lpy2apk/Promise;
 
 .method public <init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V
     .limit stack 6
@@ -2875,7 +2881,7 @@ _EXECUTOR_HOLDER_JASMIN = f""".source py2apk.py
 
 .field public static final "instance" Ljava/util/concurrent/ExecutorService;
 
-.method private static readInt(Ljava/lang/String;I)I
+.method public static readInt(Ljava/lang/String;I)I
     .limit stack 4
     .limit locals 3
 .catch java/lang/Throwable from L_try to L_end using L_catch
@@ -2902,7 +2908,7 @@ L_fallback:
     ireturn
 .end method
 
-.method private static readLong(Ljava/lang/String;J)J
+.method public static readLong(Ljava/lang/String;J)J
     .limit stack 6
     .limit locals 4
 .catch java/lang/Throwable from L_try to L_end using L_catch
@@ -2976,6 +2982,102 @@ L_fallback:
 .method public static warmUp()V
     .limit stack 0
     .limit locals 0
+    return
+.end method
+"""
+
+_IO_DAEMON_FACTORY_JASMIN = """.source py2apk.py
+.class public py2apk$IoDaemonFactory
+.super java/lang/Object
+.implements java/util/concurrent/ThreadFactory
+
+.field private final "nextId" Ljava/util/concurrent/atomic/AtomicInteger;
+
+.method public <init>()V
+    .limit stack 8
+    .limit locals 1
+    aload_0
+    invokespecial java/lang/Object/<init>()V
+    aload_0
+    new java/util/concurrent/atomic/AtomicInteger
+    dup
+    iconst_0
+    invokespecial java/util/concurrent/atomic/AtomicInteger/<init>(I)V
+    putfield py2apk$IoDaemonFactory/nextId Ljava/util/concurrent/atomic/AtomicInteger;
+    return
+.end method
+
+.method public newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;
+    .limit stack 8
+    .limit locals 3
+    new java/lang/Thread
+    dup
+    aload_1
+    new java/lang/StringBuilder
+    dup
+    ldc "asyncio-io-"
+    invokespecial java/lang/StringBuilder/<init>(Ljava/lang/String;)V
+    aload_0
+    getfield py2apk$IoDaemonFactory/nextId Ljava/util/concurrent/atomic/AtomicInteger;
+    invokevirtual java/util/concurrent/atomic/AtomicInteger/incrementAndGet()I
+    invokevirtual java/lang/StringBuilder/append(I)Ljava/lang/StringBuilder;
+    invokevirtual java/lang/StringBuilder/toString()Ljava/lang/String;
+    invokespecial java/lang/Thread/<init>(Ljava/lang/Runnable;Ljava/lang/String;)V
+    astore_2
+    aload_2
+    iconst_1
+    invokevirtual java/lang/Thread/setDaemon(Z)V
+    aload_2
+    areturn
+.end method
+"""
+
+_IO_EXECUTOR_HOLDER_JASMIN = f""".source py2apk.py
+.class public py2apk$IoExecutorHolder
+.super java/lang/Object
+
+.field public static final "instance" Ljava/util/concurrent/ExecutorService;
+
+.method static <clinit>()V
+    .limit stack 12
+    .limit locals 5
+    ldc "py2apk.io.max"
+    bipush {IO_POOL_MAX}
+    invokestatic py2apk$ExecutorHolder/readInt(Ljava/lang/String;I)I
+    istore_0
+    ldc "py2apk.io.idle_ms"
+    ldc2_w {IO_POOL_IDLE_MS}
+    invokestatic py2apk$ExecutorHolder/readLong(Ljava/lang/String;J)J
+    lstore_1
+    bipush {IO_POOL_READY}
+    iload_0
+    invokestatic java/lang/Math/min(II)I
+    istore_3
+    new java/util/concurrent/ThreadPoolExecutor
+    dup
+    iload_3
+    iload_0
+    lload_1
+    getstatic java/util/concurrent/TimeUnit/MILLISECONDS Ljava/util/concurrent/TimeUnit;
+    new py2apk$PoolQueue
+    dup
+    invokespecial py2apk$PoolQueue/<init>()V
+    new py2apk$IoDaemonFactory
+    dup
+    invokespecial py2apk$IoDaemonFactory/<init>()V
+    new py2apk$PoolReject
+    dup
+    invokespecial py2apk$PoolReject/<init>()V
+    invokespecial java/util/concurrent/ThreadPoolExecutor/<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/ThreadFactory;Ljava/util/concurrent/RejectedExecutionHandler;)V
+    astore 4
+    aload 4
+    putstatic py2apk$IoExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    aload 4
+    new py2apk$WarmUp
+    dup
+    aload 4
+    invokespecial py2apk$WarmUp/<init>(Ljava/util/concurrent/ThreadPoolExecutor;)V
+    invokevirtual java/util/concurrent/ThreadPoolExecutor/execute(Ljava/lang/Runnable;)V
     return
 .end method
 """

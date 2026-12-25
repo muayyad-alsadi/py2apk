@@ -317,7 +317,25 @@ def _lower_call(node: ast.Call, ctx: Ctx) -> tuple[list[ast.stmt], ast.expr]:
         val = lowered[pos]
         pos += 1
         new_kws.append(_loc(ast.keyword(kw.arg, val), kw))
-    return (pre, _loc(ast.Call(new_func, new_args, new_kws), node))
+    rebuilt = _loc(ast.Call(new_func, new_args, new_kws), node)
+    if (
+        isinstance(new_func, ast.Attribute)
+        and isinstance(new_func.value, ast.Name)
+        and new_func.value.id == "asyncio"
+        and new_func.attr == "to_thread"
+        and new_args
+    ):
+        inner = ast.Call(new_args[0], list(new_args[1:]), list(new_kws))
+        lam = ast.Lambda(ast.arguments([], [], None, [], [], None, []), inner)
+        rebuilt = _loc(
+            ast.Call(
+                ast.Attribute(new_func.value, "_to_thread", ast.Load()),
+                [lam],
+                [],
+            ),
+            node,
+        )
+    return (pre, rebuilt)
 
 
 def _lower_slice(node: ast.Slice, ctx: Ctx) -> tuple[list[ast.stmt], ast.Slice]:
