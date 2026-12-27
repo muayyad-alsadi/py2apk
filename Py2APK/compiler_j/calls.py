@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import ast
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import chain
-from typing import Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, Literal
 
 from Py2APK.classfile import parameter_descriptors
 from Py2APK.compiler_j.base import _CompilerBase, reject_newer_member
@@ -102,6 +102,17 @@ class _CallPlan:
     owner: str = ""
     name: str = ""
     signature: _MethodSignature | None = None
+
+
+@dataclass(frozen=True)
+class _BuiltinPlan:
+    """What a builtin call means: the type of its result, and its code.
+
+    To make the plan checks the call, and writes no code. ``emit`` writes it.
+    """
+
+    result: str
+    emit: Callable[[], object]
 
 
 @dataclass(frozen=True)
@@ -1131,10 +1142,7 @@ def _emit_print_flush(compiler: _CallsMixin, flush_expr: ast.expr | None) -> Non
     compiler._instruction(f"{skip}:", indented=False)
 
 
-def _emit_print_call(
-    compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
-) -> str:
-    _check_printed(compiler, node, types)
+def _emit_print_call(compiler: _CallsMixin, node: ast.Call) -> None:
     args_to_print, held_kw = _prepare_print_operands(compiler, node)
     sep_expr = held_kw.get("sep")
     if sep_expr is None or _is_none_constant(sep_expr):
@@ -1143,16 +1151,12 @@ def _emit_print_call(
     use_println = end_expr is None or _is_none_constant(end_expr)
     _emit_print_stream(compiler, args_to_print, sep_expr, end_expr, use_println)
     _emit_print_flush(compiler, held_kw.get("flush"))
-    return "V"
 
 
-def _emit_math_predicate(
-    compiler: _CallsMixin, node: ast.Call, name: str, *, emit: bool
-) -> str | None:
-    """Emit or type ``math.isinf``, ``math.isnan``, and ``math.isfinite``."""
-    kind = _MATH_PREDICATES.get(name)
-    if kind is None:
-        return None
+def _plan_math_predicate(
+    compiler: _CallsMixin, node: ast.Call, name: str
+) -> _BuiltinPlan:
+    """Plan ``math.isinf``, ``math.isnan``, or ``math.isfinite``."""
     _guard_builtin_keywords(compiler, node)
     if node.keywords or _has_starred(node) or len(node.args) != 1:
         raise compiler.error(
@@ -1164,21 +1168,28 @@ def _emit_math_predicate(
         raise compiler.error(
             node, f"unknown method signature java/lang/Math.{name}"
         )
-    if not emit:
-        return "Z"
-    if actual == "Z":
-        _ = compiler._expression(node.args[0])
-        compiler._instruction("i2d")
-    elif raw in _UNBOXED:
-        _ = compiler._expression_as(_Number(node.args[0]), "D")
-    else:
-        _ = compiler._expression_as(node.args[0], "D")
+
+    def emit() -> None:
+        if actual == "Z":
+            _ = compiler._expression(node.args[0])
+            compiler._instruction("i2d")
+        elif raw in _UNBOXED:
+            _ = compiler._expression_as(_Number(node.args[0]), "D")
+        else:
+            _ = compiler._expression_as(node.args[0], "D")
+        _emit_predicate_test(compiler, _MATH_PREDICATES[name])
+
+    return _BuiltinPlan("Z", emit)
+
+
+def _emit_predicate_test(compiler: _CallsMixin, kind: str) -> None:
+    """Replace the ``double`` on the stack with the answer of a predicate."""
     if kind == "isnan":
         compiler._instruction("invokestatic java/lang/Double/isNaN(D)Z")
-        return "Z"
+        return
     if kind == "isinf":
         compiler._instruction("invokestatic java/lang/Double/isInfinite(D)Z")
-        return "Z"
+        return
     check_inf = compiler._label("finite_inf")
     is_true = compiler._label("finite_true")
     done = compiler._label("finite_done")
@@ -1196,34 +1207,6 @@ def _emit_math_predicate(
     compiler._instruction(f"{is_true}:", indented=False)
     compiler._instruction("iconst_1")
     compiler._instruction(f"{done}:", indented=False)
-    return "Z"
-
-
-def _emit_builtin_op(
-    compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
-) -> str:
-    imported = compiler.imported_functions.get(name)
-    if imported is not None and imported[0] == "java/lang/Math":
-        raise compiler.error(
-            node, f"unknown method signature java/lang/Math.{imported[1]}"
-        )
-    if name == "print":
-        return _emit_print_call(compiler, node, types)
-    if name == "chr" and len(types) == 1 and types[0] == "I":
-        _ = compiler._expression(node.args[0])
-        compiler._instruction("invokestatic py2apk/chr(I)Ljava/lang/String;")
-        return _STRING
-    if (
-        name == "range"
-        and 1 <= len(types) <= 3
-        and all(kind == "I" for kind in types)
-    ):
-        return compiler._emit_range(node)
-    if name == "len" and len(types) == 1:
-        descriptor = compiler._expression(node.args[0])
-        compiler._emit_len(node, descriptor)
-        return "I"
-    return _emit_math_builtin(compiler, node, name, types)
 
 
 def _math_builtin_types(name: str, types: tuple[str, ...]) -> tuple[str, ...] | None:
@@ -1241,64 +1224,61 @@ def _math_builtin_types(name: str, types: tuple[str, ...]) -> tuple[str, ...] | 
     return None if wider is None else (wider, wider)
 
 
-def _emit_math_builtin(
+def _plan_math_builtin(
     compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
-) -> str:
+) -> _BuiltinPlan:
     parameters = _math_builtin_types(name, types)
     if parameters is None:
         raise compiler.error(node, f"unsupported builtin {name}")
-    return compiler._static_invoke(node, "java/lang/Math", name, parameters)
+    owner = "java/lang/Math"
+    found = compiler._require_method(owner, name, parameters, static=True, node=node)
+    return _BuiltinPlan(
+        found.result, lambda: compiler._static_invoke(node, owner, name, parameters)
+    )
 
 
-def _type_parse_builtin(
+def _plan_parse_builtin(
     compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
-) -> str:
-    owner, method, result = _PARSE_METHODS[name]
-    if types[0] == _STRING:
-        if name in {"float", "double"}:
-            return result
-        if compiler._find_method(owner, method, types, static=True) is None:
-            raise compiler.error(node, f"unknown method signature {owner}.{method}")
-        return result
-    untyped = types[0] == _OBJECT and result in _UNTYPED_CASTS
-    if not untyped and (types[0], result) not in _NUMERIC_CASTS:
-        raise compiler.error(node, f"{name}() does not accept {types[0]}")
-    return result
+) -> _BuiltinPlan:
+    """Plan ``int(x)``, ``int(text, base)``, ``float(x)``, or ``double(x)``."""
+    result = _PARSE_METHODS[name][2]
+    if name == "int" and types == (_STRING, "I"):
+        return _BuiltinPlan(result, lambda: compiler._emit_int_base(node))
+    if len(types) != 1:
+        raise compiler.error(node, f"{name}() accepts one argument")
+    actual = types[0]
+    if actual == _STRING:
+        return _BuiltinPlan(result, lambda: compiler._emit_parse(node, name))
+    untyped = actual == _OBJECT and result in _UNTYPED_CASTS
+    if not untyped and (actual, result) not in _NUMERIC_CASTS:
+        raise compiler.error(node, f"{name}() does not accept {actual}")
+    return _BuiltinPlan(result, lambda: compiler._numeric_cast(node, actual, result))
 
 
-def _type_math_builtin(
+def _plan_builtin_op(
     compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
-) -> str:
-    parameters = _math_builtin_types(name, types)
-    if parameters is None:
-        raise compiler.error(node, f"unsupported builtin {name}")
-    return compiler._require_method(
-        "java/lang/Math", name, parameters, static=True, node=node
-    ).result
-
-
-def _type_builtin_op(
-    compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
-) -> str:
+) -> _BuiltinPlan:
+    imported = compiler.imported_functions.get(name)
+    if imported is not None and imported[0] == "java/lang/Math":
+        raise compiler.error(
+            node, f"unknown method signature java/lang/Math.{imported[1]}"
+        )
     if name == "print":
         _check_printed(compiler, node, types)
-        return "V"
-    if name == "chr" and len(types) == 1 and types[0] == "I":
-        return BUILTIN_RESULTS[name]
-    if (
-        name == "range"
-        and 1 <= len(types) <= 3
-        and all(kind == "I" for kind in types)
-    ):
+        return _BuiltinPlan("V", lambda: _emit_print_call(compiler, node))
+    if name == "chr" and types == ("I",):
+        return _BuiltinPlan(BUILTIN_RESULTS[name], lambda: compiler._emit_chr(node))
+    if name == "range" and 1 <= len(types) <= 3 and set(types) == {"I"}:
         compiler.generator_elements["py2apk$gen$1"] = "I"
-        return "Lpy2apk$gen$1;"
-    if name in _PARSE_METHODS and len(types) == 1:
-        return _type_parse_builtin(compiler, node, name, types)
-    if name == "int" and types == (_STRING, "I"):
-        return BUILTIN_RESULTS[name]
-    if name == "len" and len(types) == 1 and compiler._len_accepted(types[0]):
-        return BUILTIN_RESULTS[name]
-    return _type_math_builtin(compiler, node, name, types)
+        return _BuiltinPlan("Lpy2apk$gen$1;", lambda: compiler._emit_range(node))
+    if name == "len" and len(types) == 1:
+        if not compiler._len_accepted(types[0]):
+            raise compiler.error(node, f"len() does not accept {types[0]}")
+        return _BuiltinPlan(
+            BUILTIN_RESULTS[name],
+            lambda: compiler._emit_len(node, compiler._expression(node.args[0])),
+        )
+    return _plan_math_builtin(compiler, node, name, types)
 
 
 def _emit_bytes_decode(compiler: _CallsMixin, action: str) -> None:
@@ -1402,65 +1382,69 @@ class _CallsMixin(_CompilerBase):
     def _builtin_call(self, node: ast.Call) -> str:
         return self._dispatch_builtin(node, emit=True)
 
-    def _builtin_call_body(self, node: ast.Call) -> str:
+    def _plan_builtin(self, node: ast.Call) -> _BuiltinPlan:
+        """Decide what the call of a name means. This writes no code."""
         if not isinstance(node.func, ast.Name):
             raise self.error(node, "call target must be a known constructor or method")
         name = node.func.id
         if name == "anext":
-            return self._emit_anext_call(node)
+            result = self._type_anext_call(node)
+            return _BuiltinPlan(result, lambda: self._emit_anext_call(node))
         problem = _keyword_problem(node, allow_unpack=True)
         if problem is not None:
             raise self.error(node, problem)
         if name == "cast":
             _guard_builtin_keywords(self, node)
-            return self._emit_cast(node)
-        imported = self.imported_functions.get(name)
-        if imported is not None and imported[0] in {"math", "java/lang/Math"}:
-            pred = _emit_math_predicate(self, node, imported[1], emit=True)
-            if pred is not None:
-                return pred
+            result = self._cast_descriptor(node)
+            return _BuiltinPlan(result, lambda: self._emit_cast(node))
+        owner, method = self.imported_functions.get(name, ("", ""))
+        if owner in {"math", "java/lang/Math"} and method in _MATH_PREDICATES:
+            return _plan_math_predicate(self, node, method)
         types = self._argument_types(node)
-        if name in _PARSE_METHODS and not self._is_shadowed(name):
-            _guard_builtin_keywords(self, node)
-            return self._emit_parse_builtin(node, name, types)
         bound = self._static_binding(name, types, node)
         if bound is not None:
-            owner, method, signature = bound
-            _emit_call_arguments(self, node, signature)
-            self._instruction(f"invokestatic {owner}/{method}{signature.descriptor}")
-            return signature.result
+            return self._plan_bound_call(node, *bound)
         _guard_builtin_keywords(self, node)
+        if name in _PARSE_METHODS and not self._is_shadowed(name):
+            return _plan_parse_builtin(self, node, name, types)
         if node.keywords and name != "print":
             raise self.error(node, "keyword arguments are unsupported")
         if _has_starred(node) and name != "print":
             raise self.error(node, "starred arguments are unsupported for this call")
-        return _emit_builtin_op(self, node, name, types)
+        return _plan_builtin_op(self, node, name, types)
 
-    def _emit_parse_builtin(
-        self, node: ast.Call, name: str, types: tuple[str, ...]
-    ) -> str:
-        if name == "int" and types == (_STRING, "I"):
-            for argument in node.args:
-                _ = self._expression(argument)
-            self._instruction(f"invokestatic py2apk/int_base({_STRING}I)I")
-            return "I"
-        if len(types) != 1:
-            raise self.error(node, f"{name}() accepts one argument")
+    def _plan_bound_call(
+        self, node: ast.Call, owner: str, method: str, signature: _MethodSignature
+    ) -> _BuiltinPlan:
+        """Plan a call of a function that the program defines or imports."""
+
+        def emit() -> None:
+            _emit_call_arguments(self, node, signature)
+            self._instruction(f"invokestatic {owner}/{method}{signature.descriptor}")
+
+        return _BuiltinPlan(signature.result, emit)
+
+    def _emit_chr(self, node: ast.Call) -> None:
+        _ = self._expression(node.args[0])
+        self._instruction("invokestatic py2apk/chr(I)Ljava/lang/String;")
+
+    def _emit_int_base(self, node: ast.Call) -> None:
+        for argument in node.args:
+            _ = self._expression(argument)
+        self._instruction(f"invokestatic py2apk/int_base({_STRING}I)I")
+
+    def _emit_parse(self, node: ast.Call, name: str) -> None:
+        """Write the code that changes a ``str`` to a number."""
         owner, method, result = _PARSE_METHODS[name]
-        if types[0] == _STRING:
-            _ = self._expression(node.args[0])
-            if name in {"float", "double"}:
-                self._instruction(
-                    "invokestatic py2apk/parse_float(Ljava/lang/String;)D"
-                )
-                if result == "F":
-                    self._instruction("d2f")
-                return result
-            # Java does not skip the spaces around an ``int``.
-            self._instruction("invokevirtual java/lang/String/trim()" + _STRING)
-            self._instruction(f"invokestatic {owner}/{method}({_STRING}){result}")
-            return result
-        return self._numeric_cast(node, types[0], result)
+        _ = self._expression(node.args[0])
+        if name in {"float", "double"}:
+            self._instruction("invokestatic py2apk/parse_float(Ljava/lang/String;)D")
+            if result == "F":
+                self._instruction("d2f")
+            return
+        # Java does not skip the spaces around an ``int``.
+        self._instruction("invokevirtual java/lang/String/trim()" + _STRING)
+        self._instruction(f"invokestatic {owner}/{method}({_STRING}){result}")
 
     def _static_binding(
         self,
@@ -1589,10 +1573,10 @@ class _CallsMixin(_CompilerBase):
         higher = self._dispatch_higher_order(node, emit=emit)
         if higher is not None:
             return higher
-        node = self._number_call(node)
+        plan = self._plan_builtin(self._number_call(node))
         if emit:
-            return self._builtin_call_body(node)
-        return self._builtin_result_body(node)
+            _ = plan.emit()
+        return plan.result
 
     def _number_call(self, node: ast.Call) -> ast.Call:
         """Return the call with a number for each ``int | None`` argument."""
@@ -1612,25 +1596,6 @@ class _CallsMixin(_CompilerBase):
         ]
         return ast.copy_location(ast.Call(node.func, arguments, node.keywords), node)
 
-    def _builtin_result_body(self, node: ast.Call) -> str:
-        if not isinstance(node.func, ast.Name):
-            raise self.error(node, f"unsupported expression {type(node.func).__name__}")
-        name = node.func.id
-        if name == "cast" and len(node.args) == 2:
-            return self._cast_descriptor(node)
-        if name == "anext":
-            return self._type_anext_call(node)
-        imported = self.imported_functions.get(name)
-        if imported is not None and imported[0] in {"math", "java/lang/Math"}:
-            pred = _emit_math_predicate(self, node, imported[1], emit=False)
-            if pred is not None:
-                return pred
-        types = self._argument_types(node)
-        bound = self._static_binding(name, types, node)
-        if bound is not None:
-            return bound[2].result
-        return _type_builtin_op(self, node, name, types)
-
     def _numeric_cast(self, node: ast.Call, actual: str, target: str) -> str:
         if actual == _OBJECT and target in _UNTYPED_CASTS:
             _ = self._expression(node.args[0])
@@ -1643,9 +1608,7 @@ class _CallsMixin(_CompilerBase):
                 self._instruction("f2d")
             self._instruction("invokestatic py2apk/double_to_int(D)I")
             return "I"
-        opcode = _NUMERIC_CASTS.get((actual, target))
-        if opcode is None:
-            raise self.error(node, f"cannot convert {actual} to {target}")
+        opcode = _NUMERIC_CASTS[actual, target]
         if _wider_number(actual, target) == target:
             return self._expression_as(node.args[0], target)
         _ = self._expression(node.args[0])
@@ -1864,7 +1827,7 @@ class _CallsMixin(_CompilerBase):
         if plan.form == "nested":
             return _descriptor(self._resolve_type_name(node.func))
         if plan.form == "predicate":
-            return _emit_math_predicate(self, node, plan.name, emit=False)
+            return _plan_math_predicate(self, node, plan.name).result
         if plan.form == "super_init":
             return self._super_signature(node, plan.name).result
         if isinstance(node.func, ast.Attribute):
@@ -1880,9 +1843,9 @@ class _CallsMixin(_CompilerBase):
             self._reject_static_mismatch(node, plan.owner, plan.name)
             return self._emit_constructor(self._resolve_type_name(node.func), node)
         if plan.form == "predicate":
-            return cast(
-                "str", _emit_math_predicate(self, node, plan.name, emit=True)
-            )
+            predicate = _plan_math_predicate(self, node, plan.name)
+            _ = predicate.emit()
+            return predicate.result
         if plan.form == "super_init":
             return _lower_super_init(self, node)
         if plan.signature is not None:
