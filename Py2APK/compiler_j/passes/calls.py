@@ -17,7 +17,12 @@ from Py2APK.compiler_j.passes.closures import (
     is_type_of,
 )
 from Py2APK.compiler_j.passes.facts import eager_call_lambda
-from Py2APK.compiler_j.passes.scope import is_bound_locally, is_builtin_shadowed
+from Py2APK.compiler_j.passes.scope import (
+    is_bound_locally,
+    is_builtin_call,
+    is_builtin_shadowed,
+)
+from Py2APK.compiler_j.scopes import has_own_await
 
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes.registry import Ctx
@@ -180,23 +185,13 @@ def lower_asyncio_task(node: ast.AST, ctx: Ctx) -> ast.AST:
     return node.args[0]
 
 
-def _has_raw_await(node: ast.AST) -> bool:
-    if type(node) is ast.Await:
-        return True
-    if isinstance(
-        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    ):
-        return False
-    return any(_has_raw_await(child) for child in ast.iter_child_nodes(node))
-
-
 def is_asyncio_to_thread(node: ast.AST, ctx: Ctx) -> bool:
     _ = ctx
     if not isinstance(node, ast.Call) or not node.args:
         return False
     if not _is_call_to(node, {"asyncio.to_thread"}):
         return False
-    return not _has_raw_await(node)
+    return not has_own_await(node)
 
 
 def lower_asyncio_to_thread(node: ast.AST, ctx: Ctx) -> ast.AST:
@@ -384,12 +379,10 @@ def _extreme_by_key(node: ast.Call, name: str) -> ast.expr | None:
 def is_pow_call(node: ast.AST, ctx: Ctx) -> bool:
     return (
         isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "pow"
+        and is_builtin_call(node, ctx, "pow")
         and len(node.args) == 2
         and not node.keywords
         and not any(isinstance(item, ast.Starred) for item in node.args)
-        and not is_builtin_shadowed("pow", ctx)
     )
 
 
@@ -441,10 +434,9 @@ def _made_container(node: ast.Call, ctx: Ctx) -> ast.expr | None:
 
 
 def is_made_container(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
-    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
-        return False
-    return node.func.id in {"dict", "min", "max", "list", "tuple", "set", "reversed", "map"}
+    return is_builtin_call(
+        node, ctx, "dict", "min", "max", "list", "tuple", "set", "reversed", "map"
+    )
 
 
 def lower_made_container(node: ast.AST, ctx: Ctx) -> ast.AST:
@@ -501,20 +493,14 @@ def lower_dataclass_dumps(node: ast.AST, ctx: Ctx) -> ast.AST:
     return node
 
 
-def _reads_all_items(func: ast.expr) -> bool:
-    if isinstance(func, ast.Name):
-        return func.id == "sorted"
-    return isinstance(func, ast.Attribute) and func.attr in {"join", "extend"}
-
-
 def is_reads_all_items(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
-    return (
-        isinstance(node, ast.Call)
-        and bool(node.args)
-        and _reads_all_items(node.func)
-        and isinstance(node.args[0], ast.GeneratorExp)
-    )
+    if not isinstance(node, ast.Call) or not node.args:
+        return False
+    if not isinstance(node.args[0], ast.GeneratorExp):
+        return False
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr in {"join", "extend"}
+    return is_builtin_call(node, ctx, "sorted")
 
 
 def lower_reads_all_items(node: ast.AST, ctx: Ctx) -> ast.AST:
@@ -526,13 +512,7 @@ def lower_reads_all_items(node: ast.AST, ctx: Ctx) -> ast.AST:
 
 
 def is_iter_builtin(node: ast.AST, ctx: Ctx) -> bool:
-    if (
-        not isinstance(node, ast.Call)
-        or not isinstance(node.func, ast.Name)
-        or node.func.id != "iter"
-    ):
-        return False
-    return not is_builtin_shadowed("iter", ctx)
+    return is_builtin_call(node, ctx, "iter")
 
 
 def _callable_return_type(kind: ast.expr | None) -> ast.expr | None:

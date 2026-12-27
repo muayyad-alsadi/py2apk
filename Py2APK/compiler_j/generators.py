@@ -6,9 +6,9 @@ import ast
 import json
 from collections.abc import Callable
 
-import Py2APK.compiler_j.ast_util
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.call_forms import all_parameters
+from Py2APK.compiler_j.scopes import own_nodes
 from Py2APK.compiler_j.types import (
     _JAVA_ITERATOR,
     _UNBOX_METHODS,
@@ -36,7 +36,7 @@ def _contains_yield(node: ast.AST) -> bool:
 
 def _yield_in_finally(node: ast.Try) -> ast.Yield | None:
     return next(
-        (item for item in Py2APK.compiler_j.ast_util._own_nodes(node.finalbody) if isinstance(item, ast.Yield)),
+        (item for item in own_nodes(node.finalbody) if isinstance(item, ast.Yield)),
         None,
     )
 

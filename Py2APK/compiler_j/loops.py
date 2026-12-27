@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any, ClassVar
 
 from Py2APK.compiler_j.base import _CompilerBase, _Region
-from Py2APK.compiler_j.comprehensions import _Emit, _InnerFor, enumerate_call
+from Py2APK.compiler_j.comprehensions import _Emit, _InnerFor
 from Py2APK.compiler_j.generic import (
     _MAP_ENTRY,
     _OBJECT,
@@ -278,7 +278,7 @@ class _LoopsMixin(_CompilerBase):
         )
 
     def _for_statement(self, node: ast.For) -> None:
-        counted = enumerate_call(node.iter)
+        counted = self._enumerate_call(node.iter)
         if counted is not None:
             self._for_enumerate(node, counted)
             return

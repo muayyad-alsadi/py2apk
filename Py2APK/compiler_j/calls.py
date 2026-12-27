@@ -1419,7 +1419,7 @@ class _CallsMixin(_CompilerBase):
             if pred is not None:
                 return pred
         types = self._argument_types(node)
-        if name in _PARSE_METHODS:
+        if name in _PARSE_METHODS and not self._is_shadowed(name):
             _guard_builtin_keywords(self, node)
             return self._emit_parse_builtin(node, name, types)
         bound = self._static_binding(name, types, node)

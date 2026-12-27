@@ -17,6 +17,16 @@ from Py2APK.compiler_j.infer import (
     local_types_of,
 )
 from Py2APK.compiler_j.passes.facts import is_eager_call
+from Py2APK.compiler_j.passes.scope import is_builtin_call, is_builtin_shadowed
+from Py2APK.compiler_j.scopes import (
+    Comprehension,
+    arg_names,
+    comprehension_parts,
+    function_names,
+    has_own_yield,
+    own_nodes,
+    store_names,
+)
 
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes.registry import Ctx
@@ -103,11 +113,7 @@ def _iter_param_type(
     ctx: Ctx,
 ) -> ast.expr | None:
     """Infer a valid parameter type annotation for an iterable expression."""
-    if (
-        isinstance(expr, ast.Call)
-        and isinstance(expr.func, ast.Name)
-        and expr.func.id == "range"
-    ):
+    if is_builtin_call(expr, ctx, "range"):
         ctx.ensure_import("collections.abc", "Iterator")
         return ast.Subscript(
             ast.Name("Iterator", ast.Load()),
@@ -118,14 +124,6 @@ def _iter_param_type(
     return None if found is None else _normalize_param_type(found)
 
 
-def _store_names_in(target: ast.expr) -> set[str]:
-    return {
-        node.id
-        for node in ast.walk(target)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-    }
-
-
 def _collect_loaded_names(node: ast.AST, bound: set[str], out: list[str]) -> None:
     """Collect loaded names in source order that are not in ``bound``."""
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
@@ -133,27 +131,17 @@ def _collect_loaded_names(node: ast.AST, bound: set[str], out: list[str]) -> Non
             out.append(node.id)
         return
     if isinstance(node, ast.Lambda):
-        params = {arg.arg for arg in node.args.posonlyargs + node.args.args}
-        _collect_loaded_names(node.body, bound | params, out)
+        _collect_loaded_names(node.body, bound.union(arg_names(node.args)), out)
         return
-    if isinstance(node, ast.ListComp | ast.SetComp | ast.GeneratorExp):
+    if isinstance(node, Comprehension):
         inner_bound = set(bound)
         for gen in node.generators:
             _collect_loaded_names(gen.iter, inner_bound, out)
-            inner_bound |= _store_names_in(gen.target)
+            inner_bound.update(store_names(gen.target))
             for test in gen.ifs:
                 _collect_loaded_names(test, inner_bound, out)
-        _collect_loaded_names(node.elt, inner_bound, out)
-        return
-    if isinstance(node, ast.DictComp):
-        inner_bound = set(bound)
-        for gen in node.generators:
-            _collect_loaded_names(gen.iter, inner_bound, out)
-            inner_bound |= _store_names_in(gen.target)
-            for test in gen.ifs:
-                _collect_loaded_names(test, inner_bound, out)
-        _collect_loaded_names(node.key, inner_bound, out)
-        _collect_loaded_names(node.value, inner_bound, out)
+        for part in comprehension_parts(node):
+            _collect_loaded_names(part, inner_bound, out)
         return
     for child in ast.iter_child_nodes(node):
         _collect_loaded_names(child, bound, out)
@@ -187,6 +175,8 @@ def _is_fused_genexpr(node: ast.GeneratorExp, ctx: Ctx) -> bool:
     if not owner.args or owner.args[0] is not node:
         return False
     func = owner.func
+    if isinstance(func, ast.Name) and is_builtin_shadowed(func.id, ctx):
+        return False
     if isinstance(func, ast.Name):
         if func.id in _FUSED_GENEXPR_FUNCS:
             return True
@@ -238,13 +228,13 @@ def lower_genexpr_value(node: ast.AST, ctx: Ctx) -> ast.AST:
             "annotate the iterable",
         )
 
-    bound = _store_names_in(gen0.target)
+    bound = set(store_names(gen0.target))
     free_loads: list[str] = []
     for test in gen0.ifs:
         _collect_loaded_names(test, bound, free_loads)
     for gen in node.generators[1:]:
         _collect_loaded_names(gen.iter, bound, free_loads)
-        bound |= _store_names_in(gen.target)
+        bound.update(store_names(gen.target))
         for test in gen.ifs:
             _collect_loaded_names(test, bound, free_loads)
     _collect_loaded_names(node.elt, bound, free_loads)
@@ -311,11 +301,7 @@ def lower_genexpr_value(node: ast.AST, ctx: Ctx) -> ast.AST:
 
 def is_enumerate_value(node: ast.AST, ctx: Ctx) -> bool:
     """Match ``enumerate(...)`` used as a value (not fused in ``for`` or comp)."""
-    if (
-        not isinstance(node, ast.Call)
-        or not isinstance(node.func, ast.Name)
-        or node.func.id != "enumerate"
-    ):
+    if not is_builtin_call(node, ctx, "enumerate"):
         return False
     parent = ctx.parent
     if parent is None:
@@ -458,9 +444,13 @@ class _Scope:
         self.parent = parent
         self.depth = 0 if parent is None else parent.depth + 1
         self.children: list[_Scope] = []
-        self.params: list[str] = _arg_names(node.args)
-        self.nonlocals: set[str] = set()
-        self.globals_: set[str] = set()
+        names = function_names(node)
+        self.params: list[str] = arg_names(node.args)
+        self.nonlocals = names.nonlocals
+        self.globals_ = names.globals
+        self.locals = names.locals
+        self.imported = names.imported
+        """An import is a local name, but it has no value that can be captured."""
         self.assigned_count: dict[str, int] = {}
         self.assigned_in_loop: set[str] = set()
         self.assigned_after_def: set[str] = set()
@@ -470,33 +460,13 @@ class _Scope:
         self.nested_defs: dict[str, _Scope] = {}
         self.hoisted_name: str = ""
 
-    @property
-    def locals(self) -> set[str]:
-        return (
-            set(self.params) | set(self.assigned_count) | set(self.nested_defs)
-        ) - self.nonlocals - self.globals_
-
-
-def _arg_names(args: ast.arguments) -> list[str]:
-    names = [a.arg for a in args.posonlyargs + args.args + args.kwonlyargs]
-    if args.vararg is not None:
-        names.append(args.vararg.arg)
-    if args.kwarg is not None:
-        names.append(args.kwarg.arg)
-    return names
-
 
 def _has_closure_construct(node: _FnNode) -> bool:
     """Return True if ``node`` contains a nested def, class, or lambda."""
-    pending: list[ast.AST] = list(node.body)
-    while pending:
-        item = pending.pop()
-        if isinstance(
-            item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            return True
-        pending.extend(ast.iter_child_nodes(item))
-    return False
+    return any(
+        isinstance(item, _FnNode | ast.ClassDef | ast.Lambda)
+        for item in own_nodes(node.body)
+    )
 
 
 def is_closure_root(node: ast.AST, ctx: Ctx) -> bool:
@@ -593,34 +563,21 @@ def _scan_expr(
         and expr.func.value.id not in bound
     ):
         scope.list_mutated.add(expr.func.value.id)
-    if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
+    if isinstance(expr, Comprehension):
         inner = set(bound)
         for gen in expr.generators:
             _scan_expr(
                 scope, gen.iter, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
             )
-            inner |= _store_names_in(gen.target)
+            inner.update(store_names(gen.target))
             for test in gen.ifs:
                 _scan_expr(
                     scope, test, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
                 )
-        _scan_expr(scope, expr.elt, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx)
-        return
-    if isinstance(expr, ast.DictComp):
-        inner = set(bound)
-        for gen in expr.generators:
+        for part in comprehension_parts(expr):
             _scan_expr(
-                scope, gen.iter, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+                scope, part, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
             )
-            inner |= _store_names_in(gen.target)
-            for test in gen.ifs:
-                _scan_expr(
-                    scope, test, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
-                )
-        _scan_expr(scope, expr.key, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx)
-        _scan_expr(
-            scope, expr.value, inner, in_loop=in_loop, seen_def=seen_def, ctx=ctx
-        )
         return
     for child_node in ast.iter_child_nodes(expr):
         _scan_expr(
@@ -754,11 +711,7 @@ def _scan_one_stmt(
         return _scan_nested_def(
             scope, stmt, in_loop=in_loop, seen_def=seen_def, ctx=ctx
         )
-    if isinstance(stmt, ast.Nonlocal):
-        scope.nonlocals.update(stmt.names)
-        return seen_def
-    if isinstance(stmt, ast.Global):
-        scope.globals_.update(stmt.names)
+    if isinstance(stmt, ast.Nonlocal | ast.Global):
         return seen_def
     handled, next_seen = _scan_compound_stmt(
         scope, stmt, in_loop=in_loop, seen_def=seen_def, ctx=ctx
@@ -852,6 +805,8 @@ def _resolve_captures(
                 continue
             anc = scope.parent
             while anc is not None:
+                if name in anc.imported:
+                    break
                 if name in anc.nested_defs:
                     def_refs[scope].add(anc.nested_defs[name])
                     break
@@ -941,37 +896,13 @@ def _get_or_create_box_class(field_type: ast.expr, origin: ast.AST, ctx: Ctx) ->
     return cls_name
 
 
-def _has_yield_own(body: list[ast.stmt]) -> bool:
-    pending: list[ast.AST] = list(body)
-    while pending:
-        item = pending.pop()
-        if isinstance(
-            item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            continue
-        if isinstance(item, (ast.Yield, ast.YieldFrom)):
-            return True
-        pending.extend(ast.iter_child_nodes(item))
-    return False
-
-
 def _infer_yield_return(
     node: _FnNode, known: _Known, local: dict[str, ast.expr], ctx: Ctx
 ) -> ast.expr | None:
-    pending: list[ast.AST] = list(node.body)
     elem: ast.expr | None = None
-    while pending:
-        item = pending.pop()
-        if isinstance(
-            item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            continue
-        if isinstance(item, ast.Yield) and item.value is not None:
-            found = expr_type_of(item.value, known, local)
-            if found is not None:
-                elem = found
-                break
-        pending.extend(ast.iter_child_nodes(item))
+    for item in own_nodes(node.body):
+        if elem is None and isinstance(item, ast.Yield) and item.value is not None:
+            elem = expr_type_of(item.value, known, local)
     if elem is None:
         return None
     ctx.ensure_import("collections.abc", "Iterator")
@@ -1049,7 +980,7 @@ class _ScopedWalker(ABC):
             return self.rewrite_call(expr, bound)
         if isinstance(expr, ast.Lambda):
             expr.body = self.rewrite_expr(
-                expr.body, bound.union(_arg_names(expr.args))
+                expr.body, bound.union(arg_names(expr.args))
             )
             return expr
         if isinstance(expr, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
@@ -1086,7 +1017,7 @@ class _ScopedWalker(ABC):
     ) -> None:
         for gen in expr.generators:
             gen.iter = self.rewrite_expr(gen.iter, bound)
-            bound = bound.union(_store_names_in(gen.target))
+            bound = bound.union(store_names(gen.target))
             gen.ifs = [self.rewrite_expr(test, bound) for test in gen.ifs]
         # Only the result fields are expressions here. The clauses are done.
         for field_name, val in ast.iter_fields(expr):
@@ -1397,6 +1328,7 @@ def _infer_scope_types_and_returns(
         records=known.records,
         class_methods=dict(known.class_methods),
         modules=known.modules,
+        bound=known.bound,
     )
     scope_types: dict[_Scope, dict[str, ast.expr]] = {}
     for _pass in range(2):
@@ -1409,7 +1341,7 @@ def _infer_scope_types_and_returns(
             if fn.returns is None:
                 inferred = (
                     _infer_yield_return(fn, local_known, scope_types[s], ctx)
-                    if _has_yield_own(fn.body)
+                    if has_own_yield(fn.body)
                     else infer_function_return(fn, local_known, scope_types[s])
                 )
                 if inferred is not None:
@@ -1687,35 +1619,6 @@ def _glob_sub(box_name: str, mode: ast.expr_context) -> ast.Subscript:
     )
 
 
-def _own_local_names_for_globals(fn: _FnNode) -> tuple[set[str], set[str]]:
-    """Return ``(declared_globals, own_locals)`` for ``fn`` (excluding nested defs)."""
-    declared: set[str] = set()
-    assigned: set[str] = set()
-    nonlocals: set[str] = set()
-    params = set(_arg_names(fn.args))
-    pending: list[ast.AST] = list(fn.body)
-    while pending:
-        item = pending.pop()
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            assigned.add(item.name)
-            continue
-        if isinstance(item, (ast.ClassDef, ast.Lambda)):
-            continue
-        if isinstance(item, ast.Global):
-            declared.update(item.names)
-            continue
-        if isinstance(item, ast.Nonlocal):
-            nonlocals.update(item.names)
-            continue
-        if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
-            assigned.add(item.id)
-        elif isinstance(item, ast.ExceptHandler) and item.name is not None:
-            assigned.add(item.name)
-        pending.extend(ast.iter_child_nodes(item))
-    own_locals = (params | assigned | nonlocals) - declared
-    return declared, own_locals
-
-
 class _GlobalRewriter(_ScopedWalker):
     """Rewrite active mutable globals inside one function body to ``$glob[0]``."""
 
@@ -1749,11 +1652,10 @@ def lower_global_refs(node: ast.AST, ctx: Ctx) -> ast.AST:
     """Rewrite reads and writes of module globals inside ``node``."""
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return node
-    _, own_locals = _own_local_names_for_globals(node)
+    names = function_names(node)
+    hidden = names.locals | names.nonlocals
     active_globals = {
-        name: box
-        for name, box in ctx.global_boxes.items()
-        if name not in own_locals
+        name: box for name, box in ctx.global_boxes.items() if name not in hidden
     }
     if not active_globals:
         return node

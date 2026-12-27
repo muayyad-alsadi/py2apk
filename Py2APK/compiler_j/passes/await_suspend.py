@@ -23,10 +23,13 @@ from typing import TYPE_CHECKING, NoReturn, TypeVar
 from Py2APK.compiler_j.comprehensions import _is_call_to
 from Py2APK.compiler_j.infer import _looks_like_class, expr_type_of
 from Py2APK.compiler_j.passes.calls import lower_asyncio_to_thread
-from Py2APK.compiler_j.passes.closures import (
-    _arg_names,
-    _enclosing_context,
-    _store_names_in,
+from Py2APK.compiler_j.passes.closures import _enclosing_context
+from Py2APK.compiler_j.scopes import (
+    arg_names,
+    comprehension_parts,
+    function_names,
+    has_own_await,
+    store_names,
 )
 from Py2APK.compiler_j.types import _ExitTrue, _Suspend
 
@@ -62,7 +65,6 @@ class _Names:
     stored: set[str] = field(default_factory=set)
     walrus: set[str] = field(default_factory=set)
     defined: set[str] = field(default_factory=set)
-    outer: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -111,23 +113,8 @@ def _suspend(inner: ast.expr, origin: ast.AST) -> _Suspend:
     return _loc(_Suspend(inner), origin)
 
 
-def _is_nested_scope(node: ast.AST) -> bool:
-    return isinstance(
-        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    )
-
-
-def _has_await_in_node(node: ast.AST) -> bool:
-    """Return True if ``node`` contains an unlowered ``ast.Await`` in this scope."""
-    if type(node) is ast.Await:
-        return True
-    if _is_nested_scope(node):
-        return False
-    return any(_has_await_in_node(child) for child in ast.iter_child_nodes(node))
-
-
 def _has_await_in_stmts(stmts: list[ast.stmt]) -> bool:
-    return any(_has_await_in_node(stmt) for stmt in stmts)
+    return has_own_await(*stmts)
 
 
 # --- Names -----------------------------------------------------------------
@@ -135,33 +122,13 @@ def _has_await_in_stmts(stmts: list[ast.stmt]) -> bool:
 
 def _names_of(node: _FnNode) -> _Names:
     """Collect the names of ``node``. Comprehension targets are not among them."""
-    names = _Names(stored=set(_arg_names(node.args)))
-    pending: list[ast.AST] = list(node.body)
-    while pending:
-        item = pending.pop()
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.defined.add(item.name)
-            continue
-        if isinstance(item, ast.Lambda):
-            continue
-        if isinstance(item, (ast.Import, ast.ImportFrom)):
-            names.defined.update(a.asname or a.name.split(".")[0] for a in item.names)
-            continue
-        if isinstance(item, ast.comprehension):
-            pending.extend((item.iter, *item.ifs))
-            continue
-        if isinstance(item, (ast.Nonlocal, ast.Global)):
-            names.outer.update(item.names)
-        elif isinstance(item, ast.NamedExpr):
-            names.walrus.add(item.target.id)
-        elif isinstance(item, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-            if item.name is not None:
-                names.stored.add(item.name)
-        elif isinstance(item, ast.Name) and not isinstance(item.ctx, ast.Load):
-            names.stored.add(item.id)
-        pending.extend(ast.iter_child_nodes(item))
-    names.stored -= names.outer
-    return names
+    names = function_names(node)
+    outer = names.globals | names.nonlocals
+    return _Names(
+        stored=(names.params | names.stored) - outer,
+        walrus=names.walrus,
+        defined=names.defined | names.imported,
+    )
 
 
 def _nonlocal_names(node: ast.AST) -> set[str]:
@@ -218,7 +185,7 @@ def _scope_of(node: ast.AsyncFunctionDef, ctx: Ctx) -> _Scope:
         variables -= names.defined
         outer_stored -= names.defined
         variables |= names.stored
-        params = set(_arg_names(fn.args))
+        params = set(arg_names(fn.args))
         outer_stored = (outer_stored - params) | (names.stored - params)
     free = variables - own.stored - own.defined
     inside = _nonlocal_names(node)
@@ -245,7 +212,7 @@ def _rename(node: ast.AST, names: dict[str, str]) -> None:
         for default in (*node.args.defaults, *node.args.kw_defaults):
             if default is not None:
                 _rename(default, names)
-        hidden = set(_arg_names(node.args))
+        hidden = set(arg_names(node.args))
         _rename(node.body, {k: v for k, v in names.items() if k not in hidden})
         return
     if not isinstance(node, _COMPREHENSIONS):
@@ -254,7 +221,7 @@ def _rename(node: ast.AST, names: dict[str, str]) -> None:
         return
     first = node.generators[0]
     _rename(first.iter, names)
-    hidden = {name for gen in node.generators for name in _store_names_in(gen.target)}
+    hidden = {name for gen in node.generators for name in store_names(gen.target)}
     inner = {k: v for k, v in names.items() if k not in hidden}
     for gen in node.generators:
         _rename(gen.target, inner)
@@ -262,10 +229,7 @@ def _rename(node: ast.AST, names: dict[str, str]) -> None:
             _rename(gen.iter, inner)
         for test in gen.ifs:
             _rename(test, inner)
-    parts = (
-        (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
-    )
-    for part in parts:
+    for part in comprehension_parts(node):
         _rename(part, inner)
 
 
@@ -315,7 +279,7 @@ def _is_static_path(node: ast.Attribute, scope: _Scope) -> bool:
             return len(attrs) == 1 and attrs[0] in _defs_in(stmt)
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            if any(root in _store_names_in(target) for target in targets):
+            if any(root in store_names(target) for target in targets):
                 return False
     return True
 
@@ -435,7 +399,7 @@ def _lower_seq(
     last_aw = len(items) if hold else -1
     if not hold:
         for idx, item in enumerate(items):
-            if _has_await_in_node(item):
+            if has_own_await(item):
                 last_aw = idx
     pre: list[ast.stmt] = []
     out: list[ast.expr] = []
@@ -460,7 +424,7 @@ def _lower_cond(test: ast.expr, scope: _Scope) -> _Lowered:
     ``and`` and ``or`` become branches that set a ``bool``. So their sides can
     have different types.
     """
-    if not _has_await_in_node(test):
+    if not has_own_await(test):
         return ([], test)
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         pre, operand = _lower_cond(test.operand, scope)
@@ -472,7 +436,7 @@ def _lower_cond(test: ast.expr, scope: _Scope) -> _Lowered:
     if not isinstance(test, ast.BoolOp):
         return _lower_expr(test, scope)
     pre, first = _lower_cond(test.values[0], scope)
-    if not any(_has_await_in_node(value) for value in test.values[1:]):
+    if not any(has_own_await(value) for value in test.values[1:]):
         return (pre, _loc(ast.BoolOp(test.op, [first, *test.values[1:]]), test))
     is_and = isinstance(test.op, ast.And)
     name = scope.new_name("cond")
@@ -497,7 +461,7 @@ def _lower_if(
         isinstance(test, ast.BoolOp)
         and isinstance(test.op, ast.And)
         and not orelse
-        and any(_has_await_in_node(value) for value in test.values[1:])
+        and any(has_own_await(value) for value in test.values[1:])
     ):
         for value in reversed(test.values):
             pre, check = _lower_cond(value, scope)
@@ -509,7 +473,7 @@ def _lower_if(
 
 def _lower_boolop(node: ast.BoolOp, scope: _Scope) -> _Lowered:
     pre0, v0 = _lower_expr(node.values[0], scope)
-    if not any(_has_await_in_node(v) for v in node.values[1:]):
+    if not any(has_own_await(v) for v in node.values[1:]):
         return (pre0, _loc(ast.BoolOp(node.op, [v0, *node.values[1:]]), node))
     tmp = scope.new_name("bool")
     is_and = isinstance(node.op, ast.And)
@@ -526,7 +490,7 @@ def _lower_boolop(node: ast.BoolOp, scope: _Scope) -> _Lowered:
 
 def _lower_ifexp(node: ast.IfExp, scope: _Scope) -> _Lowered:
     pre_t, test = _lower_cond(node.test, scope)
-    if not _has_await_in_node(node.body) and not _has_await_in_node(node.orelse):
+    if not has_own_await(node.body) and not has_own_await(node.orelse):
         return (pre_t, _loc(ast.IfExp(test, node.body, node.orelse), node))
     tmp = scope.new_name("ifexp")
     pre_b, body_val = _lower_expr(node.body, scope)
@@ -540,7 +504,7 @@ def _lower_ifexp(node: ast.IfExp, scope: _Scope) -> _Lowered:
 
 
 def _lower_compare(node: ast.Compare, scope: _Scope) -> _Lowered:
-    if not any(_has_await_in_node(c) for c in node.comparators[1:]):
+    if not any(has_own_await(c) for c in node.comparators[1:]):
         pre, pair = _lower_seq([node.left, node.comparators[0]], scope)
         rest = [pair[1], *node.comparators[1:]]
         return (pre, _loc(ast.Compare(pair[0], node.ops, rest), node))
@@ -577,7 +541,7 @@ def _awaits_first_iter_only(node: ast.expr) -> bool:
         return False
     first = node.generators[0]
     return not any(
-        _has_await_in_node(part)
+        has_own_await(part)
         for item in ast.iter_child_nodes(node)
         for part in (
             ast.iter_child_nodes(item) if isinstance(item, ast.comprehension) else [item]
@@ -613,7 +577,7 @@ def _lower_comprehension(
     names = {
         name: scope.new_name(name.lstrip("$"))
         for gen in node.generators
-        for name in sorted(_store_names_in(gen.target))
+        for name in sorted(store_names(gen.target))
     }
     first.iter = ast.Constant(None)
     for child in ast.iter_child_nodes(node):
@@ -704,7 +668,7 @@ def _lower_subscript(
     pre, value = _lower_expr(expr.value, scope)
     is_store = not isinstance(expr.ctx, ast.Load)
     keeps = isinstance(value, ast.Name) and is_store and value.id not in scope.rebound
-    if (hold or _has_await_in_node(expr.slice)) and not keeps:
+    if (hold or has_own_await(expr.slice)) and not keeps:
         value = _freeze(value, scope, pre)
     index: ast.expr
     if isinstance(expr.slice, ast.Slice):
@@ -720,7 +684,7 @@ def _lower_dict(node: ast.Dict, scope: _Scope) -> _Lowered:
     last = max(
         idx
         for idx, pair in enumerate(pairs)
-        if any(part is not None and _has_await_in_node(part) for part in pair)
+        if any(part is not None and has_own_await(part) for part in pair)
     )
     pre: list[ast.stmt] = []
     keys: list[ast.expr | None] = []
@@ -747,7 +711,7 @@ def _lower_joined_str(node: ast.JoinedStr, scope: _Scope) -> _Lowered:
     pre: list[ast.stmt] = []
     parts: list[ast.expr] = []
     for part in node.values:
-        if not _has_await_in_node(part) or not isinstance(part, ast.FormattedValue):
+        if not has_own_await(part) or not isinstance(part, ast.FormattedValue):
             parts.append(part)
             continue
         if any(isinstance(item, ast.FormattedValue) for item in parts):
@@ -762,7 +726,7 @@ def _lower_joined_str(node: ast.JoinedStr, scope: _Scope) -> _Lowered:
 def _lower_formatted(part: ast.FormattedValue, scope: _Scope) -> _Lowered:
     pre, value = _lower_expr(part.value, scope)
     spec = part.format_spec
-    if spec is not None and _has_await_in_node(spec):
+    if spec is not None and has_own_await(spec):
         value = _freeze(value, scope, pre)
         pre_s, spec = _lower_expr(spec, scope)
         pre.extend(pre_s)
@@ -811,7 +775,7 @@ def _lower_simple_expr(expr: ast.expr, scope: _Scope) -> _Lowered | None:
 
 
 def _lower_expr(expr: ast.expr, scope: _Scope) -> _Lowered:
-    if not _has_await_in_node(expr):
+    if not has_own_await(expr):
         return ([], expr)
     if type(expr) is ast.Await:
         pre, inner = _lower_expr(expr.value, scope)
@@ -850,7 +814,7 @@ def _lower_expr(expr: ast.expr, scope: _Scope) -> _Lowered:
 
 
 def _lower_target(target: ast.expr, scope: _Scope) -> _Lowered:
-    if not _has_await_in_node(target):
+    if not has_own_await(target):
         return ([], target)
     if isinstance(target, ast.Attribute):
         pre, val = _lower_expr(target.value, scope)
@@ -862,7 +826,7 @@ def _lower_target(target: ast.expr, scope: _Scope) -> _Lowered:
 
 def _store(target: ast.expr, value: ast.expr, scope: _Scope) -> list[ast.stmt]:
     """Store ``value`` in ``target``. Each target is evaluated just before it."""
-    if not _has_await_in_node(target):
+    if not has_own_await(target):
         return [_loc(ast.Assign([target], value), target)]
     if not isinstance(target, (ast.Tuple, ast.List)):
         pre, place = _lower_target(target, scope)
@@ -891,7 +855,7 @@ def _lower_assign_stmt(stmt: ast.Assign, scope: _Scope) -> list[ast.stmt]:
         pre, inner = _lower_expr(stmt.value.value, scope)
         return [*pre, _loc(ast.Assign(stmt.targets, _suspend(inner, stmt.value)), stmt)]
     pre, val = _lower_expr(stmt.value, scope)
-    if not any(_has_await_in_node(target) for target in stmt.targets):
+    if not any(has_own_await(target) for target in stmt.targets):
         return [*pre, _loc(ast.Assign(stmt.targets, val), stmt)]
     if len(stmt.targets) == 1:
         val = _freeze(val, scope, pre)
@@ -912,7 +876,7 @@ def _lower_ann_assign_stmt(stmt: ast.AnnAssign, scope: _Scope) -> list[ast.stmt]
         made = ast.AnnAssign(stmt.target, stmt.annotation, value, stmt.simple)
         return [*pre, _loc(made, stmt)]
     pre, value = _lower_expr(stmt.value, scope)
-    if _has_await_in_node(stmt.target):
+    if has_own_await(stmt.target):
         value = _freeze(value, scope, pre)
     pre_t, target = _lower_target(stmt.target, scope)
     if not isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)):
@@ -937,7 +901,7 @@ def _lower_aug_assign_stmt(stmt: ast.AugAssign, scope: _Scope) -> list[ast.stmt]
     """Lower ``target op= value``. Read the old value before an ``await``."""
     target: ast.expr = stmt.target
     pre: list[ast.stmt] = []
-    awaits = _has_await_in_node(stmt.value)
+    awaits = has_own_await(stmt.value)
     if not awaits:
         pre, target = _lower_target(target, scope)
     elif isinstance(target, ast.Attribute):
@@ -971,7 +935,7 @@ def _lower_aug_assign_stmt(stmt: ast.AugAssign, scope: _Scope) -> list[ast.stmt]
 def _lower_while_stmt(stmt: ast.While, scope: _Scope) -> list[ast.stmt]:
     body = _lower_stmts(stmt.body, scope)
     orelse = _lower_stmts(stmt.orelse, scope)
-    if not _has_await_in_node(stmt.test):
+    if not has_own_await(stmt.test):
         return [_loc(ast.While(stmt.test, body, orelse), stmt)]
     done = scope.new_name("wdone") if orelse else None
     tests = [stmt.test]
@@ -1001,7 +965,7 @@ def _lower_with_stmt(
     pre, expr = _lower_expr(first.context_expr, scope)
     body = stmt.body
     items = [ast.withitem(expr, first.optional_vars)]
-    if any(_has_await_in_node(item) for item in rest):
+    if any(has_own_await(item) for item in rest):
         body = [_loc(cls(rest, body), stmt)]
     else:
         items.extend(rest)
@@ -1069,7 +1033,7 @@ def _lower_simple_stmt(stmt: ast.stmt, scope: _Scope) -> list[ast.stmt] | None:
 
 
 def _lower_stmt(stmt: ast.stmt, scope: _Scope) -> list[ast.stmt]:
-    if _is_nested_scope(stmt):
+    if isinstance(stmt, _FnNode | ast.ClassDef):
         return [stmt]
     if isinstance(stmt, ast.Expr):
         if type(stmt.value) is ast.Await:
@@ -1093,7 +1057,7 @@ def _lower_stmt(stmt: ast.stmt, scope: _Scope) -> list[ast.stmt]:
 def _lower_stmts(stmts: list[ast.stmt], scope: _Scope) -> list[ast.stmt]:
     out: list[ast.stmt] = []
     for stmt in stmts:
-        if _has_await_in_node(stmt):
+        if has_own_await(stmt):
             out.extend(_lower_stmt(stmt, scope))
         else:
             out.append(stmt)

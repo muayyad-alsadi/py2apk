@@ -12,6 +12,7 @@ from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
 from Py2APK.compiler_j.generic import _OBJECT
+from Py2APK.compiler_j.scopes import own_nodes
 from Py2APK.compiler_j.types import (
     _EXIT_ARG,
     _descriptor,
@@ -32,18 +33,8 @@ def _expand_catch(catch_type: str) -> list[str]:
     return [catch_type]
 
 
-def _node_has_await(node: ast.AST) -> bool:
-    if isinstance(node, ast.Await):
-        return True
-    if isinstance(
-        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    ):
-        return False
-    return any(_node_has_await(child) for child in ast.iter_child_nodes(node))
-
-
 def _stmts_have_await(stmts: list[ast.stmt]) -> bool:
-    return any(_node_has_await(stmt) for stmt in stmts)
+    return any(isinstance(node, ast.Await) for node in own_nodes(stmts))
 
 
 def _proved_after(statement: ast.stmt) -> ast.expr | None:

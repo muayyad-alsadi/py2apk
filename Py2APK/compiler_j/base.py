@@ -1598,6 +1598,12 @@ class _CompilerCore:
     def _is_map(self, descriptor: str) -> bool:
         raise NotImplementedError(descriptor)
 
+    def _is_shadowed(self, name: str) -> bool:
+        raise NotImplementedError(name)
+
+    def _enumerate_call(self, node: ast.expr) -> ast.Call | None:
+        raise NotImplementedError(node)
+
     def _iterated_call(self, value: ast.expr) -> ast.expr:
         raise NotImplementedError(value)
 

@@ -10,7 +10,6 @@ import json
 import shutil
 import sys
 from collections import deque
-from collections.abc import Iterator
 from pathlib import Path
 
 from tqdm.auto import tqdm
@@ -24,6 +23,7 @@ from Py2APK.compiler_j import (
     index_project_types,
     list_promotion,
 )
+from Py2APK.compiler_j.scopes import has_own_yield, own_nodes
 from Py2APK.compiler_j.types import Target
 from Py2APK.jar_index import JarCatalog, missing_jar
 from Py2APK.module_resolve import resolve_module, stdlib_root
@@ -303,19 +303,9 @@ def _save_interface_cache(
         json.dump(payload, handle, indent=2, sort_keys=True)
 
 
-def _walk_own_body(body: list[ast.stmt]) -> Iterator[ast.AST]:
-    pending: list[ast.AST] = list(body)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        yield node
-        pending.extend(ast.iter_child_nodes(node))
-
-
 def _init_self_attrs(body: list[ast.stmt]) -> list[str]:
     attrs: set[str] = set()
-    for node in _walk_own_body(body):
+    for node in own_nodes(body):
         if (
             isinstance(node, ast.AnnAssign)
             and isinstance(node.target, ast.Attribute)
@@ -341,10 +331,7 @@ def _function_interface(
     is_init: bool = False,
     has_self: bool = False,
 ) -> dict[str, object]:
-    is_generator = any(
-        isinstance(child, (ast.Yield, ast.YieldFrom))
-        for child in _walk_own_body(node.body)
-    )
+    is_generator = has_own_yield(node.body)
     promoted, forwards, returns_param = list_promotion.function_list_param_facts(
         node, has_self=has_self
     )

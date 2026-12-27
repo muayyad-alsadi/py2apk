@@ -5,21 +5,19 @@ from __future__ import annotations
 import ast
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.scopes import (
+    Comprehension,
+    FunctionNode,
+    arg_names,
+    function_names,
+    own_nodes,
+    scope_names,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
     from Py2APK.compiler_j.passes.registry import Ctx
-
-_FnNode = ast.FunctionDef | ast.AsyncFunctionDef
-_CompNode = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
-_NamedNode = (
-    ast.FunctionDef
-    | ast.AsyncFunctionDef
-    | ast.ClassDef
-    | ast.ExceptHandler
-    | ast.MatchAs
-    | ast.MatchStar
-)
 
 
 def is_bound_locally(name: str, ctx: Ctx, *, module: str | None = None) -> bool:
@@ -40,6 +38,16 @@ def is_builtin_shadowed(name: str, ctx: Ctx) -> bool:
     return ctx.module is not None and _binds(ctx.module.body, name)
 
 
+def is_builtin_call(node: ast.AST, ctx: Ctx, *names: str) -> bool:
+    """Return whether ``node`` calls one of the builtins ``names``."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in names
+        and not is_builtin_shadowed(node.func.id, ctx)
+    )
+
+
 def _enclosing_answers(
     name: str, ctx: Ctx, module: str | None
 ) -> Iterator[bool | None]:
@@ -57,31 +65,30 @@ def _parent_answer(
     parents: list[tuple[ast.AST, str]], idx: int, name: str, module: str | None
 ) -> bool | None:
     owner, field_name = parents[idx]
-    if isinstance(owner, _CompNode):
+    if isinstance(owner, Comprehension):
         child = parents[idx + 1] if idx + 1 < len(parents) else None
         return _comprehension_binds(owner, field_name, child, name) or None
     if field_name != "body":
         return None
     if isinstance(owner, ast.Lambda):
-        bound = _has_param(owner.args, name) or _binds([owner.body], name, module)
-        return bound or None
-    if isinstance(owner, _FnNode):
+        return (
+            name in arg_names(owner.args) or _binds([owner.body], name, module) or None
+        )
+    if isinstance(owner, FunctionNode):
         return _function_answer(owner, name, module)
     return None
 
 
-def _function_answer(func: _FnNode, name: str, module: str | None) -> bool | None:
+def _function_answer(func: FunctionNode, name: str, module: str | None) -> bool | None:
     """Return ``False`` for ``global name``, and ``None`` to ask the next scope."""
-    if any(
-        isinstance(node, ast.Global) and name in node.names
-        for node in _scope_nodes(func.body)
-    ):
+    names = function_names(func)
+    if name in names.globals:
         return False
-    return _has_param(func.args, name) or _binds(func.body, name, module) or None
+    return name in names.params or _binds(func.body, name, module) or None
 
 
 def _comprehension_binds(
-    comp: _CompNode,
+    comp: Comprehension,
     field_name: str,
     child: tuple[ast.AST, str] | None,
     name: str,
@@ -100,61 +107,21 @@ def _comprehension_binds(
     return False
 
 
-def _has_param(args: ast.arguments, name: str) -> bool:
-    return any(
-        isinstance(node, ast.arg) and node.arg == name
-        for node in ast.iter_child_nodes(args)
-    )
-
-
 def _binds(roots: Iterable[ast.AST], name: str, module: str | None = None) -> bool:
     """Return whether the scope that owns ``roots`` binds ``name`` in them."""
-    return any(_node_binds(node, name, module) for node in _scope_nodes(roots))
+    roots = list(roots)
+    names = scope_names(roots)
+    if name in names.imported and name not in names.stored | names.defined:
+        return module is None or not _only_imports(roots, name, module)
+    return name in names.bound
 
 
-def _node_binds(node: ast.AST, name: str, module: str | None) -> bool:
-    if isinstance(node, ast.Name):
-        return node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
-    if isinstance(node, _NamedNode):
-        return node.name == name
-    if isinstance(node, ast.MatchMapping):
-        return node.rest == name
-    if isinstance(node, ast.Import):
-        return any(
-            _alias_name(alias) == name and alias.name != module for alias in node.names
-        )
-    if isinstance(node, ast.ImportFrom):
-        return any(_alias_name(alias) == name for alias in node.names)
-    return False
-
-
-def _alias_name(alias: ast.alias) -> str:
-    """Return the name an import binds. ``import a.b`` binds ``a``."""
-    return alias.asname or alias.name.split(".")[0]
-
-
-def _scope_nodes(roots: Iterable[ast.AST]) -> Iterator[ast.AST]:
-    """Yield the nodes of one scope, without the insides of nested scopes."""
-    pending = list(roots)
-    while pending:
-        node = pending.pop()
-        yield node
-        pending.extend(_same_scope_children(node))
-
-
-def _same_scope_children(node: ast.AST) -> Iterable[ast.AST]:
-    """Return the children that run in the scope of ``node`` itself."""
-    if isinstance(node, _FnNode):
-        return [*node.decorator_list, *_defaults(node.args)]
-    if isinstance(node, ast.Lambda):
-        return _defaults(node.args)
-    if isinstance(node, ast.ClassDef):
-        return [*node.decorator_list, *node.bases, *node.keywords]
-    if isinstance(node, ast.comprehension):
-        # The target belongs to the comprehension. A walrus does not.
-        return [node.iter, *node.ifs]
-    return ast.iter_child_nodes(node)
-
-
-def _defaults(args: ast.arguments) -> list[ast.expr]:
-    return [*args.defaults, *(item for item in args.kw_defaults if item is not None)]
+def _only_imports(roots: Iterable[ast.AST], name: str, module: str) -> bool:
+    """Return whether ``import module`` is all that binds ``name``."""
+    return all(
+        isinstance(node, ast.Import) and alias.name == module
+        for node in own_nodes(roots)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in node.names
+        if (alias.asname or alias.name.split(".")[0]) == name
+    )

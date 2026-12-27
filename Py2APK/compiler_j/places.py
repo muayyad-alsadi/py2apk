@@ -459,6 +459,8 @@ class _PlacesMixin(_CompilerBase):
         """Let ``sorted(bag)`` and its relatives read an iterable object."""
         if not isinstance(node.func, ast.Name) or node.func.id not in _READERS:
             return node
+        if self._is_shadowed(node.func.id):
+            return node
         arguments = [self._iterated_call(item) for item in node.args]
         if node.func.id == "sorted" and len(arguments) == 1:
             kind = self._type_of(arguments[0])

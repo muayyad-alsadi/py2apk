@@ -1203,12 +1203,7 @@ class _CollectionsMixin(_CompilerBase):
         if not isinstance(call.func, ast.Name):
             return False
         name = call.func.id
-        if name not in _READONLY_LIST_BUILTINS or name in self.locals:
-            return False
-        local_cls = self.project.get(self.class_internal)
-        if local_cls is not None and name in local_cls.methods:
-            return False
-        return name not in self.imported_functions
+        return name in _READONLY_LIST_BUILTINS and not self._is_shadowed(name)
 
     def _param_desc_for_arg(
         self,
@@ -1495,6 +1490,8 @@ class _HigherOrderMixin(_CompilerBase):
         if not isinstance(node.func, ast.Name):
             return None
         name = node.func.id
+        if self._is_shadowed(name):
+            return None
         if name in {"map", "filter"}:
             return self._lower_map_filter(node, name, emit=emit)
         if name == "sorted":

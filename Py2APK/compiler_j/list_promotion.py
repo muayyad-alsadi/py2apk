@@ -10,6 +10,7 @@ from typing import Any, TypeVar
 import Py2APK.compiler_j.ast_util
 from Py2APK.compiler_j.ast_util import _ERRORS, _Function
 from Py2APK.compiler_j.generic import GROWN_LIST, _is_empty_container
+from Py2APK.compiler_j.scopes import arg_names, has_own_yield, own_nodes
 
 _T = TypeVar("_T")
 
@@ -69,21 +70,10 @@ def _captured_names(body: list[ast.stmt], candidates: set[str]) -> set[str]:
     if not candidates:
         return set()
     captured: set[str] = set()
-    for node in Py2APK.compiler_j.ast_util._own_nodes(body):
+    for node in own_nodes(body):
         if not isinstance(node, _Function | ast.Lambda):
             continue
-        inner_params = {
-            arg.arg
-            for arg in (
-                list(node.args.posonlyargs)
-                + list(node.args.args)
-                + list(node.args.kwonlyargs)
-            )
-        }
-        if node.args.vararg is not None:
-            inner_params.add(node.args.vararg.arg)
-        if node.args.kwarg is not None:
-            inner_params.add(node.args.kwarg.arg)
+        inner_params = arg_names(node.args)
         for child in ast.walk(node):
             if (
                 isinstance(child, ast.Name)
@@ -341,10 +331,9 @@ def _analyze_function_lists(
             local_types=local_types,
         )
 
-    own = list(Py2APK.compiler_j.ast_util._own_nodes(node.body))
+    own = list(own_nodes(node.body))
     if list_params and (
-        isinstance(node, ast.AsyncFunctionDef)
-        or any(isinstance(item, ast.Yield | ast.YieldFrom) for item in own)
+        isinstance(node, ast.AsyncFunctionDef) or has_own_yield(node.body)
     ):
         direct.update(list_params)
 

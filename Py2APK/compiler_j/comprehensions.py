@@ -67,16 +67,6 @@ class _Run(ast.Await):
     """``asyncio.run(x)``: an ``await`` that a plain function may use."""
 
 
-def enumerate_call(node: ast.expr) -> ast.Call | None:
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "enumerate"
-    ):
-        return node
-    return None
-
-
 class _ComprehensionsMixin(_CompilerBase):
     STMT_HANDLERS: ClassVar[dict[type[Any], str]] = {_Emit: "_run_action"}
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
@@ -91,6 +81,11 @@ class _ComprehensionsMixin(_CompilerBase):
         ast.DictComp: "_type_of_comprehension",
         ast.GeneratorExp: "_generator_expression",
     }
+
+    def _enumerate_call(self, node: ast.expr) -> ast.Call | None:
+        if not isinstance(node, ast.Call) or not _is_call_to(node, {"enumerate"}):
+            return None
+        return None if self._is_shadowed("enumerate") else node
 
     def _run_action(self, node: _Emit) -> None:
         node.action()
@@ -155,7 +150,7 @@ class _ComprehensionsMixin(_CompilerBase):
 
     def _preview_target(self, target: ast.expr, iterable: ast.expr) -> None:
         """Declare the names of ``target`` so that a type can be read."""
-        call = enumerate_call(iterable)
+        call = self._enumerate_call(iterable)
         if call is not None:
             index, item = self._enumerate_targets(target, call)
             self._declare(index, "I")

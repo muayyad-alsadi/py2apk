@@ -6,7 +6,7 @@ import ast
 import copy
 from typing import TYPE_CHECKING
 
-from Py2APK.compiler_j.passes.scope import is_builtin_shadowed
+from Py2APK.compiler_j.passes.scope import is_builtin_call, is_builtin_shadowed
 from Py2APK.compiler_j.types import _ExcArg, _ExitTrue
 
 if TYPE_CHECKING:
@@ -335,11 +335,9 @@ def _divmod_operand(expr: ast.expr, ctx: Ctx) -> tuple[ast.expr, ast.expr]:
 
 
 def is_divmod_call(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
     return (
         isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "divmod"
+        and is_builtin_call(node, ctx, "divmod")
         and not any(isinstance(arg, ast.Starred) for arg in node.args)
     )
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 import copy
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TypeVar
 
 import Py2APK.compiler_j.ast_util
@@ -22,6 +22,7 @@ from Py2APK.compiler_j.generic import (
     _is_empty_container,
     is_constant_value,
 )
+from Py2APK.compiler_j.scopes import function_names, own_nodes, scope_names
 from Py2APK.compiler_j.types import ORDER_METHODS, _fits_int, _NodeError
 
 """The method names that change the size or the order of a list."""
@@ -81,6 +82,12 @@ class _Known:
     class_methods: dict[str, _Types] = field(default_factory=dict)
     modules: set[str] = field(default_factory=set)
     orderings: frozenset[str] = frozenset()
+    bound: frozenset[str] = frozenset()
+    """All names that the module and the enclosing function bind."""
+
+    def inside(self, node: _Function) -> _Known:
+        """Return what the body of ``node`` knows: its own names hide others."""
+        return replace(self, bound=self.bound | function_names(node).locals)
 
 
 def _named(name: str, origin: ast.AST) -> ast.expr:
@@ -145,6 +152,10 @@ class _Reader:
     def __init__(self, known: _Known, local: _Types) -> None:
         self.known = known
         self.local = local
+
+    def _is_builtin(self, name: str) -> bool:
+        """Return whether the program leaves the builtin ``name`` as it is."""
+        return name not in self.local and name not in self.known.bound
 
     def type_of(self, node: ast.expr) -> ast.expr | None:
         if isinstance(node, ast.Await):
@@ -376,6 +387,8 @@ class _Reader:
     def _iter_call_element(self, node: ast.Call) -> ast.expr | None:
         if isinstance(node.func, ast.Name):
             name = node.func.id
+            if not self._is_builtin(name):
+                return None
             if name == "range":
                 return _named("int", node)
             if name == "enumerate" and node.args:
@@ -508,7 +521,7 @@ class _Reader:
             if target.id in self.known.classes:
                 return _named(target.id, target)
             result = _BUILTIN_RESULTS.get(target.id)
-            if result is not None:
+            if result is not None and self._is_builtin(target.id):
                 return _named(result, target)
         elif (
             isinstance(target, ast.Attribute)
@@ -528,14 +541,10 @@ class _Reader:
 
     def _call_builtin_or_name(self, node: ast.Call, func: ast.Name) -> ast.expr | None:
         name = func.id
-        shadowed = (
-            name in self.local
-            or name in self.known.returns
-            or name in self.known.classes
-        )
+        if not self._is_builtin(name):
+            return self._called_name(func)
         if (
-            not shadowed
-            and name == "next"
+            name == "next"
             and 1 <= len(node.args) <= 2
             and not node.keywords
             and not any(isinstance(arg, ast.Starred) for arg in node.args)
@@ -545,8 +554,7 @@ class _Reader:
                 return _join(elem, self.type_of(node.args[1]))
             return elem
         if (
-            not shadowed
-            and name == "iter"
+            name == "iter"
             and 1 <= len(node.args) <= 2
             and not node.keywords
             and not any(isinstance(arg, ast.Starred) for arg in node.args)
@@ -590,6 +598,8 @@ class _Reader:
             return _named(func.id, func)
         if func.id in self.known.returns:
             return self.known.returns[func.id]
+        if not self._is_builtin(func.id):
+            return None
         result = _BUILTIN_RESULTS.get(func.id)
         return None if result is None else _named(result, func)
 
@@ -762,11 +772,12 @@ def _local_types(
     """Return the types of the names that have one clear type."""
     types: _Types = dict(outer) if outer else {}
     types.update(_parameters(node, known))
+    known = known.inside(node)
     args = node.args.posonlyargs + node.args.args
     if "self" in known.names and "self" not in types and args and args[0].arg == "self":
         types["self"] = known.names["self"]
     unclear: set[str] = set()
-    for item in Py2APK.compiler_j.ast_util._own_nodes(node.body):
+    for item in own_nodes(node.body):
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
             types[item.target.id] = item.annotation
             unclear.discard(item.target.id)
@@ -801,13 +812,20 @@ def _local_types(
     return types
 
 
+def _function_reader(
+    node: _Function, known: _Known, outer: _Types | None = None
+) -> _Reader:
+    """Return a reader for the expressions in the body of ``node``."""
+    return _Reader(known.inside(node), _local_types(node, known, outer))
+
+
 def _write_return(node: _Function, known: _Known) -> None:
     """Annotate the result of ``node`` when its returns have one type."""
-    types = _local_types(node, known)
+    reader = _function_reader(node, known)
     if node.returns is not None:
         return
     values: list[ast.expr | None] = []
-    for item in Py2APK.compiler_j.ast_util._own_nodes(node.body):
+    for item in own_nodes(node.body):
         if isinstance(item, ast.Yield | ast.YieldFrom):
             return
         if isinstance(item, ast.Return):
@@ -815,7 +833,6 @@ def _write_return(node: _Function, known: _Known) -> None:
     if all(value is None for value in values) or node.name == "__init__":
         node.returns = _none(node)
         return
-    reader = _Reader(known, types)
     kinds = [
         _none(node) if value is None else reader.type_of(value) for value in values
     ]
@@ -826,7 +843,7 @@ def _write_return(node: _Function, known: _Known) -> None:
 
 def _field_values(node: _Function) -> Iterator[tuple[str, ast.stmt, ast.expr | None]]:
     """Yield the name, the statement, and the value of each ``self.name =``."""
-    for item in Py2APK.compiler_j.ast_util._own_nodes(node.body):
+    for item in own_nodes(node.body):
         targets: list[ast.expr] = []
         if isinstance(item, ast.Assign):
             targets = item.targets
@@ -859,7 +876,7 @@ def _infer_fields(node: ast.ClassDef, known: _Known) -> None:
     found: _Types = {}
     unclear: dict[str, ast.AST] = {}
     for method in methods:
-        types = _local_types(method, known)
+        reader = _function_reader(method, known)
         for name, statement, value in _field_values(method):
             if name in declared or name in properties:
                 continue
@@ -869,7 +886,7 @@ def _infer_fields(node: ast.ClassDef, known: _Known) -> None:
                 known.fields[name] = statement.annotation
                 unclear.pop(name, None)
                 continue
-            kind = None if value is None else _Reader(known, types).type_of(value)
+            kind = None if value is None else reader.type_of(value)
             if value is not None and _is_empty_container(value):
                 kind = _filled_type(name, value, methods, known)
             if name in found:
@@ -891,7 +908,7 @@ def _linked_self_fields(methods: list[_Function]) -> dict[str, set[str]]:
     """Return undirected alias groups among ``self.<attr>`` fields in ``methods``."""
     adj: dict[str, set[str]] = {}
     for method in methods:
-        graph = Py2APK.compiler_j.list_promotion._scope_alias_graph(list(Py2APK.compiler_j.ast_util._own_nodes(method.body)))
+        graph = Py2APK.compiler_j.list_promotion._scope_alias_graph(list(own_nodes(method.body)))
         for left, right in Py2APK.compiler_j.list_promotion._attr_links_from_graph(graph):
             adj.setdefault(left, set()).add(right)
             adj.setdefault(right, set()).add(left)
@@ -915,14 +932,14 @@ def _filled_type(
     keys: list[ast.expr | None] = []
     kind = "list" if isinstance(value, ast.List) else "dict"
     for method in methods:
-        nodes = list(Py2APK.compiler_j.ast_util._own_nodes(method.body))
+        nodes = list(own_nodes(method.body))
         graph = Py2APK.compiler_j.list_promotion._scope_alias_graph(nodes)
         method_places = set(places)
         for attr in linked:
             for tag, ident in Py2APK.compiler_j.list_promotion._connected_nodes(graph, ("attr", attr)):
                 if tag == "name":
                     method_places.add(ident)
-        reader = _Reader(known, _local_types(method, known))
+        reader = _function_reader(method, known)
         for item in nodes:
             if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
                 if Py2APK.compiler_j.ast_util._text(item.func.value) not in method_places or not item.args:
@@ -1285,8 +1302,7 @@ def _method_returns(node: ast.ClassDef) -> dict[str, ast.expr]:
 
 def _infer_class(node: ast.ClassDef, known: _Known) -> None:
     names = {**known.names, "self": _named(node.name, node)}
-    own = _Known(known.returns, known.classes, names, modules=known.modules)
-    own.class_methods = known.class_methods
+    own = replace(known, names=names)
     _lower_not_implemented(node)
     _complete_ordering(node, known)
     record = _is_dataclass(node, known)
@@ -1327,6 +1343,7 @@ def _start_known(tree: ast.Module) -> _Known:
     """Return the classes and the modules that ``tree`` names."""
     classes = set(filter(_looks_like_class, _imported(tree, ast.ImportFrom)))
     known = _Known(classes=classes, records=_record_names(tree))
+    known.bound = frozenset(scope_names(tree.body).bound)
     known.modules = {name for name in _imported(tree, ast.Import) if "." not in name}
     known.orderings = _ordering_names(tree)
     known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
@@ -1453,16 +1470,15 @@ def infer_function_return(
     """Return the inferred return type of ``node`` without mutating it."""
     if node.returns is not None:
         return node.returns
-    types = _local_types(node, known, outer)
+    reader = _function_reader(node, known, outer)
     values: list[ast.expr | None] = []
-    for item in Py2APK.compiler_j.ast_util._own_nodes(node.body):
+    for item in own_nodes(node.body):
         if isinstance(item, ast.Yield | ast.YieldFrom):
             return None
         if isinstance(item, ast.Return):
             values.append(item.value)
     if all(value is None for value in values) or node.name == "__init__":
         return _none(node)
-    reader = _Reader(known, types)
     kinds = [
         _none(node) if value is None else reader.type_of(value) for value in values
     ]

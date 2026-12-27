@@ -7,6 +7,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from Py2APK.compiler_j.generic import _is_empty_container
+from Py2APK.compiler_j.scopes import (
+    arg_names,
+    function_names,
+    has_own_yield,
+    scope_names,
+    store_names,
+)
 from Py2APK.compiler_j.types import _list_origin
 
 if TYPE_CHECKING:
@@ -145,22 +152,6 @@ def collect_function_facts(node: ast.AST, _ctx: Ctx) -> ast.AST:
     return node
 
 
-def _has_own_yield(statements: list[ast.stmt]) -> bool:
-    """Return True when *statements* contain a yield outside nested scopes."""
-    stack: list[ast.AST] = list(statements)
-    while stack:
-        current = stack.pop()
-        if isinstance(
-            current,
-            ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda,
-        ):
-            continue
-        if isinstance(current, ast.Yield | ast.YieldFrom):
-            return True
-        stack.extend(ast.iter_child_nodes(current))
-    return False
-
-
 def _expr_direct_names(expr: ast.expr) -> set[str]:
     """Return names that *expr* evaluates to or directly embeds."""
     if isinstance(expr, ast.Name):
@@ -187,26 +178,12 @@ def _expr_direct_names(expr: ast.expr) -> set[str]:
     return set()
 
 
-def _nested_bound_names(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-) -> set[str]:
-    args = node.args
-    bound = {
-        a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)
-    }
-    if args.vararg is not None:
-        bound.add(args.vararg.arg)
-    if args.kwarg is not None:
-        bound.add(args.kwarg.arg)
-    return bound
-
-
 def _nested_captured_params(
     node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
     params: set[str],
 ) -> set[str]:
     """Return outer *params* read inside a nested function or lambda."""
-    visible = params - _nested_bound_names(node)
+    visible = params - set(arg_names(node.args))
     if not visible:
         return set()
     body_nodes: list[ast.AST] = (
@@ -371,7 +348,7 @@ def collect_param_list_facts(
     yielded: set[str] = set()
     is_compared: set[str] = set()
     passed: list[ParamCallPass] = []
-    if isinstance(fn, ast.AsyncFunctionDef) or _has_own_yield(fn.body):
+    if isinstance(fn, ast.AsyncFunctionDef) or has_own_yield(fn.body):
         yielded.update(params)
 
     stack: list[ast.AST] = list(fn.body)
@@ -410,7 +387,7 @@ def _unclear_names(statements: list[ast.stmt]) -> set[str]:
             continue
         none = isinstance(node.value, ast.Constant) and node.value.value is None
         for target in node.targets:
-            for name in _store_names(target):
+            for name in store_names(target):
                 if none or _is_empty_container(node.value) or name in seen:
                     unclear.add(name)
                 seen.add(name)
@@ -521,7 +498,7 @@ def _note_list_target(
     name_targets = [t for t in targets if isinstance(t, ast.Name)]
     for target in targets:
         if isinstance(target, ast.Tuple | ast.List):
-            for name in _store_names(target):
+            for name in store_names(target):
                 _ = origins.setdefault(name, name)
         if isinstance(target, ast.Attribute):
             if isinstance(rhs, ast.Name):
@@ -659,7 +636,7 @@ def _changed_names(node: ast.AST) -> set[str]:
 
 def _non_final_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """Return locals that a nested lambda must not capture."""
-    parameters = _parameter_names(node)
+    parameters = set(arg_names(node.args))
     counts: dict[str, int] = {}
     looped: set[str] = set()
     for statement in node.body:
@@ -668,17 +645,6 @@ def _non_final_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     chosen.update(looped)
     chosen.update(name for name in parameters if counts.get(name, 0) > 0)
     return chosen
-
-
-def _parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    names = {arg.arg for arg in node.args.args}
-    names.update(arg.arg for arg in node.args.posonlyargs)
-    names.update(arg.arg for arg in node.args.kwonlyargs)
-    if node.args.vararg is not None:
-        names.add(node.args.vararg.arg)
-    if node.args.kwarg is not None:
-        names.add(node.args.kwarg.arg)
-    return names
 
 
 def _walk_assignments(
@@ -790,7 +756,7 @@ def _note_targets(
     counts: dict[str, int],
     looped: set[str],
 ) -> None:
-    for name in _store_names(node):
+    for name in store_names(node):
         _note_name(name, in_loop=in_loop, counts=counts, looped=looped)
 
 
@@ -806,163 +772,19 @@ def _note_name(
         looped.add(name)
 
 
-def _store_names(node: ast.AST) -> list[str]:
-    if isinstance(node, ast.Name):
-        return [node.id]
-    if isinstance(node, ast.Tuple | ast.List):
-        names: list[str] = []
-        for element in node.elts:
-            names.extend(_store_names(element))
-        return names
-    if isinstance(node, ast.Starred):
-        return _store_names(node.value)
-    return []
-
-
 def find_maybe_unassigned(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> tuple[tuple[str, int], ...]:
     """Return ``(name, lineno)`` pairs for locals that may be read unassigned."""
-    if _is_generator(node):
+    if has_own_yield(node.body):
         return ()
-    tracked = _function_locals(node)
+    names = function_names(node)
+    tracked = names.locals - names.params
     if not tracked:
         return ()
     analyzer = _DefiniteAssign(frozenset(tracked))
     analyzer.analyze_block(node.body, set())
     return tuple(sorted(analyzer.flagged.items(), key=lambda item: (item[1], item[0])))
-
-
-def _is_generator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Return True when *node* yields in its own scope."""
-    return any(_node_yields(stmt) for stmt in node.body)
-
-
-def _node_yields(node: ast.AST) -> bool:
-    if isinstance(node, ast.Yield | ast.YieldFrom):
-        return True
-    if isinstance(
-        node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
-    ):
-        return False
-    return any(_node_yields(child) for child in ast.iter_child_nodes(node))
-
-
-def _function_locals(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """Return local variable names bound in *node*, excluding parameters and globals."""
-    bound: set[str] = set()
-    non_locals: set[str] = set()
-    for stmt in node.body:
-        _collect_scope_bindings(stmt, bound, non_locals)
-    return bound - non_locals - _parameter_names(node)
-
-
-def _collect_nested_header_bindings(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    bound: set[str],
-    non_locals: set[str],
-) -> None:
-    bound.add(node.name)
-    for dec in node.decorator_list:
-        _collect_scope_bindings(dec, bound, non_locals)
-    if isinstance(node, ast.ClassDef):
-        for expr in (*node.bases, *(kw.value for kw in node.keywords)):
-            _collect_scope_bindings(expr, bound, non_locals)
-        return
-    for default in (*node.args.defaults, *node.args.kw_defaults):
-        if default is not None:
-            _collect_scope_bindings(default, bound, non_locals)
-
-
-def _record_binding_node(node: ast.AST, bound: set[str]) -> None:
-    if isinstance(node, ast.Assign):
-        for target in node.targets:
-            bound.update(_store_names(target))
-        return
-    if isinstance(
-        node, ast.AnnAssign | ast.AugAssign | ast.NamedExpr | ast.For | ast.AsyncFor
-    ):
-        bound.update(_store_names(node.target))
-        return
-    if isinstance(node, ast.With | ast.AsyncWith):
-        for item in node.items:
-            if item.optional_vars is not None:
-                bound.update(_store_names(item.optional_vars))
-        return
-    if isinstance(node, ast.ExceptHandler):
-        if isinstance(node.name, str):
-            bound.add(node.name)
-        return
-    if isinstance(node, ast.Match):
-        for case in node.cases:
-            bound.update(_pattern_names(case.pattern))
-
-
-def _collect_scope_bindings(
-    node: ast.AST,
-    bound: set[str],
-    non_locals: set[str],
-) -> None:
-    if isinstance(node, ast.Global | ast.Nonlocal):
-        non_locals.update(node.names)
-        return
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-        _collect_nested_header_bindings(node, bound, non_locals)
-        return
-    if isinstance(node, ast.Lambda):
-        for default in (*node.args.defaults, *node.args.kw_defaults):
-            if default is not None:
-                _collect_scope_bindings(default, bound, non_locals)
-        return
-    if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
-        _collect_comp_walrus(node, bound)
-        return
-    if isinstance(node, ast.Import | ast.ImportFrom):
-        for alias in node.names:
-            if alias.name != "*":
-                bound.add(alias.asname or alias.name.split(".")[0])
-        return
-    _record_binding_node(node, bound)
-    for child in ast.iter_child_nodes(node):
-        _collect_scope_bindings(child, bound, non_locals)
-
-
-def _collect_comp_walrus(node: ast.AST, bound: set[str]) -> None:
-    """Collect walrus targets inside comprehensions, which bind in enclosing scope."""
-    if isinstance(node, ast.Lambda):
-        return
-    if isinstance(node, ast.NamedExpr):
-        bound.update(_store_names(node.target))
-    for child in ast.iter_child_nodes(node):
-        _collect_comp_walrus(child, bound)
-
-
-def _pattern_names(pattern: ast.pattern) -> list[str]:
-    """Return local names bound by a ``match`` pattern."""
-    names: list[str] = []
-    if isinstance(pattern, ast.MatchAs):
-        if pattern.name is not None:
-            names.append(pattern.name)
-        if pattern.pattern is not None:
-            names.extend(_pattern_names(pattern.pattern))
-    elif isinstance(pattern, ast.MatchStar):
-        if pattern.name is not None:
-            names.append(pattern.name)
-    elif isinstance(pattern, ast.MatchSequence):
-        for item in pattern.patterns:
-            names.extend(_pattern_names(item))
-    elif isinstance(pattern, ast.MatchMapping):
-        if pattern.rest is not None:
-            names.append(pattern.rest)
-        for item in pattern.patterns:
-            names.extend(_pattern_names(item))
-    elif isinstance(pattern, ast.MatchClass):
-        for item in (*pattern.patterns, *pattern.kwd_patterns):
-            names.extend(_pattern_names(item))
-    elif isinstance(pattern, ast.MatchOr):
-        for item in pattern.patterns:
-            names.extend(_pattern_names(item))
-    return names
 
 
 def _is_irrefutable(pattern: ast.pattern) -> bool:
@@ -1059,14 +881,14 @@ class _DefiniteAssign:
             self.eval_expr(stmt.value, assigned)
             for target in stmt.targets:
                 self.eval_target_reads(target, assigned)
-                assigned.update(_store_names(target))
+                assigned.update(store_names(target))
             return
         if isinstance(stmt, ast.AnnAssign):
             if stmt.value is not None:
                 self.eval_expr(stmt.value, assigned)
             self.eval_target_reads(stmt.target, assigned)
             if stmt.value is not None:
-                assigned.update(_store_names(stmt.target))
+                assigned.update(store_names(stmt.target))
             return
         if isinstance(stmt, ast.AugAssign):
             if isinstance(stmt.target, ast.Name):
@@ -1076,7 +898,7 @@ class _DefiniteAssign:
             else:
                 self.eval_target_reads(stmt.target, assigned)
             self.eval_expr(stmt.value, assigned)
-            assigned.update(_store_names(stmt.target))
+            assigned.update(store_names(stmt.target))
             return
         if isinstance(stmt, ast.Delete):
             for target in stmt.targets:
@@ -1166,7 +988,7 @@ class _DefiniteAssign:
         entry = set(assigned)
         body_in = set(entry)
         self.eval_target_reads(stmt.target, body_in)
-        body_in.update(_store_names(stmt.target))
+        body_in.update(store_names(stmt.target))
         self.loop_breaks.append([])
         try:
             self.analyze_block(stmt.body, body_in)
@@ -1247,7 +1069,7 @@ class _DefiniteAssign:
             self.eval_expr(item.context_expr, current)
             if item.optional_vars is not None:
                 self.eval_target_reads(item.optional_vars, current)
-                current.update(_store_names(item.optional_vars))
+                current.update(store_names(item.optional_vars))
         return self.analyze_block(stmt.body, current)
 
     def _analyze_match(
@@ -1261,7 +1083,7 @@ class _DefiniteAssign:
         exhaustive = False
         for case in stmt.cases:
             case_in = set(entry)
-            case_in.update(_pattern_names(case.pattern))
+            case_in.update(scope_names([case.pattern]).stored)
             if case.guard is not None:
                 self.eval_expr(case.guard, case_in)
             elif _is_irrefutable(case.pattern):
@@ -1307,7 +1129,7 @@ class _DefiniteAssign:
             return
         if isinstance(expr, ast.NamedExpr):
             self.eval_expr(expr.value, assigned, shadowed)
-            assigned.update(_store_names(expr.target))
+            assigned.update(store_names(expr.target))
             return
         if isinstance(expr, ast.BoolOp):
             self.eval_expr(expr.values[0], assigned, shadowed)
@@ -1353,7 +1175,7 @@ class _DefiniteAssign:
         for idx, gen in enumerate(generators):
             if idx > 0:
                 self.eval_expr(gen.iter, comp_assigned, frozenset(comp_shadowed))
-            comp_shadowed.update(_store_names(gen.target))
+            comp_shadowed.update(store_names(gen.target))
             for cond in gen.ifs:
                 self.eval_expr(cond, comp_assigned, frozenset(comp_shadowed))
         frozen_shadow = frozenset(comp_shadowed)
