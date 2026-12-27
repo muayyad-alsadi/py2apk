@@ -6,7 +6,7 @@
 - **Archetype**: CLI compiler and Android APK build pipeline
 - **Mode**: `full` (As-Is Architecture, then Diagnostic and Refactoring)
 - **Tech stack**: Python >=3.10, PyYAML, defusedxml, tqdm, SQLite (`jars.db`), Java tools (Jasmin, R8/D8, apktool, uber-apk-signer)
-- **Git stamp**: `ec13d94f1a994d0064307314ff188fada9e7a4f3`
+- **Git stamp**: `1cc8f5e53808319953e6991ec17f03a5024ab316`
 - **Generated**: `2026-12-27`
 
 ## Part 1 — As-Is Architecture
@@ -19,9 +19,9 @@ flowchart LR
   classDef seam fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
 
   subgraph sg0 ["Py2APK"]
-    n1["Py2APK/compiler_j<br/>2075"]:::hotspot
+    n1["Py2APK/compiler_j<br/>2104"]:::hotspot
     n3["Py2APK/stdlib<br/>1420"]:::hotspot
-    n2["Py2APK/compiler_j/passes<br/>418"]:::hotspot
+    n2["Py2APK/compiler_j/passes<br/>404"]:::hotspot
     n0["Py2APK<br/>400"]:::seam
     n5["Py2APK/stdlib/urllib<br/>57"]
     n4["Py2APK/stdlib/requests<br/>33"]
@@ -41,9 +41,9 @@ flowchart LR
   n0 -.->|35| n3
   n0 -.->|11| n12
   n1 -->|28| n0
-  n1 -->|8| n2
-  n1 -.->|18| n3
-  n2 -->|128| n1
+  n1 -->|7| n2
+  n1 -.->|19| n3
+  n2 -->|124| n1
   n3 -->|26| n4
   n3 -->|35| n5
   n3 -->|151| n8
@@ -65,8 +65,8 @@ Amber marks a module with a top-15 hotspot. Green marks a module at an untested 
 
 ```mermaid
 flowchart LR
-  subgraph sgL4_15 ["Py2APK/compiler_j: 3230"]
-    nL3_78["Py2APK/compiler_j<br/>1855"]
+  subgraph sgL4_15 ["Py2APK/compiler_j: 3240"]
+    nL3_78["Py2APK/compiler_j<br/>1865"]
     nL3_15["Py2APK/stdlib<br/>1375"]
   end
   subgraph sgL4_1150 ["Py2APK/stdlib: 5"]
@@ -102,7 +102,7 @@ flowchart LR
   sgL4_538 ~~~ sgL4_515 ~~~ sgL4_411
 ```
 
-**Takeaway**: Inside the largest community, the compiler (1,855 symbols) and the `stdlib` (1,375 symbols) are two clear groups. The name-only edges above can join them, so do not read this as real coupling. The diagram shows 10 of 37 top communities.
+**Takeaway**: Inside the largest community, the compiler (1,865 symbols) and the `stdlib` (1,375 symbols) are two clear groups. The name-only edges above can join them, so do not read this as real coupling. The diagram shows 10 of 37 top communities.
 
 ### 3. Primary Execution and Data Flow
 
@@ -151,9 +151,9 @@ flowchart LR
 
 | Module | Symbols | Role | Hotspots / Seams |
 | :--- | ---: | :--- | :--- |
-| `Py2APK` | 400 | CLI router, build pipeline, JAR index, `stdlib` cache, Maven resolver | 20 untested edges from `compiler_j`; `jar_index.py` has 22 dependents |
-| `Py2APK/compiler_j` | 2,075 | Jasmin writer from mixins, type inference, project type index | `calls.py` (score 46,200), `module.py` (34,430), `types.py` (16,318) |
-| `Py2APK/compiler_j/passes` | 418 | AST passes that run before the Jasmin writer | `closures.py` has 10 functions at `ccx` 15 or more, `facts.py` has 9; 116 untested edges to `compiler_j` |
+| `Py2APK` | 400 | CLI router, build pipeline, JAR index, `stdlib` cache, Maven resolver | 23 untested edges from `compiler_j`; `jar_index.py` has 22 dependents |
+| `Py2APK/compiler_j` | 2,104 | Jasmin writer from mixins, type inference, project type index | `calls.py` (score 45,645), `module.py` (34,430), `types.py` (16,236) |
+| `Py2APK/compiler_j/passes` | 404 | AST passes that run before the Jasmin writer | `closures.py` has 10 functions at `ccx` 15 or more, `facts.py` has 7; 112 untested edges to `compiler_j` |
 | `Py2APK/stdlib` | 1,420 | Python modules that the compiler builds for the JVM | `py2apk.py` (26,516); `aiohttp.py` has 14 functions at `ccx` 15 or more |
 | `Py2APK/stdlib/urllib` | 57 | URL parser and HTTP request functions | 18 untested edges to `ty-stubs/java` |
 | `Py2APK/stdlib/requests` | 33 | Exception classes for `requests` | `exceptions.py` has 13 dependents |
@@ -293,99 +293,60 @@ def is_builtin_call(node: ast.AST, ctx: Ctx, *names: str) -> bool:
 | Signal | Value | Meaning |
 | :--- | ---: | :--- |
 | Dependency cycles | 0 | The import graph is acyclic |
-| `ccd` / `acd` / `nccd` | 2,832 / 11.2 / 1.59 | A vertical shape: a file reaches about 11 files on average |
+| `ccd` / `acd` / `nccd` | 2,893 / 11.4 / 1.62 | A vertical shape: a file reaches about 11 files on average |
 | Stability-rule violations | 11 | The largest gap is `compiler_j/__init__.py` to `compiler.py` (0.83) |
-| Functions with `ccx` 15 or more | 150 | 555 functions are in their 3-hop caller closure |
-| Untested seam edges | 603 | 21 module pairs; most go to type stubs |
-| Duplicate lines | 4.0% | 1,705 of 42,550 lines |
+| Functions with `ccx` 15 or more | 144 | 550 functions are in their 3-hop caller closure |
+| Untested seam edges | 605 | 21 module pairs; most go to type stubs |
+| Duplicate lines | 4.0% | 1,705 of 42,308 lines |
 | Explicit interfaces | 0 | The code uses mixins and duck typing |
 
-The top hotspots by churn and complexity are `Py2APK/compiler_j/calls.py` (46,200), `Py2APK/compiler_j/module.py` (34,430), and `Py2APK/stdlib/py2apk.py` (26,516). The function with the highest `ccx` is `_resolve_captures` in `Py2APK/compiler_j/passes/closures.py` (61).
+The top hotspots by churn and complexity are `Py2APK/compiler_j/calls.py` (45,645), `Py2APK/compiler_j/module.py` (34,430), and `Py2APK/stdlib/py2apk.py` (26,516).
 
-"Untested" means that no test calls the function directly. Most compiler tests compile a program, so ripwire does not count them. The passes now call the shared scope module more, so this number went up.
+"Untested" means that no test calls the function directly. Most compiler tests compile a program, so ripwire does not count them.
 
-### What the Last Three Cards Did, and Did Not Do
+### What the Last Two Cards Did
 
-The three cards of the last version are done. All 596 Jasmin files of the existing programs stayed the same.
+The two cards of the last version are done. All 596 Jasmin files of the existing programs stayed the same.
 
 | Last card | Result | What stays |
 | :--- | :--- | :--- |
-| 1. Scopes | `scopes.py` is the one scope module. A test compares it with `symtable` of Python. | `closures.py` still finds captures in one long function |
-| 2. Lists that grow | `list_changes.py` has the one definition of a change | The writer still decides for locals (Card 2) |
-| 3. Types | `methods.py` has the one table of results; both sides read it | There are still two type systems, and pairs of functions (Card 1) |
+| 1. One plan for each builtin | `_plan_builtin` in `calls.py` gives the type and the code. The three pairs of functions are gone. | `builtins.py` and `containers.py` use an `emit` flag: one function, but two paths |
+| 2. List kind of locals | `local_lists.py` makes the decision. The writer only tells which calls take a Java array. | The final answer still waits for the writer, when a call receives the list |
 
-These cards removed wrong answers and copies, more than long functions. The number of functions with `ccx` 15 or more went from 154 to 150: 7 are gone, and 3 are new. In our probes, the compiler now finds the return type for 39 of 53 expressions. Before, it found 15.
+The number of functions with `ccx` 15 or more went from 150 to 144: 7 are gone, and 1 is new. Two function facts that no code read are gone too.
 
-### Card 1 — Give each builtin one plan
-
-- **Strength**: `Worth exploring` · **Rollout**: `staged`
-- **Files**: `Py2APK/compiler_j/calls.py`
-
-**Before**
-
-```mermaid
-flowchart LR
-  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
-  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
-  c1b_x["builtin call"]:::warn
-  c1b_x --> c1b_t["_type_builtin_op<br/>tests name and arguments"]:::bad
-  c1b_x --> c1b_e["_emit_builtin_op<br/>tests them again"]:::bad
-```
-
-**After**
+**How the list decision works now**
 
 ```mermaid
 flowchart LR
   classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
   classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
-  c1a_x["builtin call"]:::good --> c1a_p["one plan:<br/>result type and code"]:::leaf
-  c1a_p --> c1a_t["type"]:::good
-  c1a_p --> c1a_e["emit"]:::good
+  d_f["facts.py<br/>one LocalLists for each function"]:::good --> d_g["local_lists.py<br/>growing"]:::leaf
+  d_g -->|"does this call take an array?"| d_w["collections.py<br/>_accepts_list_array"]:::good
+  d_w -->|"yes or no"| d_g
+  d_g --> d_m["mutable_lists"]:::good
 ```
 
-- **Root cause**: The writer asks for the type of a call, and later writes its code. Two functions test the same name and arguments.
-- **Evidence**: `calls.py` has three such pairs: `_type_builtin_op` and `_emit_builtin_op`, `_type_math_builtin` and `_emit_math_builtin`, `_type_parse_builtin` and `_emit_parse_builtin`. We did not find a wrong result for this card.
-- **Solution**: Use the form that `_plan_call` already has for static calls. One function returns the plan, and both sides read it.
+### What Is Left
 
-### Card 2 — Decide the list kind of locals before the writer
+We found no other question that many modules answer on their own. What is left is long functions, each in one module:
 
-- **Strength**: `Worth exploring` · **Rollout**: `staged`
-- **Files**: `Py2APK/compiler_j/collections.py`, `Py2APK/compiler_j/passes/facts.py`, `Py2APK/compiler_j/list_promotion.py`
-
-**Before**
-
-```mermaid
-flowchart LR
-  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
-  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
-  c2b_l["list_changes.py"]:::warn
-  c2b_l --> c2b_p["list_promotion.py<br/>parameters and fields"]:::warn
-  c2b_l --> c2b_f["facts.py<br/>_note_list_target"]:::bad
-  c2b_f --> c2b_c["collections.py<br/>_classify_lists"]:::bad
-```
-
-**After**
-
-```mermaid
-flowchart LR
-  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
-  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
-  c2a_l["list_changes.py"]:::leaf --> c2a_p["list_promotion.py<br/>parameters, fields, locals"]:::leaf
-  c2a_p --> c2a_c["collections.py<br/>reads the list kind"]:::good
-```
-
-- **Root cause**: The writer decides for a local, because a Java method can need an array. It must know the JVM signature of that method.
-- **Evidence**: `_note_list_target` has `ccx` 40, and `_reject_java_arrays_to_mutating_params` has 38.
-- **Solution**: Move the decision only for locals that never go to a Java method. Keep the rest in the writer.
+| Function | `ccx` | File |
+| :--- | ---: | :--- |
+| `_resolve_captures` | 61 | `Py2APK/compiler_j/passes/closures.py` |
+| `_is_valid_utf8` | 41 | `Py2APK/stdlib/aiohttp.py` |
+| `_link_maven_jars` | 41 | `Py2APK/cli_fetch_jars.py` |
+| `_is_static_path` | 40 | `Py2APK/compiler_j/passes/await_suspend.py` |
+| `_filled_type` | 40 | `Py2APK/compiler_j/infer.py` |
 
 ### Top Recommendation
 
-**No card is urgent.** We know no wrong result behind the two cards above. Do Card 1 when a new builtin needs a change in both functions of a pair. The Jasmin output of the existing programs must stay the same after each step.
+**No refactoring is urgent.** Split a long function when you must change it. If you want one next step, take `_resolve_captures`: it has the highest `ccx`, and each new closure form changes it. The Jasmin output of the existing programs must stay the same.
 
 ## Footer — Graph Provenance
 
-- **Ripwire report counts**: `253` files · `7,129` symbols · `10,933` edges · `861` modules (`2,430` symbols isolated in the call graph: `1,438` declaration, `992` source).
-- **Languages**: Python (`249` files, `7,128` symbols), Shell (`1` file, `1` symbol). ripwire lists `3` files as unmeasured.
+- **Ripwire report counts**: `254` files · `7,150` symbols · `10,956` edges · `864` modules (`2,436` symbols isolated in the call graph: `1,443` declaration, `993` source).
+- **Languages**: Python (`250` files, `7,149` symbols), Shell (`1` file, `1` symbol). ripwire lists `3` files as unmeasured.
 - **Skipped files (`--skipped`)**: `0` too large, `225` excluded, `0` with an unsupported extension, `7` excluded directories, `9` pruned directories, `1` git-ignored file, `10` git-ignored directories.
 - **Exclusions**: `.md`, `.rst`, `.txt`, `.json`, `.yaml`, `.yml`, `.toml`, `vendor/`, `third_party/`, `node_modules/`, `target/`, `build/`, `dist/`, `templates/`, `examples/`, `fixtures/`, `docs/`.
 - **Tests**: `--ignore-tests` is on for the production graph commands. `--report` and `--seams` include tests.
