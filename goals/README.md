@@ -29,18 +29,9 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 ## Summary
 - **Total Goals**: 33
 - 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🔵 **In Progress (Claimed)**: 1
-- 🟢 **Implemented**: 32 (1 verified 📜, 31 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 33 (1 verified 📜, 32 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 31 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 634/651 completed (97%)
-
----
-
-## 🔵 In Progress (Claimed Goals)
-
-| Goal Package | Tier | Mode | Agent | Status & Note | Started |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@agent` | in progress | 2026-12-27 11:59Z |
+- 📋 **Execution Tasks Progress**: 651/651 completed (100%)
 
 ---
 
@@ -68,6 +59,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`collection-pop-and-views`](collection-pop-and-views/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `6a12046` |
 | [`closures`](closures/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `fb9dc00` |
 | [`call-forms`](call-forms/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
+| [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `0c558a6` |
 | [`text-formats`](text-formats/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c164c0c` |
 | [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d15107e` |
 | [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ae972e3` |
@@ -79,4 +71,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `370ce6f` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `737a96c` |
 | [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `0ac31a1` |
-| [`async-nio`](async-nio/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `c40e7b1` |
+| [`async-nio`](async-nio/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c40e7b1` |

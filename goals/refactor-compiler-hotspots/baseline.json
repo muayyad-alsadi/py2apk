@@ -1,0 +1,8 @@
+{
+  "goal_slug": "refactor-compiler-hotspots",
+  "patch_id": "f8a9e7b412ca4410db66537faa349639e113195e",
+  "base_ref": "main",
+  "merge_base": "4c6599b402c3a091797f9570534c13e2e7a17a57",
+  "recorded_at": "2026-12-27T12:25:56.094265348Z",
+  "certified_by": "gate-clean"
+}

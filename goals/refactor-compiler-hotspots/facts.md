@@ -60,3 +60,5 @@ complexity files in the repository:
 ## Git Pin Points
 - goal created: `ee0452b`
 - goal claimed: `c40e7b1`
+- goal first verification passed: `0c558a6`
+- goal last verification passed: `0c558a6`
