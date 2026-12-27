@@ -201,8 +201,12 @@ A module that is not in the package comes from the host CPython. It often uses
 forms that do not compile, so the error can name a file that is not yours.
 
 `asyncio` is a small part of the CPython module. See [asyncio](#asyncio).
-`ssl` has `create_default_context()` only, for a client, and it needs
-Android 7.0 (API 24).
+`ssl` has `create_default_context()` only, for a client. On Android API 24+,
+it sets `"HTTPS"` endpoint identification; on API 21–23, it falls back to
+`HttpsURLConnection.getDefaultHostnameVerifier()` before any application
+data is sent. `aiohttp` defaults to `trust_env=False` (matching CPython), so
+apps that relied on `HttpURLConnection` reading device proxy settings
+implicitly must pass `trust_env=True` or `proxy=`.
 
 `socket` has a TCP client: `with`, `connect`, `send`, `recv(size)`, `close`,
 and `settimeout(seconds: int)`. `bind`, `listen`, `accept`, UDP, and
@@ -269,9 +273,10 @@ of racing the state machine. `Future.get()` wraps failures in
 `Promise.get()` ignores interrupts through
 `Semaphore.acquireUninterruptibly()`, keeps the interrupt status, and
 continues. The shared pool keeps 4 ready daemon threads, grows to a hard
-ceiling of 16, and queues extra tasks; blocking I/O calls (`to_thread`,
-reads of streams, and `aiohttp`) use a separate I/O pool (4 ready threads,
-ceiling 64). When 64 of them wait, the next one waits in the queue. On the UI
+ceiling of 16, and queues extra tasks; `asyncio` streams and `aiohttp`
+share one daemon `asyncio-select` thread over `java.nio.channels.Selector`
+with non-blocking `SSLEngine` TLS. Blocking calls (`to_thread` and DNS,
+with DNS capped at 4 concurrent single-flight lookups) use the I/O pool. On the UI
 thread, start an `async def` without waiting; `asyncio.run`
 and blocking `Promise.get()` raise `RuntimeError` there.
 

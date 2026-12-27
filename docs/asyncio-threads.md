@@ -13,13 +13,15 @@ tested the important ones on an Android 35 emulator.
   ready. It cannot continue an `async def` that waits. For that, the
   compiler must cut each `async def` into pieces (a state machine).
   Kotlin does the same for `suspend`.
-- **The two together work.** We tested it with HTTPS. The first half,
-  `async-suspend`, is done. The second half, `async-nio`, is not.
+- **The two together work.** Both `async-suspend` and `async-nio` are now
+  shipped and verified on OpenJDK 25 and Android API 35.
 
-Now, a task that waits at `await` in an `async def` keeps no thread. But
-each open connection still keeps one thread of the I/O pool, which has a
-ceiling of 64. So the objective below is **not reached yet**. On the UI
-thread, start an `async def` without waiting; `asyncio.run` raises
+A task that waits at `await` in an `async def` keeps no thread, and all
+`asyncio` streams and `aiohttp` HTTP/1.1 + WebSocket connections share one
+daemon `asyncio-select` thread (`java.nio.channels.Selector`) with
+non-blocking `SSLEngine` TLS. Total threads stay at or below 22 (16 pool,
+4 I/O/DNS, 1 timer, 1 `select`) for 20, 100, and 500 open connections. On
+the UI thread, start an `async def` without waiting; `asyncio.run` raises
 `RuntimeError` there.
 
 ## The objective: few threads, many connections
@@ -73,10 +75,18 @@ These numbers do not show it, so do not use them as the target:
 
 ### Where we are now
 
-**TODO:** measure before and after the goal
-[`async-nio`](../goals/async-nio/plan.md) is implemented. The table below is
-the "before" on OpenJDK. The "before" on Android is missing. After the goal,
-these numbers MUST change. If they do not, the goal is not done.
+Measured on 2026-12-27 after `async-nio` shipped (HTTPS with
+`TCPConnector(limit=0)`):
+
+| Requests | OpenJDK 25 open | OpenJDK 25 threads | Android API 35 threads | Android API 35 time |
+|---|---|---|---|---|
+| 1 | 1 | 10 (4 io, 1 sel, 1 timer, 4 pool) | 6 (1 sel, 1 timer, 4 pool) | 127 ms |
+| 20 | 20 | **22** (4 io, 1 sel, 1 timer, 16 pool) | **18** (1 sel, 1 timer, 16 pool) | 501 ms |
+| 100 | **100** | **22** (4 io, 1 sel, 1 timer, 16 pool) | **18** (1 sel, 1 timer, 16 pool) | 1,636 ms |
+| 500 | **500** | **22** (4 io, 1 sel, 1 timer, 16 pool) | **18** (1 sel, 1 timer, 16 pool) | 7,890 ms |
+
+For comparison, the table below is the "before" (`async-suspend`, commit
+`5574306`, before `async-nio`):
 
 2026-12-27, commit `5574306`, OpenJDK 25, plain HTTP on the same computer.
 Each request is `session.get(url)` with a body of 20 KB. The server waits

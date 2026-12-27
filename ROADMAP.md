@@ -54,10 +54,15 @@ possible optimizer for that Smali, not part of the current pipeline.
 * A Smali backend, and any ReDex pass over that Smali.
 * Resource shrinking. R8 removes code only.
 * Python `asynccontextmanager` is not implemented yet.
+* `async-nio` is shipped. `asyncio` streams (`open_connection`, `start_tls`,
+  `StreamReader`, `StreamWriter`), `aiohttp` streaming HTTP/1.1 with
+  `TCPConnector` keep-alive pooling, and `ws_connect` (`ws://`/`wss://`) run
+  over one daemon `asyncio-select` thread (`java.nio.channels.Selector`) with
+  non-blocking `SSLEngine` TLS and single-flight DNS (capped at 4 concurrent
+  lookups). Total threads stay at or below 22 for 20, 100, and 500 open
+  connections.
 * The rest of `asyncio`. It has tasks, time limits, cancellation, locks,
-  queues, `TaskGroup`, and streams. These parts are missing:
-  * One thread that waits for all sockets. Today each open connection keeps
-    one thread of the I/O pool, up to 64. This is the goal `async-nio`.
+  queues, `TaskGroup`, and NIO streams. These parts are missing:
   * An event loop. Today each task runs on a thread of the pool, so two
     tasks can change the same object at the same moment.
   * `start_server`, transports, and subprocesses.

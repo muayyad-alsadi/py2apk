@@ -28,10 +28,19 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 33
-- 🟡 **Ready to Execute (Pending)**: 2 (0 independent ⚡, 2 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
+- 🔵 **In Progress (Claimed)**: 1
 - 🟢 **Implemented**: 31 (1 verified 📜, 30 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 31 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
 - 📋 **Execution Tasks Progress**: 612/651 completed (94%)
+
+---
+
+## 🔵 In Progress (Claimed Goals)
+
+| Goal Package | Tier | Mode | Agent | Status & Note | Started |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| [`async-nio`](async-nio/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@agent` | in progress | 2026-12-27 10:19Z |
 
 ---
 
@@ -40,7 +49,6 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: refactor-zero-cycles | Deepen compiler and stdlib hotspots and extract list promotion — Split peak complexity functions in `calls.py`, `module.py`, and `stdlib/py2apk.p... | `/goal goals/refactor-compiler-hotspots/goal.md` |
-| [`async-nio`](async-nio/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#26)` | Deps met: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One daemon `select` thread wai... | `/goal goals/async-nio/goal.md` |
 
 ---
 

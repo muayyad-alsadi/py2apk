@@ -832,26 +832,39 @@ private `_exchange` function backed by `requests` over
   aiohttp.request(...)` is a compile error, as in CPython). There are no
   module-level `get`, `post`, `put`, `patch`, `delete`, `head`, or `options`.
 - `ClientSession(base_url=None, headers=None, cookies=None, auth=None,
-  timeout=None, raise_for_status=False)` with `request`, `get`, `post`,
-  `put`, `patch`, `delete`, `head` (`allow_redirects=False`), `options`,
-  `headers`, `closed`, `await close()`, and `async with`. Session requests
-  support both `async with session.get(url) as resp:` and `resp = await
-  session.get(url)` (and `asyncio.gather`).
-- `ClientTimeout(total=None, connect=None, sock_read=None,
-  sock_connect=None)`. Default is `total=300, sock_connect=30`. `None`,
-  `0`, and negative values mean no limit. `total` covers all redirects; one
-  blocked read can go past `total` by at most the time left when it started.
+  timeout=None, raise_for_status=False, connector=None, trust_env=False)`
+  with `request`, `get`, `post`, `put`, `patch`, `delete`, `head`
+  (`allow_redirects=False`), `options`, `ws_connect`, `headers`, `closed`,
+  `await close()`, and `async with`. Session requests support both
+  `async with session.get(url) as resp:` and `resp = await session.get(url)`
+  (and `asyncio.gather`).
+- `TCPConnector(limit=100, limit_per_host=0, ttl_dns_cache=10,
+  keepalive_timeout=15.0, force_close=False, ssl=None)` pools keep-alive
+  NIO connections, evicts idle sockets on EOF via the shared `Selector`,
+  and retries once on a stale idle socket for idempotent methods only.
+- `ClientTimeout(total=300.0, connect=None, sock_read=None,
+  sock_connect=None)`. `None`, `0`, and negative values mean no limit.
+  `total` runs across redirects until the response body finishes.
 - `ClientResponse`: `status`, `reason`, `ok`, `url`, `method`, `headers`
   (case-insensitive with `getall`), `cookies`, `content_type`, `charset`,
-  `history`, `content` (`read`, `readline`, `iter_chunked`, `iter_any` over
-  the body in memory), `await read()`, `await text(encoding=None)`, `await
-  json(content_type="application/json")`, `release()`, `close()`,
-  `raise_for_status()`, and `async with`. The full body is read before
-  `__aenter__` returns.
+  `history`, streaming `content` (`read`, `readany`, `readline`,
+  `readexactly`, `readuntil`, `iter_chunked`, `iter_any`, `iter_lines`,
+  `at_eof`, `async for`), lazy-cached `await read()`, `await text()`,
+  `await json()`, streaming `gzip`/`deflate` decompression, `data=` async
+  generator chunked uploads, `release()`, `close()`, `raise_for_status()`,
+  and `async with`.
+- WebSockets (`ws://` and `wss://`): `session.ws_connect(...)` returns a
+  `ClientWebSocketResponse` (`send_str`, `send_bytes`, `send_json`,
+  `receive`, `receive_str`, `receive_bytes`, `receive_json`, `ping`,
+  `pong`, `close`, `async for`, `heartbeat`, `protocols`, `close_code`,
+  `max_msg_size`), with `WSMsgType`, `WSMessage`, and
+  `WSServerHandshakeError`.
 - `BasicAuth(login, password="")` and `FormData` with `add_field(name,
   value, filename=None, content_type=None)`.
 - Cookies persist per `ClientSession` for hostnames and are not stored for
-  IP-address hosts, matching CPython `aiohttp`.
+  IP-address hosts, matching CPython `aiohttp`. HTTP proxies and HTTPS/WSS
+  `CONNECT` tunnels (via `start_tls`) are supported; pass `trust_env=True`
+  to read proxy environment variables and Android system proxy properties.
 - Redirects follow CPython `aiohttp` rules (limit 10, `TooManyRedirects`;
   301/302 rewrite `POST` to `GET` while keeping `PUT`/`DELETE` with body;
   303 rewrites to `GET`; 307/308 preserve method and body; `Authorization`
@@ -860,9 +873,9 @@ private `_exchange` function backed by `requests` over
   `ClientConnectorError`, `ClientConnectorDNSError`, `ClientSSLError`,
   `ServerConnectionError`, `ServerDisconnectedError`, `ClientPayloadError`,
   `InvalidURL`, `NonHttpUrlClientError`, `ClientResponseError`,
-  `ContentTypeError`, `TooManyRedirects`, `ServerTimeoutError`,
-  `ConnectionTimeoutError`, and `SocketTimeoutError`. `asyncio.TimeoutError`
-  and `StopAsyncIteration` also compile.
+  `ContentTypeError`, `TooManyRedirects`, `WSServerHandshakeError`,
+  `ServerTimeoutError`, `ConnectionTimeoutError`, and `SocketTimeoutError`.
+  `asyncio.TimeoutError` and `StopAsyncIteration` also compile.
 
 ## Imports
 

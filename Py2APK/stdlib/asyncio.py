@@ -1070,20 +1070,22 @@ class _DnsJob(Runnable):
         self.waiters = ArrayList()
 
     def run(self) -> None:
-        addrs: ArrayList | None = None
-        err: Throwable | None = None
-        try:
-            found = InetAddress.getAllByName(self.host)
-            out = ArrayList()
-            i = 0
-            n = len(found)
-            while i < n:
-                out.add(found[i])
-                i = i + 1
-            addrs = out
-        except Throwable as exc:
-            err = exc
-        self.resolver._finish_job(self, addrs, err)
+        job: _DnsJob | None = self
+        while job is not None:
+            addrs: ArrayList | None = None
+            err: Throwable | None = None
+            try:
+                found = InetAddress.getAllByName(job.host)
+                out = ArrayList()
+                i = 0
+                n = len(found)
+                while i < n:
+                    out.add(found[i])
+                    i = i + 1
+                addrs = out
+            except Throwable as exc:
+                err = exc
+            job = job.resolver._finish_job(job, addrs, err)
 
 
 class _CancelDnsWaiter(Runnable):
@@ -1138,7 +1140,7 @@ class _DnsResolver:
 
     def _finish_job(
         self, job: _DnsJob, addrs: ArrayList | None, err: Throwable | None
-    ) -> None:
+    ) -> _DnsJob | None:
         next_job: _DnsJob | None = None
         waiters = ArrayList()
         self.guard.acquireUninterruptibly()
@@ -1159,8 +1161,6 @@ class _DnsResolver:
                 self.in_flight = self.in_flight - 1
         finally:
             self.guard.release()
-        if next_job is not None:
-            submit_io(next_job)
         i = 0
         n = waiters.size()
         while i < n:
@@ -1170,6 +1170,7 @@ class _DnsResolver:
             else:
                 w.try_complete(cast(Object, addrs))
             i = i + 1
+        return next_job
 
     async def resolve(
         self, host: str, ttl_ms: int = _DNS_DEFAULT_TTL_MS

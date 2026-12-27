@@ -96,4 +96,4 @@ need NIO. Two HTTP clients would produce two behaviors.
 
 ## Git Pin Points
 - goal created: `a84d388`
-- goal plan refined: `0ac31a1`
+- goal claimed: `5d0f709`
