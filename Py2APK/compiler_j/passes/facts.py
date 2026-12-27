@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from Py2APK.compiler_j.generic import _is_empty_container
-from Py2APK.compiler_j.list_changes import changed_names
+from Py2APK.compiler_j.local_lists import LocalLists, collect_local_lists
 from Py2APK.compiler_j.scopes import (
     arg_names,
     function_names,
@@ -17,13 +17,11 @@ from Py2APK.compiler_j.scopes import (
     scope_names,
     store_names,
 )
-from Py2APK.compiler_j.types import _list_origin
 
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes.registry import Ctx
 
 _FACTS_ATTR = "_py2apk_function_facts"
-_FIELD_LIST_ATTR = "_py2apk_field_list"
 _EAGER_CALL_ATTR = "_py2apk_eager"
 
 @dataclass(frozen=True)
@@ -43,14 +41,9 @@ class FunctionFacts:
 
     non_final: frozenset[str] = frozenset()
     is_async: bool = False
-    list_origins: tuple[tuple[str, str], ...] = ()
-    list_literals: tuple[tuple[str, ast.List], ...] = ()
-    list_mutated: frozenset[str] = frozenset()
-    list_escapes: tuple[tuple[ast.Call, str], ...] = ()
+    lists: LocalLists = field(default_factory=LocalLists)
     unclear_names: frozenset[str] = frozenset()
     maybe_unassigned: tuple[tuple[str, int], ...] = ()
-    mutated_field_aliases: frozenset[str] = frozenset()
-    list_subscript_stores: tuple[tuple[ast.Subscript, str], ...] = ()
     param_passes: tuple[ParamCallPass, ...] = ()
 
 
@@ -65,11 +58,6 @@ def get_function_facts(
         f"missing function_facts on {node.name} "
         "(was pass 2 'function_facts' disabled?)"
     )
-
-
-def is_field_list(node: ast.List) -> bool:
-    """Return True when pass 2 marked *node* as an inline field list literal."""
-    return bool(getattr(node, _FIELD_LIST_ATTR, False))
 
 
 def eager_call_lambda(call: ast.Call) -> ast.Lambda:
@@ -97,25 +85,12 @@ def collect_function_facts(node: ast.AST, _ctx: Ctx) -> ast.AST:
     """Attach untyped facts to *node* after all child rewrites have run."""
     if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
         return node
-    (
-        origins,
-        literals,
-        mutated,
-        escapes,
-        mutated_fields,
-        subscript_stores,
-    ) = _scan_lists(node.body)
     facts = FunctionFacts(
         non_final=frozenset(_non_final_names(node)),
         is_async=isinstance(node, ast.AsyncFunctionDef),
-        list_origins=tuple(origins.items()),
-        list_literals=tuple(literals.items()),
-        list_mutated=frozenset(mutated),
-        list_escapes=tuple(escapes),
+        lists=collect_local_lists(node.body),
         unclear_names=frozenset(_unclear_names(node.body)),
         maybe_unassigned=find_maybe_unassigned(node),
-        mutated_field_aliases=frozenset(mutated_fields),
-        list_subscript_stores=tuple(subscript_stores),
         param_passes=tuple(_param_passes(node)),
     )
     setattr(node, _FACTS_ATTR, facts)
@@ -156,219 +131,6 @@ def _unclear_names(statements: list[ast.stmt]) -> set[str]:
                     unclear.add(name)
                 seen.add(name)
     return unclear
-
-
-def _scan_lists(
-    statements: list[ast.stmt],
-) -> tuple[
-    dict[str, str],
-    dict[str, ast.List],
-    set[str],
-    list[tuple[ast.Call, str]],
-    set[str],
-    list[tuple[ast.Subscript, str]],
-]:
-    origins: dict[str, str] = {}
-    literals: dict[str, ast.List] = {}
-    field_names: set[str] = set()
-    field_aliases: dict[str, set[str]] = {}
-    subscript_stores: list[tuple[ast.Subscript, str]] = []
-    appends: set[str] = set()
-    captured: set[str] = set()
-    escapes: list[tuple[ast.Call, str]] = []
-    named: list[ast.stmt] = [
-        ast.Assign([node.target], node.value)
-        for node in ast.walk(ast.Module(body=statements, type_ignores=[]))
-        if isinstance(node, ast.NamedExpr)
-    ]
-    named.reverse()
-    _note_list_assignments(
-        named + statements,
-        origins,
-        literals,
-        field_names,
-        field_aliases,
-        subscript_stores,
-    )
-    _note_list_uses(statements, origins, appends, captured, escapes)
-    mutated: set[str] = set()
-    for name in appends | field_names | captured:
-        if name in origins:
-            mutated.add(_list_origin(name, origins))
-    mutated_fields = {attr for name in mutated for attr in field_aliases.get(name, ())}
-    return origins, literals, mutated, escapes, mutated_fields, subscript_stores
-
-
-def _nested_stmt_lists(statement: ast.stmt) -> list[list[ast.stmt]]:
-    """Return child statement lists of compound control-flow statements."""
-    if isinstance(statement, ast.If | ast.While | ast.For | ast.AsyncFor):
-        return [statement.body, statement.orelse]
-    if isinstance(statement, ast.With | ast.AsyncWith):
-        return [statement.body]
-    if isinstance(statement, ast.Try):
-        return [
-            statement.body,
-            *(handler.body for handler in statement.handlers),
-            statement.orelse,
-            statement.finalbody,
-        ]
-    if isinstance(statement, ast.Match):
-        return [case.body for case in statement.cases]
-    return []
-
-
-def _merge_origins(
-    origins: dict[str, str],
-    literals: dict[str, ast.List],
-    field_aliases: dict[str, set[str]],
-    left: str,
-    right: str,
-) -> str:
-    """Merge alias groups of *left* and *right*, preserving literals and field aliases."""
-    left_root = _list_origin(origins.setdefault(left, left), origins)
-    right_root = _list_origin(origins.setdefault(right, right), origins)
-    if left_root != right_root:
-        origins[left_root] = right_root
-        if left_root in literals and right_root not in literals:
-            literals[right_root] = literals[left_root]
-        if left_root in field_aliases:
-            field_aliases.setdefault(right_root, set()).update(
-                field_aliases.pop(left_root)
-            )
-    return right_root
-
-
-def _note_list_target(
-    statement: ast.stmt,
-    origins: dict[str, str],
-    literals: dict[str, ast.List],
-    field_names: set[str],
-    field_aliases: dict[str, set[str]],
-    subscript_stores: list[tuple[ast.Subscript, str]],
-) -> None:
-    targets: list[ast.expr]
-    value: ast.expr | None = None
-    if isinstance(statement, ast.Assign):
-        targets = list(statement.targets)
-        value = statement.value
-    elif isinstance(statement, ast.AnnAssign):
-        targets = [statement.target]
-        value = statement.value
-    else:
-        return
-    if not targets or value is None:
-        return
-    rhs: ast.expr = value.target if isinstance(value, ast.NamedExpr) else value
-    name_targets = [t for t in targets if isinstance(t, ast.Name)]
-    for target in targets:
-        if isinstance(target, ast.Tuple | ast.List):
-            for name in store_names(target):
-                _ = origins.setdefault(name, name)
-        if isinstance(target, ast.Attribute):
-            if isinstance(rhs, ast.Name):
-                field_names.add(rhs.id)
-            elif isinstance(rhs, ast.List):
-                setattr(rhs, _FIELD_LIST_ATTR, True)
-            for named in name_targets:
-                field_names.add(named.id)
-        if isinstance(target, ast.Subscript) and not isinstance(
-            target.slice, ast.Slice
-        ):
-            if isinstance(rhs, ast.Name):
-                subscript_stores.append((target, rhs.id))
-            elif name_targets:
-                subscript_stores.append((target, name_targets[0].id))
-        if isinstance(target, ast.Name) and isinstance(rhs, ast.List):
-            root = _list_origin(origins.setdefault(target.id, target.id), origins)
-            literals[target.id] = rhs
-            literals.setdefault(root, rhs)
-        elif (
-            isinstance(target, ast.Name)
-            and isinstance(rhs, ast.Name)
-            and rhs.id in origins
-        ):
-            _merge_origins(origins, literals, field_aliases, target.id, rhs.id)
-        elif isinstance(target, ast.Name):
-            origin = _list_origin(origins.setdefault(target.id, target.id), origins)
-            if isinstance(rhs, ast.Attribute):
-                field_aliases.setdefault(origin, set()).add(rhs.attr)
-    if len(name_targets) > 1:
-        anchor = name_targets[0].id
-        for extra in name_targets[1:]:
-            _merge_origins(origins, literals, field_aliases, extra.id, anchor)
-
-
-def _note_list_assignments(
-    body: list[ast.stmt],
-    origins: dict[str, str],
-    literals: dict[str, ast.List],
-    field_names: set[str],
-    field_aliases: dict[str, set[str]],
-    subscript_stores: list[tuple[ast.Subscript, str]],
-) -> None:
-    for statement in body:
-        nested = _nested_stmt_lists(statement)
-        if nested:
-            for block in nested:
-                _note_list_assignments(
-                    block,
-                    origins,
-                    literals,
-                    field_names,
-                    field_aliases,
-                    subscript_stores,
-                )
-            continue
-        _note_list_target(
-            statement,
-            origins,
-            literals,
-            field_names,
-            field_aliases,
-            subscript_stores,
-        )
-
-
-def _note_list_uses(
-    statements: list[ast.stmt],
-    origins: dict[str, str],
-    appends: set[str],
-    captured: set[str],
-    escapes: list[tuple[ast.Call, str]],
-) -> None:
-    for node in ast.walk(ast.Module(body=statements, type_ignores=[])):
-        if isinstance(node, ast.Lambda):
-            captured.update(_captured_names(node))
-        changed = changed_names(node)
-        appends.update(changed)
-        if changed or not isinstance(node, ast.Call):
-            continue
-        for argument in node.args:
-            if isinstance(argument, ast.Name) and argument.id in origins:
-                escapes.append((node, argument.id))
-            elif (
-                isinstance(argument, ast.Starred)
-                and isinstance(argument.value, ast.Name)
-                and argument.value.id in origins
-            ):
-                escapes.append((node, argument.value.id))
-        escapes.extend(
-            (node, kw.value.id)
-            for kw in node.keywords
-            if isinstance(kw.value, ast.Name) and kw.value.id in origins
-        )
-
-
-def _captured_names(node: ast.Lambda) -> set[str]:
-    """Return the names that a lambda reads from outside."""
-    bound = {arg.arg for arg in node.args.args}
-    return {
-        inner.id
-        for inner in ast.walk(node.body)
-        if isinstance(inner, ast.Name)
-        and isinstance(inner.ctx, ast.Load)
-        and inner.id not in bound
-    }
 
 
 def _non_final_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:

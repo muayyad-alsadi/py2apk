@@ -6,6 +6,7 @@ import ast
 import unittest
 
 from Py2APK.compiler_j.list_changes import added_items, changed_names
+from Py2APK.compiler_j.local_lists import collect_local_lists, tuple_locals
 from Py2APK.compiler_j.methods import _METHODS_OF, BUILTIN_RESULTS, method_result
 from Py2APK.compiler_j.types import _PARSE_METHODS
 
@@ -54,6 +55,39 @@ class ListChangeTests(unittest.TestCase):
                 assert added is not None
                 self.assertEqual(ast.unparse(added.value), "v")
                 self.assertEqual(added.spreads, spreads)
+
+
+class LocalListTests(unittest.TestCase):
+    def _growing(self, source: str, *, takes_array: bool) -> set[str]:
+        lists = collect_local_lists(ast.parse(source).body)
+        return lists.growing(lambda _call, _name, _roots: takes_array)
+
+    def test_a_change_makes_all_aliases_grow(self) -> None:
+        source = "xs = [1]\nif a:\n    ys = xs\nys.append(2)\nzs = [3]"
+        self.assertEqual(self._growing(source, takes_array=True), {"xs", "ys"})
+
+    def test_only_a_call_asks_the_writer(self) -> None:
+        source = "xs = [1]\nf(xs)\nys = [2]"
+        self.assertEqual(self._growing(source, takes_array=True), set())
+        self.assertEqual(self._growing(source, takes_array=False), {"xs"})
+
+    def test_a_field_and_a_lambda_make_a_list_grow(self) -> None:
+        source = "xs = [1]\nself.xs = xs\nys = [2]\nf = lambda: ys\nzs = [3]"
+        self.assertEqual(self._growing(source, takes_array=True), {"xs", "ys"})
+
+    def test_tuples_from_annotations_and_values(self) -> None:
+        source = (
+            "def pair() -> tuple[int, int]: ...\n"
+            "def f(a: tuple[int, ...], b: int, *rest: int):\n"
+            "    c = pair()\n"
+            "    d, e = c, [1]\n"
+            "    g = d + (1,)\n"
+        )
+        tree = ast.parse(source)
+        node = tree.body[1]
+        assert isinstance(node, ast.FunctionDef)
+        found = tuple_locals(node, node.body, tree)
+        self.assertEqual(found, {"a", "rest", "c", "d", "g"})
 
 
 class ResultTableTests(unittest.TestCase):

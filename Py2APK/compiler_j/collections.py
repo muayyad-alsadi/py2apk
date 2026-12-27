@@ -25,11 +25,8 @@ from Py2APK.compiler_j.generic import (
     _tuple_of,
     _tuple_type,
 )
-from Py2APK.compiler_j.passes.facts import (
-    FunctionFacts,
-    get_function_facts,
-    is_field_list,
-)
+from Py2APK.compiler_j.local_lists import LocalLists, is_field_list, tuple_locals
+from Py2APK.compiler_j.passes.facts import FunctionFacts, get_function_facts
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _ARRAY_LIST_OWNER,
@@ -48,7 +45,6 @@ from Py2APK.compiler_j.types import (
     _is_none,
     _jvm_descriptor,
     _list_element,
-    _list_origin,
     _literal_int,
     _MethodSignature,
     _parse_function_type,
@@ -110,150 +106,6 @@ def _slice_step_is_one(bounds: ast.Slice) -> bool:
     if bounds.step is None:
         return True
     return _literal_int(bounds.step) == 1
-
-
-def _is_tuple_annotation(annotation: ast.expr | None) -> bool:
-    """Return whether ``annotation`` names a tuple type."""
-    if annotation is None:
-        return False
-    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-        try:
-            parsed = ast.parse(annotation.value, mode="eval").body
-        except SyntaxError:
-            return False
-        return _is_tuple_annotation(parsed)
-    if isinstance(annotation, ast.Name):
-        return annotation.id == "tuple"
-    if isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name):
-        if annotation.value.id == "tuple":
-            return True
-        if annotation.value.id == "Optional":
-            return _is_tuple_annotation(annotation.slice)
-        return False
-    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
-        return _is_tuple_annotation(annotation.left) or _is_tuple_annotation(
-            annotation.right
-        )
-    return False
-
-
-def _module_tuple_info(
-    tree: ast.Module,
-) -> tuple[set[str], set[str], set[str]]:
-    """Return ``(tuple_funcs, tuple_methods, tuple_fields)`` declared in ``tree``."""
-    tuple_funcs: set[str] = set()
-    tuple_methods: set[str] = set()
-    other_methods: set[str] = set()
-    tuple_fields: set[str] = set()
-    other_fields: set[str] = set()
-    for item in tree.body:
-        if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
-            if _is_tuple_annotation(item.returns):
-                tuple_funcs.add(item.name)
-            continue
-        if not isinstance(item, ast.ClassDef):
-            continue
-        for member in item.body:
-            if isinstance(member, ast.FunctionDef | ast.AsyncFunctionDef):
-                if _is_tuple_annotation(member.returns):
-                    tuple_methods.add(member.name)
-                else:
-                    other_methods.add(member.name)
-            elif isinstance(member, ast.AnnAssign) and isinstance(
-                member.target, ast.Name
-            ):
-                if _is_tuple_annotation(member.annotation):
-                    tuple_fields.add(member.target.id)
-                else:
-                    other_fields.add(member.target.id)
-    return (
-        tuple_funcs,
-        tuple_methods - other_methods,
-        tuple_fields - other_fields,
-    )
-
-
-def _is_tuple_expr(
-    expr: ast.expr,
-    tuple_names: set[str],
-    tuple_funcs: set[str],
-    tuple_methods: set[str],
-    tuple_fields: set[str],
-) -> bool:
-    """Return whether ``expr`` produces a tuple value."""
-    if isinstance(expr, ast.Tuple):
-        return True
-    if isinstance(expr, ast.Name):
-        return expr.id in tuple_names
-    if isinstance(expr, ast.Call):
-        if isinstance(expr.func, ast.Name):
-            return expr.func.id == "tuple" or expr.func.id in tuple_funcs
-        if isinstance(expr.func, ast.Attribute):
-            return expr.func.attr in tuple_methods
-        return False
-    if isinstance(expr, ast.Attribute):
-        return expr.attr in tuple_fields
-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add | ast.Mult):
-        return _is_tuple_expr(
-            expr.left, tuple_names, tuple_funcs, tuple_methods, tuple_fields
-        ) or _is_tuple_expr(
-            expr.right, tuple_names, tuple_funcs, tuple_methods, tuple_fields
-        )
-    if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
-        return _is_tuple_expr(
-            expr.value, tuple_names, tuple_funcs, tuple_methods, tuple_fields
-        )
-    if isinstance(expr, ast.IfExp):
-        return _is_tuple_expr(
-            expr.body, tuple_names, tuple_funcs, tuple_methods, tuple_fields
-        ) and _is_tuple_expr(
-            expr.orelse, tuple_names, tuple_funcs, tuple_methods, tuple_fields
-        )
-    return False
-
-
-def _note_tuple_target(
-    target: ast.expr,
-    value: ast.expr,
-    tuples: set[str],
-    tuple_funcs: set[str],
-    tuple_methods: set[str],
-    tuple_fields: set[str],
-) -> None:
-    if isinstance(target, ast.Name):
-        if _is_tuple_expr(value, tuples, tuple_funcs, tuple_methods, tuple_fields):
-            tuples.add(target.id)
-        return
-    if not isinstance(target, ast.Tuple | ast.List) or not isinstance(value, ast.Tuple):
-        return
-    if len(target.elts) != len(value.elts) or any(
-        isinstance(place, ast.Starred) for place in target.elts
-    ):
-        return
-    for place, item in zip(target.elts, value.elts, strict=True):
-        _note_tuple_target(
-            place, item, tuples, tuple_funcs, tuple_methods, tuple_fields
-        )
-
-
-def _own_nodes_and_nested_tuples(
-    statements: list[ast.stmt],
-) -> tuple[list[ast.AST], set[str]]:
-    """Return nodes in ``statements`` (skipping nested bodies) and nested tuple defs."""
-    found: list[ast.AST] = []
-    nested_tuple_funcs: set[str] = set()
-    stack: list[ast.AST] = list(reversed(statements))
-    while stack:
-        current = stack.pop()
-        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef):
-            if _is_tuple_annotation(current.returns):
-                nested_tuple_funcs.add(current.name)
-            continue
-        if isinstance(current, ast.ClassDef):
-            continue
-        found.append(current)
-        stack.extend(reversed(list(ast.iter_child_nodes(current))))
-    return found, nested_tuple_funcs
 
 
 class _CollectionsMixin(_CompilerBase):
@@ -1045,89 +897,17 @@ class _CollectionsMixin(_CompilerBase):
         statements: list[ast.stmt] | None = None,
     ) -> None:
         facts = get_function_facts(node)
-        origins = dict(facts.list_origins)
-        literals = dict(facts.list_literals)
-        mutable = set(facts.list_mutated)
-        changed = True
-        while changed:
-            changed = False
-            for call, arg_name in facts.list_escapes:
-                root = _list_origin(arg_name, origins)
-                if root in mutable or root not in literals:
-                    continue
-                if not self._accepts_list_array(
-                    call, arg_name, origins, literals, mutable
-                ):
-                    mutable.add(root)
-                    changed = True
+        lists = facts.lists
         body = node.body if statements is None else statements
-        tuples = self._tuple_locals(node, body)
+        grown = lists.growing(partial(self._accepts_list_array, lists))
+        tuples = tuple_locals(node, body, self.tree)
         self.mutable_lists = {
             name
-            for name in origins
-            if _list_origin(name, origins) in mutable
-            and name not in tuples
-            and _list_origin(name, origins) not in tuples
+            for name in grown
+            if name not in tuples and lists.root(name) not in tuples
         }
         self._hint_locals(node, statements)
-        self._reject_java_arrays_to_mutating_params(
-            body, facts, origins, literals
-        )
-
-    def _tuple_locals(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-        statements: list[ast.stmt],
-    ) -> set[str]:
-        """Return local names that hold a tuple so ``+=``/``*=`` never mutates them."""
-        tuples: set[str] = set()
-        if node.args.vararg is not None:
-            tuples.add(node.args.vararg.arg)
-        for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
-            if _is_tuple_annotation(arg.annotation):
-                tuples.add(arg.arg)
-        tuple_funcs, tuple_methods, tuple_fields = _module_tuple_info(self.tree)
-        own_nodes, nested_funcs = _own_nodes_and_nested_tuples(statements)
-        tuple_funcs = tuple_funcs | nested_funcs
-        changed = True
-        while changed:
-            before = len(tuples)
-            for item in own_nodes:
-                if isinstance(item, ast.AnnAssign):
-                    if isinstance(item.target, ast.Name) and _is_tuple_annotation(
-                        item.annotation
-                    ):
-                        tuples.add(item.target.id)
-                    if item.value is not None:
-                        _note_tuple_target(
-                            item.target,
-                            item.value,
-                            tuples,
-                            tuple_funcs,
-                            tuple_methods,
-                            tuple_fields,
-                        )
-                elif isinstance(item, ast.Assign):
-                    for target in item.targets:
-                        _note_tuple_target(
-                            target,
-                            item.value,
-                            tuples,
-                            tuple_funcs,
-                            tuple_methods,
-                            tuple_fields,
-                        )
-                elif isinstance(item, ast.NamedExpr):
-                    _note_tuple_target(
-                        item.target,
-                        item.value,
-                        tuples,
-                        tuple_funcs,
-                        tuple_methods,
-                        tuple_fields,
-                    )
-            changed = len(tuples) != before
-        return tuples
+        self._reject_java_arrays_to_mutating_params(body, facts)
 
     def _constructor_sig_for(self, owner: str) -> _MethodSignature | None:
         target = self.project.get(owner)
@@ -1228,10 +1008,9 @@ class _CollectionsMixin(_CompilerBase):
 
     def _preview_call_pos_types(
         self,
+        lists: LocalLists,
         call: ast.Call,
         arg_name: str,
-        origins: dict[str, str],
-        literals: dict[str, ast.List],
         mutable: set[str],
     ) -> tuple[tuple[str, ...], bool]:
         pos_types: list[str] = []
@@ -1249,10 +1028,9 @@ class _CollectionsMixin(_CompilerBase):
                 continue
             if isinstance(argument, ast.Name) and argument.id == arg_name:
                 matched = True
-            if isinstance(argument, ast.Name) and argument.id in origins:
-                root = _list_origin(argument.id, origins)
-                element = self._preview_list_element(literals.get(root))
-                if root in mutable or element is None:
+            if isinstance(argument, ast.Name) and argument.id in lists.origins:
+                element = self._preview_list_element(lists.literal(argument.id))
+                if lists.root(argument.id) in mutable or element is None:
                     pos_types.append(_ARRAY_LIST)
                 else:
                     pos_types.append(_array_descriptor(element))
@@ -1263,25 +1041,23 @@ class _CollectionsMixin(_CompilerBase):
 
     def _accepts_list_array(
         self,
+        lists: LocalLists,
         call: ast.Call,
         arg_name: str,
-        origins: dict[str, str],
-        literals: dict[str, ast.List],
         mutable: set[str],
     ) -> bool:
+        """Return whether ``call`` takes a Java array for the list ``arg_name``."""
         if self._is_readonly_builtin_call(call):
             return True
         if isinstance(call.func, ast.Name) and call.func.id in self.locals:
             return False
         pos_types, matched = self._preview_call_pos_types(
-            call, arg_name, origins, literals, mutable
+            lists, call, arg_name, mutable
         )
         if not matched:
             return False
         signature = self._resolve_escape_signature(call, pos_types)
-        element = self._preview_list_element(
-            literals.get(_list_origin(arg_name, origins))
-        )
+        element = self._preview_list_element(lists.literal(arg_name))
         if signature is None or element is None:
             return False
         wanted_array = _array_descriptor(element)
@@ -1330,14 +1106,8 @@ class _CollectionsMixin(_CompilerBase):
             for kw in call.keywords
         )
 
-    def _reject_java_arrays_to_mutating_params(
-        self,
-        body: list[ast.stmt],
-        facts: FunctionFacts,
-        origins: dict[str, str],
-        literals: dict[str, ast.List],
-    ) -> None:
-        """Reject named real Java arrays passed to promoted ``$grown[T]`` params."""
+    def _reject_array_parameters(self, facts: FunctionFacts) -> None:
+        """Reject a parameter that is a Java array in a call that changes it."""
         for pcall in facts.param_passes:
             if pcall.starred:
                 continue
@@ -1359,6 +1129,14 @@ class _CollectionsMixin(_CompilerBase):
                     f"cannot pass Java array {pcall.param!r} to mutating list "
                     f"parameter; pass list({pcall.param}) instead",
                 )
+
+    def _reject_java_arrays_to_mutating_params(
+        self,
+        body: list[ast.stmt],
+        facts: FunctionFacts,
+    ) -> None:
+        """Reject named real Java arrays passed to promoted ``$grown[T]`` params."""
+        self._reject_array_parameters(facts)
         assigned_rhs: dict[str, ast.expr] = {}
         for stmt in ast.walk(ast.Module(body=body, type_ignores=[])):
             if isinstance(stmt, ast.Assign):
@@ -1371,9 +1149,9 @@ class _CollectionsMixin(_CompilerBase):
                 and isinstance(stmt.target, ast.Name)
             ):
                 assigned_rhs[stmt.target.id] = stmt.value
-        for call, arg_name in facts.list_escapes:
-            root = _list_origin(arg_name, origins)
-            if root in literals or arg_name in self.mutable_lists:
+        lists = facts.lists
+        for call, arg_name in lists.escapes:
+            if lists.literal(arg_name) or arg_name in self.mutable_lists:
                 continue
             if self._is_readonly_builtin_call(call):
                 continue

@@ -104,7 +104,7 @@ class FunctionFactsTests(unittest.TestCase):
         self.assertEqual(get_function_facts(funcs["g"]), g_facts)
 
     def test_list_facts_and_field_list_mark(self) -> None:
-        from Py2APK.compiler_j.passes.facts import is_field_list
+        from Py2APK.compiler_j.local_lists import is_field_list
 
         source = (
             "class Box:\n"
@@ -122,8 +122,8 @@ class FunctionFactsTests(unittest.TestCase):
             if isinstance(n, ast.FunctionDef) and n.name == "__init__"
         )
         facts = get_function_facts(init_fn)
-        self.assertIn("xs", facts.list_mutated)
-        self.assertIn("xs", dict(facts.list_origins))
+        self.assertEqual(facts.lists.changed, {"xs"})
+        self.assertIn("xs", facts.lists.origins)
 
     def test_unclear_names_fact_and_hints(self) -> None:
         source = (

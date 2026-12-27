@@ -1702,9 +1702,3 @@ def _callable_parts(
     return list(parameters.elts), result
 
 
-def _list_origin(name: str, origins: dict[str, str]) -> str:
-    seen: set[str] = set()
-    while name in origins and origins[name] != name and name not in seen:
-        seen.add(name)
-        name = origins[name]
-    return name

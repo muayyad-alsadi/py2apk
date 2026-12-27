@@ -21,16 +21,17 @@ gave that name a new meaning. `is_builtin_call(node, ctx, "print")` in
 `Py2APK/compiler_j/passes/scope.py` answers this. Do not write a new
 scope check in a processor.
 
-Three leaf modules hold the rules that more than one part of the compiler
+These modules hold the rules that more than one part of the compiler
 needs. Add a new rule there, and not in the module that uses it.
 
 | Module | Question | Main interface |
 | :--- | :--- | :--- |
 | `scopes.py` | Which names does this function own? | `scope_names`, `function_names`, `own_nodes` |
 | `list_changes.py` | Does this syntax change or fill a list? | `changed_lists`, `added_items` |
+| `local_lists.py` | Which local lists must grow? | `LocalLists`, `tuple_locals` |
 | `methods.py` | What does this builtin or method return? | `BUILTIN_RESULTS`, `method_result` |
 
-All three are in `Py2APK/compiler_j`. `tests/test_scopes.py` compares
+All of them are in `Py2APK/compiler_j`. `tests/test_scopes.py` compares
 `scopes.py` with the `symtable` module of Python. Pass 1 and the Jasmin
 writer both read the method tables in `methods.py`. When you add a method
 there, a function that returns it needs no return annotation.
@@ -129,17 +130,14 @@ Attached facts:
   a parameter (must not be captured by a nested lambda).
 - `is_async`: `True` for `ast.AsyncFunctionDef`, `False` for
   `ast.FunctionDef`.
-- `list_origins`, `list_literals`, `list_mutated`, `list_escapes`:
-  untyped list assignment and usage facts read by `_classify_lists`.
+- `lists`: a `LocalLists` with the aliases, literals, changes, and calls
+  of the local lists. `_classify_lists` calls its `growing` method. The
+  writer only tells it which calls take a Java array.
 - `unclear_names`: locals assigned `None`, an empty container, or
   multiple values, read by `_hint_locals`.
 - `maybe_unassigned`: sorted `(name, lineno)` pairs for conditionally born
   locals that may be read before assignment (used to emit compile-time
   warnings).
-- `mutated_field_aliases`: attribute names aliased into a local and
-  mutated.
-- `list_subscript_stores`: subscript targets storing list locals (used to
-  reject growing a list after storing it in a fixed-array slot).
 - `param_passes`: the calls that get a parameter as an argument. The
   writer reads it to reject a Java array when the called function changes
   that list.

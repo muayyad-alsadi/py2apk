@@ -18,11 +18,11 @@ from Py2APK.compiler_j.generic import (
     _tuple_items,
 )
 from Py2APK.compiler_j.list_changes import added_items
+from Py2APK.compiler_j.local_lists import LocalLists
 from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.types import (
     _STRING,
     JasminCompilerError,
-    _list_origin,
     _optional_descriptor,
 )
 
@@ -39,17 +39,9 @@ class _HintsMixin(_CompilerBase):
         """Find the types of the locals that need a later value."""
         self.local_hints = {}
         facts = get_function_facts(node)
-        origins = dict(facts.list_origins)
-        unclear_roots = {
-            _list_origin(name, origins)
-            for name in facts.unclear_names
-            if name in origins
-        }
-        unclear = set(facts.unclear_names) | {
-            name
-            for name in origins
-            if _list_origin(name, origins) in unclear_roots
-        }
+        lists = facts.lists
+        roots = {lists.root(name) for name in facts.unclear_names}
+        unclear = facts.unclear_names | lists.aliases_of(roots)
         if not unclear:
             return
         body = node.body if statements is None else statements
@@ -59,7 +51,7 @@ class _HintsMixin(_CompilerBase):
             fixed = set(self.locals)
             for _pass in range(3):
                 self._walk_types(body, found, fixed, empty_names)
-                self._propagate_alias_hints(node, origins, found, fixed, empty_names)
+                self._propagate_alias_hints(node, lists, found, fixed, empty_names)
         self.local_hints = {
             name: kind
             for name, kind in found.items()
@@ -69,15 +61,15 @@ class _HintsMixin(_CompilerBase):
     def _propagate_alias_hints(
         self,
         node: ast.AST,
-        origins: dict[str, str],
+        lists: LocalLists,
         found: dict[str, str],
         fixed: set[str],
         empty_names: set[str],
     ) -> None:
         """Propagate empty-container hints across alias groups and reject conflicts."""
         groups: dict[str, list[str]] = {}
-        for name in origins:
-            groups.setdefault(_list_origin(name, origins), []).append(name)
+        for name in lists.origins:
+            groups.setdefault(lists.root(name), []).append(name)
         for members in groups.values():
             if not any(
                 m in empty_names or found.get(m) == _EMPTY for m in members
