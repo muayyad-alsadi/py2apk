@@ -1287,79 +1287,89 @@ def _clean_float_digits(j_body: String, pos: int, end: int, out: StringBuilder) 
     return pos
 
 
+def _bad_float_error(text: str) -> IllegalArgumentException:
+    return IllegalArgumentException(
+        "could not convert string to float: " + fmt_repr_str(text, False)
+    )
+
+
+def _scan_float_fraction(
+    j_body: String, idx: int, b_len: int, out: StringBuilder
+) -> int:
+    if idx >= b_len or j_body.codePointAt(idx) != 46:
+        return idx
+    out.append(".")
+    return _clean_float_digits(j_body, idx + 1, b_len, out)
+
+
+def _scan_float_exponent(
+    j_body: String, idx: int, b_len: int, out: StringBuilder
+) -> int:
+    if idx >= b_len:
+        return idx
+    ch = j_body.codePointAt(idx)
+    if ch != 101 and ch != 69:
+        return -1
+    out.append("e")
+    idx = idx + 1
+    if idx < b_len:
+        sc = j_body.codePointAt(idx)
+        if sc == 43 or sc == 45:
+            out.appendCodePoint(sc)
+            idx = idx + 1
+    exp_start = out.length()
+    idx = _clean_float_digits(j_body, idx, b_len, out)
+    if idx != b_len or out.length() == exp_start:
+        return -1
+    return idx
+
+
+def _scan_float_number(body: str, neg: bool) -> str:
+    out = StringBuilder()
+    if neg:
+        out.append("-")
+    j_body = cast(String, body)
+    b_len = j_body.length()
+    before = out.length()
+    idx = _clean_float_digits(j_body, 0, b_len, out)
+    if idx < 0:
+        return ""
+    has_digits = out.length() > before
+    before_frac = out.length()
+    idx = _scan_float_fraction(j_body, idx, b_len, out)
+    if idx < 0:
+        return ""
+    if out.length() > before_frac + 1:
+        has_digits = True
+    if not has_digits:
+        return ""
+    idx = _scan_float_exponent(j_body, idx, b_len, out)
+    if idx < 0:
+        return ""
+    return out.toString()
+
+
 def parse_float(text: str) -> double:
     """Parse a Python float string, including inf, nan, and underscores."""
     if text is None:
         raise ClassCastException("float() argument must be a string or a real number")
     trimmed = _strip_float_spaces(text)
     if len(trimmed) == 0:
-        raise IllegalArgumentException(
-            "could not convert string to float: " + fmt_repr_str(text, False)
-        )
+        raise _bad_float_error(text)
     j_trim = cast(String, trimmed)
-    pos = 0
-    length = j_trim.length()
-    neg = False
     first = j_trim.codePointAt(0)
-    if first == 45:
-        neg = True
-        pos = 1
-    elif first == 43:
-        pos = 1
-    body = j_trim.substring(pos, length)
+    neg = first == 45
+    pos = 1 if (neg or first == 43) else 0
+    body = j_trim.substring(pos, j_trim.length())
     lower = cast(String, body).toLowerCase(Locale.ROOT)
     if lower == "inf" or lower == "infinity":
         return Double.NEGATIVE_INFINITY if neg else Double.POSITIVE_INFINITY
     if lower == "nan":
         return Double.NaN
-    out = StringBuilder()
-    if neg:
-        out.append("-")
-    j_body = cast(String, body)
-    b_len = j_body.length()
-    idx = 0
-    before = out.length()
-    idx = _clean_float_digits(j_body, idx, b_len, out)
-    if idx < 0:
-        raise IllegalArgumentException(
-            "could not convert string to float: " + fmt_repr_str(text, False)
-        )
-    has_digits = out.length() > before
-    if idx < b_len and j_body.codePointAt(idx) == 46:
-        out.append(".")
-        idx = idx + 1
-        after_dot = out.length()
-        idx = _clean_float_digits(j_body, idx, b_len, out)
-        if idx < 0:
-            raise IllegalArgumentException(
-                "could not convert string to float: " + fmt_repr_str(text, False)
-            )
-        if out.length() > after_dot:
-            has_digits = True
-    if not has_digits:
-        raise IllegalArgumentException(
-            "could not convert string to float: " + fmt_repr_str(text, False)
-        )
-    if idx < b_len:
-        ch = j_body.codePointAt(idx)
-        if ch != 101 and ch != 69:
-            raise IllegalArgumentException(
-                "could not convert string to float: " + fmt_repr_str(text, False)
-            )
-        out.append("e")
-        idx = idx + 1
-        if idx < b_len:
-            sc = j_body.codePointAt(idx)
-            if sc == 43 or sc == 45:
-                out.appendCodePoint(sc)
-                idx = idx + 1
-        exp_start = out.length()
-        idx = _clean_float_digits(j_body, idx, b_len, out)
-        if idx != b_len or out.length() == exp_start:
-            raise IllegalArgumentException(
-                "could not convert string to float: " + fmt_repr_str(text, False)
-            )
-    return Double.parseDouble(out.toString())
+    cleaned = _scan_float_number(body, neg)
+    if len(cleaned) == 0:
+        raise _bad_float_error(text)
+    return Double.parseDouble(cleaned)
 
 
 def double_to_int(value: double) -> int:
@@ -2658,6 +2668,45 @@ def _int_base_prefix(alt: bool, kind: str) -> str:
     return ""
 
 
+def _fmt_sign_prefix(neg: bool, sign: str) -> str:
+    if neg:
+        return "-"
+    if sign == "+":
+        return "+"
+    if sign == " ":
+        return " "
+    return ""
+
+
+def _fmt_eff_fill(fill: str, align: str, zero_fill: bool) -> str:
+    if len(align) == 0 and zero_fill:
+        return "0"
+    return fill
+
+
+def _fmt_eff_align(align: str, zero_fill: bool) -> str:
+    if len(align) > 0:
+        return align
+    return "=" if zero_fill else ">"
+
+
+def _fmt_pad_aligned(
+    body: str,
+    prefix: str,
+    fill: str,
+    align: str,
+    zero_fill: bool,
+    width: int,
+) -> str:
+    return fmt_pad(
+        body,
+        prefix,
+        _fmt_eff_fill(fill, align, zero_fill),
+        _fmt_eff_align(align, zero_fill),
+        width,
+    )
+
+
 def fmt_int(
     value: int,
     fill: str,
@@ -2670,13 +2719,7 @@ def fmt_int(
     precision: int,
     kind: str,
 ) -> str:
-    prefix_sign = ""
-    if value < 0:
-        prefix_sign = "-"
-    elif sign == "+":
-        prefix_sign = "+"
-    elif sign == " ":
-        prefix_sign = " "
+    prefix_sign = _fmt_sign_prefix(value < 0, sign)
     digits = _int_digits(value, kind)
     if precision > len(digits):
         padded = StringBuilder()
@@ -2691,15 +2734,9 @@ def fmt_int(
         if zero_fill and width > 0:
             min_len = width - len(prefix)
         digits = _group_digits(digits, grouping, group_size, min_len)
-    eff_fill = fill
-    eff_align = align
-    if len(eff_align) == 0:
-        if zero and len(grouping) == 0:
-            eff_fill = "0"
-            eff_align = "="
-        else:
-            eff_align = ">"
-    return fmt_pad(digits, prefix, eff_fill, eff_align, width)
+    return _fmt_pad_aligned(
+        digits, prefix, fill, align, zero and len(grouping) == 0, width
+    )
 
 
 def _strip_g_zeros(text: str) -> str:
@@ -2912,6 +2949,42 @@ def _is_zero_text(body: str) -> bool:
     return True
 
 
+def _fmt_float_nonfinite(
+    is_nan: bool,
+    prefix_sign: str,
+    fill: str,
+    align: str,
+    zero: bool,
+    width: int,
+    kind: str,
+    upper: bool,
+) -> str:
+    body = ("NAN" if is_nan else "INF") if upper else ("nan" if is_nan else "inf")
+    if kind == "%":
+        body = body + "%"
+    return _fmt_pad_aligned(body, prefix_sign, fill, align, zero, width)
+
+
+def _fmt_group_float(
+    body: str,
+    prefix_sign: str,
+    fill: str,
+    align: str,
+    zero: bool,
+    width: int,
+    grouping: str,
+) -> str:
+    split_at = _split_float_int_end(body)
+    j_body = cast(String, body)
+    int_part = j_body.substring(0, split_at)
+    rest = j_body.substring(split_at, j_body.length())
+    min_len = 0
+    zero_fill = (zero and len(align) == 0) or (fill == "0" and align == "=")
+    if zero_fill and width > 0:
+        min_len = width - len(prefix_sign) - len(rest)
+    return _group_digits(int_part, grouping, 3, min_len) + rest
+
+
 def _fmt_float_core(
     value: double,
     fill: str,
@@ -2927,57 +3000,26 @@ def _fmt_float_core(
 ) -> str:
     upper = kind == "E" or kind == "F" or kind == "G"
     if Double.isNaN(value):
-        prefix_sign = "+" if sign == "+" else (" " if sign == " " else "")
-        body = "NAN" if upper else "nan"
-        if kind == "%":
-            body = body + "%"
-        eff_fill = fill
-        eff_align = align
-        if len(eff_align) == 0:
-            if zero:
-                eff_fill = "0"
-                eff_align = "="
-            else:
-                eff_align = ">"
-        return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
+        prefix_sign = _fmt_sign_prefix(False, sign)
+        return _fmt_float_nonfinite(
+            True, prefix_sign, fill, align, zero, width, kind, upper
+        )
     neg = Double.compare(value, double(0)) < 0
-    prefix_sign = "-" if neg else ("+" if sign == "+" else (" " if sign == " " else ""))
+    prefix_sign = _fmt_sign_prefix(neg, sign)
     if Double.isInfinite(value):
-        body = "INF" if upper else "inf"
-        if kind == "%":
-            body = body + "%"
-        eff_fill = fill
-        eff_align = align
-        if len(eff_align) == 0:
-            if zero:
-                eff_fill = "0"
-                eff_align = "="
-            else:
-                eff_align = ">"
-        return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
-    mag = abs(value)
-    body = _format_double_finite(mag, alt, precision, kind)
+        return _fmt_float_nonfinite(
+            False, prefix_sign, fill, align, zero, width, kind, upper
+        )
+    body = _format_double_finite(abs(value), alt, precision, kind)
     if coerce_z and neg and _is_zero_text(body):
-        prefix_sign = "+" if sign == "+" else (" " if sign == " " else "")
+        prefix_sign = _fmt_sign_prefix(False, sign)
     if len(grouping) > 0:
-        split_at = _split_float_int_end(body)
-        j_body = cast(String, body)
-        int_part = j_body.substring(0, split_at)
-        rest = j_body.substring(split_at, j_body.length())
-        min_len = 0
-        zero_fill = (zero and len(align) == 0) or (fill == "0" and align == "=")
-        if zero_fill and width > 0:
-            min_len = width - len(prefix_sign) - len(rest)
-        body = _group_digits(int_part, grouping, 3, min_len) + rest
-    eff_fill = fill
-    eff_align = align
-    if len(eff_align) == 0:
-        if zero and len(grouping) == 0:
-            eff_fill = "0"
-            eff_align = "="
-        else:
-            eff_align = ">"
-    return fmt_pad(body, prefix_sign, eff_fill, eff_align, width)
+        body = _fmt_group_float(
+            body, prefix_sign, fill, align, zero, width, grouping
+        )
+    return _fmt_pad_aligned(
+        body, prefix_sign, fill, align, zero and len(grouping) == 0, width
+    )
 
 
 def fmt_float(
@@ -3029,13 +3071,7 @@ def _fmt_long(
     grouping: str,
     kind: str,
 ) -> str:
-    prefix_sign = ""
-    if value < 0:
-        prefix_sign = "-"
-    elif sign == "+":
-        prefix_sign = "+"
-    elif sign == " ":
-        prefix_sign = " "
+    prefix_sign = _fmt_sign_prefix(value < 0, sign)
     digits = _long_digits(value, kind)
     prefix = prefix_sign + _int_base_prefix(alt, kind)
     group_size = 3 if (kind == "d" or kind == "") else 4
@@ -3045,15 +3081,9 @@ def _fmt_long(
         if zero_fill and width > 0:
             min_len = width - len(prefix)
         digits = _group_digits(digits, grouping, group_size, min_len)
-    eff_fill = fill
-    eff_align = align
-    if len(eff_align) == 0:
-        if zero and len(grouping) == 0:
-            eff_fill = "0"
-            eff_align = "="
-        else:
-            eff_align = ">"
-    return fmt_pad(digits, prefix, eff_fill, eff_align, width)
+    return _fmt_pad_aligned(
+        digits, prefix, fill, align, zero and len(grouping) == 0, width
+    )
 
 
 def _is_align_cp(cp: int) -> bool:
@@ -3153,15 +3183,12 @@ def _format_char_spec(
         )
     if code < 0 or code > 1114111:
         raise IllegalArgumentException("%c arg not in range(0x110000)")
-    eff_fill = fill
-    eff_align = align
-    if len(eff_align) == 0:
-        if zero:
-            eff_fill = "0"
-            eff_align = "="
-        else:
-            eff_align = ">"
-    return fmt_char(code, eff_fill, eff_align, width)
+    return fmt_char(
+        code,
+        _fmt_eff_fill(fill, align, zero),
+        _fmt_eff_align(align, zero),
+        width,
+    )
 
 
 def _check_int_spec(
