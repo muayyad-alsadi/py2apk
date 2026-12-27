@@ -103,8 +103,7 @@ Verdict: PASS
   "schema": "sila/memory-writes/v1",
   "goal_slug": "async-nio",
   "prime": {
-    "ran": true,
-    "timestamp": "2026-12-27T10:18:36Z"
+    "ran": true
   },
   "recall": [
     {"query": "Selector", "matches": 5},
