@@ -1,26 +1,40 @@
-"""Tasks, sleep, locks, and network streams.
+"""Tasks, sleep, locks, and non-blocking NIO network streams.
 
 The ``py2apk`` pool starts 4 ready daemon threads, grows to a hard ceiling of
 16, and queues extra tasks. A task that waits at ``await`` keeps no thread of
-this pool. Blocking calls use other pools: reads and ``to_thread`` use one,
-connect and write use one, and closing a socket uses one. On the UI
-thread, start an ``async def`` without waiting and update views with
-``runOnUiThread``; calling ``asyncio.run`` there raises ``RuntimeError``.
-There is no event loop. See ``docs/asyncio-threads.md`` for why.
+this pool. Network sockets share one daemon ``asyncio-select`` thread over
+``java.nio.channels.Selector``; DNS lookups and ``to_thread`` run on the I/O
+pool (DNS capped at 4 concurrent lookups). On the UI thread, start an
+``async def`` without waiting and update views with ``runOnUiThread``; calling
+``asyncio.run`` there raises ``RuntimeError``. There is no event loop. See
+``docs/asyncio-threads.md`` for why.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from ssl import SSLContext
+from ssl import SSLContext, create_default_context
 from typing import cast
 
-from java.io import BufferedInputStream, ByteArrayOutputStream, OutputStream
-from java.lang import Object, Runnable, Throwable
-from java.net import InetSocketAddress, Socket
+from java.io import ByteArrayOutputStream, EOFException, IOException
+from java.lang import (
+    LinkageError,
+    Object,
+    Runnable,
+    System,
+    Thread,
+    Throwable,
+    UnsupportedOperationException,
+)
+from java.net import InetAddress, InetSocketAddress
 from java.net import SocketTimeoutException as TimeoutError  # noqa: A004
-from java.util import ArrayList
+from java.nio import ByteBuffer
+from java.nio.channels import SelectionKey, Selector, SocketChannel
+from java.util import ArrayList, HashMap
+from java.util.concurrent import ConcurrentLinkedQueue
 from java.util.concurrent import Semaphore as JavaSemaphore
+from java.util.concurrent.atomic import AtomicBoolean
+from javax.net.ssl import HttpsURLConnection, SSLEngine, SSLHandshakeException
 from py2apk import (
     CancelledError,
     ExceptionGroup,
@@ -30,10 +44,11 @@ from py2apk import (
     cancel_all,
     cancel_delay,
     schedule_delay,
+    slot_get,
+    slot_lock,
+    slot_set,
     submit,
     submit_io,
-    submit_io_close,
-    submit_io_write,
 )
 from py2apk import Promise as Task  # noqa: F401
 
@@ -1003,355 +1018,1369 @@ def _to_thread(fn: Callable[[], Object]) -> Promise:
     return target
 
 
-class _CloseSocket(Runnable):
-    raw: Socket
+_DNS_MAX_CONCURRENT: int = 4
+_DNS_DEFAULT_TTL_MS: int = 10000
+_WRITE_HIGH_WATER: int = 65536
+_CMD_ARM: int = 1
+_CMD_CANCEL: int = 2
+_CMD_CLOSE: int = 3
+_CMD_WATCH_IDLE: int = 4
+_CMD_UNWATCH_IDLE: int = 5
 
-    def __init__(self, raw: Socket) -> None:
-        self.raw = raw
+
+def _parse_ipv4_literal(host: str) -> bytes | None:
+    parts = host.split(".")
+    if len(parts) != 4:
+        return None
+    out = ByteArrayOutputStream()
+    i = 0
+    while i < 4:
+        p = parts[i]
+        if len(p) == 0 or len(p) > 3:
+            return None
+        j = 0
+        val = 0
+        while j < len(p):
+            c = ord(p[j])
+            if c < 48 or c > 57:
+                return None
+            val = val * 10 + (c - 48)
+            j = j + 1
+        if val > 255:
+            return None
+        out.write(val)
+        i = i + 1
+    return out.toByteArray()
+
+
+class _DnsJob(Runnable):
+    resolver: _DnsResolver
+    key: str
+    host: str
+    ttl_ms: int
+    waiters: ArrayList
+
+    def __init__(
+        self, resolver: _DnsResolver, key: str, host: str, ttl_ms: int
+    ) -> None:
+        self.resolver = resolver
+        self.key = key
+        self.host = host
+        self.ttl_ms = ttl_ms
+        self.waiters = ArrayList()
 
     def run(self) -> None:
+        addrs: ArrayList | None = None
+        err: Throwable | None = None
+        try:
+            found = InetAddress.getAllByName(self.host)
+            out = ArrayList()
+            i = 0
+            n = len(found)
+            while i < n:
+                out.add(found[i])
+                i = i + 1
+            addrs = out
+        except Throwable as exc:
+            err = exc
+        self.resolver._finish_job(self, addrs, err)
+
+
+class _CancelDnsWaiter(Runnable):
+    resolver: _DnsResolver
+    job: _DnsJob
+    target: Promise
+
+    def __init__(
+        self, resolver: _DnsResolver, job: _DnsJob, target: Promise
+    ) -> None:
+        self.resolver = resolver
+        self.job = job
+        self.target = target
+
+    def run(self) -> None:
+        self.resolver._remove_waiter(self.job, self.target)
+
+
+class _DnsEntry:
+    addrs: ArrayList
+    exp_ms: int
+
+    def __init__(self, addrs: ArrayList, exp_ms: int) -> None:
+        self.addrs = addrs
+        self.exp_ms = exp_ms
+
+
+class _DnsResolver:
+    """Single-flight DNS resolver capped at 4 concurrent I/O lookups."""
+
+    guard: JavaSemaphore
+    in_flight: int
+    pending: ArrayList
+    active: HashMap
+    cache: HashMap
+
+    def __init__(self) -> None:
+        self.guard = JavaSemaphore(1, True)
+        self.in_flight = 0
+        self.pending = ArrayList()
+        self.active = HashMap()
+        self.cache = HashMap()
+
+    def _remove_waiter(self, job: _DnsJob, target: Promise) -> None:
+        self.guard.acquireUninterruptibly()
+        try:
+            idx = _last_index(job.waiters, target)
+            if idx >= 0:
+                job.waiters.remove(idx)
+        finally:
+            self.guard.release()
+
+    def _finish_job(
+        self, job: _DnsJob, addrs: ArrayList | None, err: Throwable | None
+    ) -> None:
+        next_job: _DnsJob | None = None
+        waiters = ArrayList()
+        self.guard.acquireUninterruptibly()
+        try:
+            self.active.remove(job.key)
+            if addrs is not None and job.ttl_ms > 0:
+                exp = int(System.currentTimeMillis()) + job.ttl_ms
+                self.cache.put(job.key, cast(Object, _DnsEntry(addrs, exp)))
+            i = 0
+            n = job.waiters.size()
+            while i < n:
+                waiters.add(job.waiters.get(i))
+                i = i + 1
+            job.waiters.clear()
+            if self.pending.size() > 0:
+                next_job = cast(_DnsJob, self.pending.remove(0))
+            else:
+                self.in_flight = self.in_flight - 1
+        finally:
+            self.guard.release()
+        if next_job is not None:
+            submit_io(next_job)
+        i = 0
+        n = waiters.size()
+        while i < n:
+            w = cast(Promise, waiters.get(i))
+            if err is not None:
+                w.try_fail(err)
+            else:
+                w.try_complete(cast(Object, addrs))
+            i = i + 1
+
+    async def resolve(
+        self, host: str, ttl_ms: int = _DNS_DEFAULT_TTL_MS
+    ) -> ArrayList:
+        ipv4 = _parse_ipv4_literal(host)
+        if ipv4 is not None:
+            out = ArrayList()
+            out.add(InetAddress.getByAddress(ipv4))
+            return out
+        if ":" in host:
+            bare = host
+            if bare.startswith("[") and bare.endswith("]"):
+                bare = bare[1 : len(bare) - 1]
+            found = InetAddress.getAllByName(bare)
+            out = ArrayList()
+            i = 0
+            n = len(found)
+            while i < n:
+                out.add(found[i])
+                i = i + 1
+            return out
+        key = host.lower()
+        target: Promise[ArrayList] = Promise()  # ty: ignore[invalid-type-form]
+        start_job: _DnsJob | None = None
+        cached: ArrayList | None = None
+        self.guard.acquireUninterruptibly()
+        try:
+            if ttl_ms > 0:
+                entry_obj = self.cache.get(key)
+                if entry_obj is not None:
+                    entry = cast(_DnsEntry, entry_obj)
+                    if int(System.currentTimeMillis()) - entry.exp_ms < 0:
+                        cached = entry.addrs
+            if cached is None:
+                existing = self.active.get(key)
+                if existing is not None:
+                    job = cast(_DnsJob, existing)
+                    job.waiters.add(target)
+                    target.set_cancel_hook(_CancelDnsWaiter(self, job, target))
+                else:
+                    job = _DnsJob(self, key, host, ttl_ms)
+                    job.waiters.add(target)
+                    target.set_cancel_hook(_CancelDnsWaiter(self, job, target))
+                    self.active.put(key, job)
+                    if self.in_flight < _DNS_MAX_CONCURRENT:
+                        self.in_flight = self.in_flight + 1
+                        start_job = job
+                    else:
+                        self.pending.add(job)
+        finally:
+            self.guard.release()
+        if cached is not None:
+            return cached
+        if start_job is not None:
+            submit_io(start_job)
+        return await target  # ty: ignore[invalid-await]
+
+
+def _get_dns() -> _DnsResolver:
+    found = slot_get("asyncio.dns")
+    if found is not None:
+        return cast(_DnsResolver, found)
+    guard = slot_lock("asyncio.dns")
+    guard.acquireUninterruptibly()
+    try:
+        found = slot_get("asyncio.dns")
+        if found is None:
+            dns = _DnsResolver()
+            slot_set("asyncio.dns", cast(Object, dns))
+            return dns
+        return cast(_DnsResolver, found)
+    finally:
+        guard.release()
+
+
+def _as_promise(obj: Object) -> Promise:
+    return cast(Promise, obj)
+
+
+def _resolve_ssl_arg(ssl: Object | None) -> SSLContext | None:
+    if ssl is None:
+        return None
+    if isinstance(ssl, SSLContext):
+        return cast(SSLContext, cast(Object, ssl))
+    if isinstance(ssl, bool):
+        return create_default_context() if bool(ssl) else None
+    return None
+
+
+class _SelCmd:
+    kind: int
+    conn: _NioConn
+    op: int
+    waiter: Object | None
+
+    def __init__(
+        self, kind: int, conn: _NioConn, op: int, waiter: Object | None
+    ) -> None:
+        self.kind = kind
+        self.conn = conn
+        self.op = op
+        self.waiter = waiter
+
+
+class _CancelSelOp(Runnable):
+    sel: _NioSelector
+    conn: _NioConn
+    op: int
+    waiter: Promise
+
+    def __init__(
+        self, sel: _NioSelector, conn: _NioConn, op: int, waiter: Promise
+    ) -> None:
+        self.sel = sel
+        self.conn = conn
+        self.op = op
+        self.waiter = waiter
+
+    def run(self) -> None:
+        self.sel.enqueue(_SelCmd(_CMD_CANCEL, self.conn, self.op, self.waiter))
+
+
+class _SelectorHolder:
+    guard: JavaSemaphore
+    current: _NioSelector | None
+
+    def __init__(self) -> None:
+        self.guard = JavaSemaphore(1, True)
+        self.current = None
+
+    def get(self) -> _NioSelector:
+        cur = self.current
+        if cur is not None and cur.alive.get():
+            return cur
+        self.guard.acquireUninterruptibly()
+        try:
+            cur = self.current
+            if cur is not None and cur.alive.get():
+                return cur
+            created = _NioSelector(self)
+            self.current = created
+            t = Thread(created, "asyncio-select")
+            t.setDaemon(True)
+            t.start()
+            return created
+        finally:
+            self.guard.release()
+
+    def clear_if(self, dead: _NioSelector) -> None:
+        self.guard.acquireUninterruptibly()
+        try:
+            if self.current is dead:
+                self.current = None
+        finally:
+            self.guard.release()
+
+
+class _NioSelector(Runnable):
+    """Single daemon thread owning all Selector keys and channel closes."""
+
+    holder: _SelectorHolder
+    selector: Selector
+    pending: ConcurrentLinkedQueue
+    alive: AtomicBoolean
+
+    def __init__(self, holder: _SelectorHolder) -> None:
+        self.holder = holder
+        self.selector = Selector.open()
+        self.pending = ConcurrentLinkedQueue()
+        self.alive = AtomicBoolean(True)
+
+    def _complete_waiter(
+        self, waiter: Object | None, kind: int, err: Throwable
+    ) -> None:
+        if waiter is None or not isinstance(waiter, Promise):
+            return
+        pw = _as_promise(waiter)
+        if kind == _CMD_CLOSE:
+            pw.try_complete(cast(Object, None))
+        else:
+            pw.try_fail(err)
+
+    def enqueue(self, cmd: _SelCmd) -> None:
+        if not self.alive.get():
+            self._complete_waiter(
+                cmd.waiter,
+                cmd.kind,
+                cast(Throwable, IOException("selector closed")),
+            )
+            return
+        self.pending.add(cmd)
+        self.selector.wakeup()
+
+    def run(self) -> None:
+        try:
+            while self.alive.get():
+                self._drain_pending()
+                self.selector.select()
+                self._drain_pending()
+                selected = self.selector.selectedKeys()
+                if selected.size() > 0:
+                    arr = selected.toArray()
+                    selected.clear()
+                    i = 0
+                    n = len(arr)
+                    while i < n:
+                        self._dispatch_key(cast(SelectionKey, arr[i]))
+                        i = i + 1
+        except Throwable as exc:
+            self._fail_all(exc)
+
+    def _drain_pending(self) -> None:
+        while True:
+            item = self.pending.poll()
+            if item is None:
+                return
+            self._apply_cmd(cast(_SelCmd, item))
+
+    def _apply_cmd(self, cmd: _SelCmd) -> None:
+        conn = cmd.conn
+        try:
+            if cmd.kind == _CMD_CLOSE:
+                self._close_conn(conn, cmd.waiter)
+                return
+            if cmd.kind == _CMD_CANCEL:
+                self._cancel_op(conn, cmd.op, cmd.waiter)
+                return
+            if cmd.kind == _CMD_UNWATCH_IDLE:
+                if conn.idle_cb is cmd.waiter:
+                    conn.idle_cb = None
+                    if (
+                        conn.key is not None
+                        and conn.key.isValid()
+                        and conn.read_waiter is None
+                    ):
+                        conn.key.interestOps(
+                            conn.key.interestOps() & ~SelectionKey.OP_READ
+                        )
+                return
+            if conn.closed:
+                if cmd.waiter is not None:
+                    if cmd.kind == _CMD_WATCH_IDLE:
+                        cast(Runnable, cmd.waiter).run()
+                    elif isinstance(cmd.waiter, Promise):
+                        _as_promise(cmd.waiter).try_fail(
+                            cast(Throwable, IOException("connection closed"))
+                        )
+                return
+            if conn.key is None:
+                conn.key = conn.ch.register(self.selector, 0, conn)
+            if not conn.key.isValid():
+                self._fail_conn(
+                    conn, cast(Throwable, IOException("selection key invalid"))
+                )
+                return
+            if cmd.kind == _CMD_WATCH_IDLE:
+                conn.idle_cb = cast(Runnable, cmd.waiter)
+                conn.key.interestOps(
+                    conn.key.interestOps() | SelectionKey.OP_READ
+                )
+                return
+            # _CMD_ARM
+            waiter = cast(Promise, cmd.waiter)
+            if waiter.cancelled():
+                return
+            if cmd.op == SelectionKey.OP_CONNECT:
+                conn.connect_waiter = waiter
+            elif cmd.op == SelectionKey.OP_READ:
+                conn.read_waiter = waiter
+            elif cmd.op == SelectionKey.OP_WRITE:
+                conn.write_waiter = waiter
+            conn.key.interestOps(conn.key.interestOps() | cmd.op)
+        except Throwable as exc:
+            self._fail_conn(conn, exc)
+            self._complete_waiter(cmd.waiter, cmd.kind, exc)
+
+    def _cancel_op(
+        self, conn: _NioConn, op: int, waiter: Object | None
+    ) -> None:
+        cleared = False
+        if op == SelectionKey.OP_CONNECT and conn.connect_waiter is waiter:
+            conn.connect_waiter = None
+            cleared = True
+        elif op == SelectionKey.OP_READ and conn.read_waiter is waiter:
+            conn.read_waiter = None
+            cleared = True
+        elif op == SelectionKey.OP_WRITE and conn.write_waiter is waiter:
+            conn.write_waiter = None
+            cleared = True
+        if cleared and conn.key is not None and conn.key.isValid():
+            if op == SelectionKey.OP_READ and conn.idle_cb is not None:
+                return
+            conn.key.interestOps(conn.key.interestOps() & ~op)
+
+    def _close_conn(self, conn: _NioConn, done: Object | None) -> None:
+        conn.closed = True
+        conn.idle_cb = None
+        if conn.key is not None:
+            try:  # noqa: SIM105
+                conn.key.cancel()
+            except Throwable:
+                pass
+            conn.key = None
         try:  # noqa: SIM105
-            self.raw.close()
+            conn.ch.close()
+        except Throwable:
+            pass
+        err = cast(Throwable, IOException("connection closed"))
+        self._fail_waiters(conn, err)
+        if done is not None and isinstance(done, Promise):
+            _as_promise(done).try_complete(cast(Object, None))
+
+    def _fail_waiters(self, conn: _NioConn, err: Throwable) -> None:
+        cw = conn.connect_waiter
+        rw = conn.read_waiter
+        ww = conn.write_waiter
+        conn.connect_waiter = None
+        conn.read_waiter = None
+        conn.write_waiter = None
+        if cw is not None:
+            cw.try_fail(err)
+        if rw is not None:
+            rw.try_fail(err)
+        if ww is not None:
+            ww.try_fail(err)
+
+    def _fail_conn(self, conn: _NioConn, err: Throwable) -> None:
+        conn.closed = True
+        cb = conn.idle_cb
+        conn.idle_cb = None
+        if conn.key is not None:
+            try:  # noqa: SIM105
+                conn.key.cancel()
+            except Throwable:
+                pass
+            conn.key = None
+        try:  # noqa: SIM105
+            conn.ch.close()
+        except Throwable:
+            pass
+        self._fail_waiters(conn, err)
+        if cb is not None:
+            cb.run()
+
+    def _dispatch_key(self, key: SelectionKey) -> None:
+        att = key.attachment()
+        if att is None:
+            return
+        conn = cast(_NioConn, att)
+        try:
+            if not key.isValid():
+                self._fail_conn(
+                    conn,
+                    cast(Throwable, IOException("selection key cancelled")),
+                )
+                return
+            ready = key.readyOps()
+            cur = key.interestOps()
+            # Clear ready ops before completing waiters (one interest at a time).
+            key.interestOps(cur & ~ready)
+            if (ready & SelectionKey.OP_CONNECT) != 0:
+                cw = conn.connect_waiter
+                conn.connect_waiter = None
+                if cw is not None:
+                    cw.try_complete(cast(Object, None))
+            if (ready & SelectionKey.OP_READ) != 0:
+                rw = conn.read_waiter
+                conn.read_waiter = None
+                if rw is not None:
+                    rw.try_complete(cast(Object, None))
+                else:
+                    cb = conn.idle_cb
+                    conn.idle_cb = None
+                    if cb is not None:
+                        cb.run()
+            if (ready & SelectionKey.OP_WRITE) != 0:
+                ww = conn.write_waiter
+                conn.write_waiter = None
+                if ww is not None:
+                    ww.try_complete(cast(Object, None))
+        except Throwable as exc:
+            self._fail_conn(conn, exc)
+
+    def _fail_all(self, exc: Throwable) -> None:
+        self.alive.set(False)
+        self.holder.clear_if(self)
+        while True:
+            item = self.pending.poll()
+            if item is None:
+                break
+            cmd = cast(_SelCmd, item)
+            self._complete_waiter(cmd.waiter, cmd.kind, exc)
+        try:
+            all_keys = self.selector.keys().toArray()
+            i = 0
+            n = len(all_keys)
+            while i < n:
+                k = cast(SelectionKey, all_keys[i])
+                att = k.attachment()
+                if att is not None:
+                    self._fail_conn(cast(_NioConn, att), exc)
+                i = i + 1
+        except Throwable:
+            pass
+        try:  # noqa: SIM105
+            self.selector.close()
         except Throwable:
             pass
 
 
-class _CancelSocket(Runnable):
-    """A cancel hook. It runs on the timer or UI thread, so it must not block."""
-
-    raw: Socket
-
-    def __init__(self, raw: Socket) -> None:
-        self.raw = raw
-
-    def run(self) -> None:
-        submit_io_close(_CloseSocket(self.raw))
-
-
-class _ReadTask(Runnable):
-    stream: BufferedInputStream
-    n: int
-    target: Promise
-
-    def __init__(self, stream: BufferedInputStream, n: int, target: Promise) -> None:
-        self.stream = stream
-        self.n = n
-        self.target = target
-
-    def run(self) -> None:
-        try:
-            out = ByteArrayOutputStream()
-            while out.size() != self.n:
-                octet = self.stream.read()
-                if octet < 0:
-                    break
-                out.write(octet)
-                if self.n > 0 and self.stream.available() == 0:
-                    break
-            self.target.try_complete(out.toByteArray())
-        except Throwable as exc:
-            self.target.try_fail(exc)
+def _get_selector() -> _NioSelector:
+    found = slot_get("asyncio.sel_holder")
+    if found is not None:
+        return cast(_SelectorHolder, found).get()
+    guard = slot_lock("asyncio.sel_holder")
+    guard.acquireUninterruptibly()
+    try:
+        found = slot_get("asyncio.sel_holder")
+        if found is None:
+            holder = _SelectorHolder()
+            slot_set("asyncio.sel_holder", cast(Object, holder))
+            return holder.get()
+        return cast(_SelectorHolder, found).get()
+    finally:
+        guard.release()
 
 
-class _ReadlineTask(Runnable):
-    stream: BufferedInputStream
-    target: Promise
+class _NioConn:
+    """Non-blocking TCP + optional SSLEngine transport on the shared Selector."""
 
-    def __init__(self, stream: BufferedInputStream, target: Promise) -> None:
-        self.stream = stream
-        self.target = target
-
-    def run(self) -> None:
-        try:
-            out = ByteArrayOutputStream()
-            octet = 0
-            while octet != 10:
-                octet = self.stream.read()
-                if octet < 0:
-                    break
-                out.write(octet)
-                if octet != 10 and out.size() > _LIMIT:
-                    raise ValueError(
-                        "Separator is not found, and chunk exceed the limit"
-                    )
-            self.target.try_complete(out.toByteArray())
-        except Throwable as exc:
-            self.target.try_fail(exc)
-
-
-class _ReadExactlyTask(Runnable):
-    stream: BufferedInputStream
-    n: int
-    target: Promise
-
-    def __init__(self, stream: BufferedInputStream, n: int, target: Promise) -> None:
-        self.stream = stream
-        self.n = n
-        self.target = target
-
-    def run(self) -> None:
-        try:
-            if self.n < 0:
-                raise ValueError("readexactly size can not be less than zero")
-            out = ByteArrayOutputStream()
-            while out.size() < self.n:
-                octet = self.stream.read()
-                if octet < 0:
-                    raise IncompleteReadError(out.toByteArray(), self.n)
-                out.write(octet)
-            self.target.try_complete(out.toByteArray())
-        except Throwable as exc:
-            self.target.try_fail(exc)
-
-
-def _restarts(sep: bytes) -> list[int]:
-    """Return how much of ``sep`` still matches after a wrong byte.
-
-    Item ``i`` is the length of the longest start of ``sep`` that is also the
-    end of ``sep[: i + 1]``, and is shorter than it.
-    """
-    found: list[int] = [0]
-    matched = 0
-    index = 1
-    while index < len(sep):
-        while matched > 0 and sep[index] != sep[matched]:
-            matched = found[matched - 1]
-        if sep[index] == sep[matched]:
-            matched = matched + 1
-        found.append(matched)
-        index = index + 1
-    return found
-
-
-class _ReadUntilTask(Runnable):
-    stream: BufferedInputStream
-    sep: bytes
-    target: Promise
+    ch: SocketChannel
+    sel: _NioSelector
+    key: SelectionKey | None
+    connect_waiter: Promise | None
+    read_waiter: Promise | None
+    write_waiter: Promise | None
+    idle_cb: Runnable | None
+    closed: bool
+    closing_flag: AtomicBoolean
+    close_done: Promise[None] | None  # ty: ignore[invalid-type-form]
+    close_after_flush: bool
+    eof_after_flush: bool
+    host: str
+    port: int
+    engine: SSLEngine | None
+    ssl_ctx: SSLContext | None
+    ssl_guard: JavaSemaphore
+    net_in: ByteBuffer | None
+    tls_eof: bool
+    write_guard: JavaSemaphore
+    out_chunks: ArrayList
+    out_offset: int
+    out_bytes: int
+    write_err: Throwable | None
+    flushing: bool
+    drain_waiters: ArrayList
 
     def __init__(
-        self, stream: BufferedInputStream, sep: bytes, target: Promise
+        self, ch: SocketChannel, sel: _NioSelector, host: str, port: int
     ) -> None:
-        self.stream = stream
-        self.sep = sep
-        self.target = target
+        self.ch = ch
+        self.sel = sel
+        self.key = None
+        self.connect_waiter = None
+        self.read_waiter = None
+        self.write_waiter = None
+        self.idle_cb = None
+        self.closed = False
+        self.closing_flag = AtomicBoolean(False)
+        self.close_done = None
+        self.close_after_flush = False
+        self.eof_after_flush = False
+        self.host = host
+        self.port = port
+        self.engine = None
+        self.ssl_ctx = None
+        self.ssl_guard = JavaSemaphore(1, True)
+        self.net_in = None
+        self.tls_eof = False
+        self.write_guard = JavaSemaphore(1, True)
+        self.out_chunks = ArrayList()
+        self.out_offset = 0
+        self.out_bytes = 0
+        self.write_err = None
+        self.flushing = False
+        self.drain_waiters = ArrayList()
 
-    def run(self) -> None:
+    def is_tls(self) -> bool:
+        return self.engine is not None
+
+    def is_closing(self) -> bool:
+        return self.closing_flag.get()
+
+    def buffered_bytes(self) -> int:
+        self.write_guard.acquireUninterruptibly()
         try:
-            if len(self.sep) == 0:
-                raise ValueError("Separator should be at least one-byte string")
-            size = len(self.sep)
-            restarts = _restarts(self.sep)
-            matched = 0
-            out = ByteArrayOutputStream()
-            # The bytes stay in the stream when the limit ends the search.
-            self.stream.mark(_LIMIT + size + 1)
-            while matched < size:
-                octet = self.stream.read()
-                if octet < 0:
-                    raise IncompleteReadError(out.toByteArray(), None)
-                out.write(octet)
-                while matched > 0 and octet != self.sep[matched]:
-                    matched = restarts[matched - 1]
-                if octet == self.sep[matched]:
-                    matched = matched + 1
-                consumed = out.size() + 1 - size
-                if matched < size and consumed > _LIMIT:
-                    self.stream.reset()
-                    raise LimitOverrunError(
-                        "Separator is not found, and chunk exceed the limit",
-                        consumed,
-                    )
-            self.target.try_complete(out.toByteArray())
+            return self.out_bytes
+        finally:
+            self.write_guard.release()
+
+    def watch_idle(self, callback: Runnable) -> None:
+        self.sel.enqueue(_SelCmd(_CMD_WATCH_IDLE, self, 0, callback))
+
+    def unwatch_idle(self, callback: Runnable) -> None:
+        self.sel.enqueue(_SelCmd(_CMD_UNWATCH_IDLE, self, 0, callback))
+
+    async def _wait_op(self, op: int) -> None:
+        target: Promise[None] = Promise()  # ty: ignore[invalid-type-form]
+        target.set_cancel_hook(_CancelSelOp(self.sel, self, op, target))
+        self.sel.enqueue(_SelCmd(_CMD_ARM, self, op, target))
+        await target  # ty: ignore[invalid-await]
+
+    async def finish_connect(self) -> None:
+        while not self.ch.finishConnect():
+            await self._wait_op(SelectionKey.OP_CONNECT)
+        try:  # noqa: SIM105
+            self.ch.socket().setTcpNoDelay(True)
+        except Throwable:
+            pass
+
+    async def _write_net_buf(self, net_buf: ByteBuffer) -> None:
+        while net_buf.hasRemaining():
+            n = self.ch.write(net_buf)
+            if n == 0:
+                await self._wait_op(SelectionKey.OP_WRITE)
+
+    async def _read_raw_into(self, dst: ByteBuffer) -> int:
+        while True:
+            n = self.ch.read(dst)
+            if n != 0:
+                return n
+            await self._wait_op(SelectionKey.OP_READ)
+
+    def _run_delegated_tasks(self, engine: SSLEngine) -> None:
+        while True:
+            task = engine.getDelegatedTask()
+            if task is None:
+                return
+            task.run()
+
+    def _pkt_size(self, eng: SSLEngine) -> int:
+        sz = eng.getSession().getPacketBufferSize()
+        return 16665 if sz < 16665 else sz
+
+    def _app_size(self, eng: SSLEngine) -> int:
+        sz = eng.getSession().getApplicationBufferSize()
+        return 16384 if sz < 16384 else sz
+
+    def _grow_net_in(self, eng: SSLEngine, buf: ByteBuffer) -> ByteBuffer:
+        cap = self._pkt_size(eng)
+        if cap <= buf.capacity():
+            cap = buf.capacity() * 2
+        grown = ByteBuffer.allocate(cap)
+        buf.flip()
+        grown.put(buf)
+        return grown
+
+    async def _hs_wrap(self, engine: SSLEngine) -> str:
+        empty = ByteBuffer.allocate(0)
+        net_out = ByteBuffer.allocate(self._pkt_size(engine))
+        while True:
+            net_out.clear()
+            res = engine.wrap(empty, net_out)
+            st = res.getStatus().name()
+            if st == "BUFFER_OVERFLOW":
+                cap = self._pkt_size(engine)
+                if cap <= net_out.capacity():
+                    cap = net_out.capacity() * 2
+                net_out = ByteBuffer.allocate(cap)
+                continue
+            if st == "CLOSED":
+                raise EOFException("TLS closed during handshake")
+            net_out.flip()
+            await self._write_net_buf(net_out)
+            return res.getHandshakeStatus().name()
+
+    async def _hs_unwrap(
+        self, engine: SSLEngine, net_in: ByteBuffer
+    ) -> tuple[str, ByteBuffer]:
+        app_tmp = ByteBuffer.allocate(self._app_size(engine))
+        while True:
+            if net_in.position() == 0:
+                n = await self._read_raw_into(net_in)
+                if n < 0:
+                    raise EOFException("EOF during TLS handshake")
+            net_in.flip()
+            res = engine.unwrap(net_in, app_tmp)
+            net_in.compact()
+            st = res.getStatus().name()
+            if st == "BUFFER_UNDERFLOW":
+                if net_in.remaining() == 0:
+                    net_in = self._grow_net_in(engine, net_in)
+                n = await self._read_raw_into(net_in)
+                if n < 0:
+                    raise EOFException("EOF during TLS handshake")
+                return (engine.getHandshakeStatus().name(), net_in)
+            if st == "BUFFER_OVERFLOW":
+                cap = self._app_size(engine)
+                if cap <= app_tmp.capacity():
+                    cap = app_tmp.capacity() * 2
+                app_tmp = ByteBuffer.allocate(cap)
+                continue
+            if st == "CLOSED":
+                raise EOFException("TLS closed during handshake")
+            return (res.getHandshakeStatus().name(), net_in)
+
+    async def start_tls(
+        self, ssl_ctx: SSLContext, server_hostname: str
+    ) -> None:
+        engine = ssl_ctx.create_engine(server_hostname, self.port)  # ty: ignore[missing-attribute]
+        needs_fallback_verify = False
+        try:
+            params = engine.getSSLParameters()
+            params.setEndpointIdentificationAlgorithm("HTTPS")
+            engine.setSSLParameters(params)
+        except LinkageError:
+            needs_fallback_verify = True
+        except UnsupportedOperationException:
+            needs_fallback_verify = True
+
+        engine.beginHandshake()
+        net_in = self.net_in
+        if net_in is None:
+            net_in = ByteBuffer.allocate(self._pkt_size(engine))
+        hs = engine.getHandshakeStatus().name()
+        while hs != "FINISHED" and hs != "NOT_HANDSHAKING":
+            if hs == "NEED_TASK":
+                self._run_delegated_tasks(engine)
+                hs = engine.getHandshakeStatus().name()
+            elif hs == "NEED_WRAP":
+                hs = await self._hs_wrap(engine)
+            elif hs == "NEED_UNWRAP":
+                hs, net_in = await self._hs_unwrap(engine, net_in)
+            else:
+                hs = engine.getHandshakeStatus().name()
+
+        if needs_fallback_verify:
+            verifier = HttpsURLConnection.getDefaultHostnameVerifier()
+            if not verifier.verify(server_hostname, engine.getSession()):
+                self.close()
+                raise SSLHandshakeException(
+                    "Hostname verification failed for " + server_hostname
+                )
+        self.net_in = net_in if net_in.position() > 0 else None
+        self.engine = engine
+        self.ssl_ctx = ssl_ctx
+
+    async def _read_plain(self, max_bytes: int) -> bytes:
+        size = 16384 if (max_bytes <= 0 or max_bytes > 65536) else max_bytes
+        buf = ByteBuffer.allocate(size)
+        while True:
+            n = self.ch.read(buf)
+            if n > 0:
+                return buf.array()[:n]
+            if n < 0:
+                return b""
+            await self._wait_op(SelectionKey.OP_READ)
+
+    async def _read_tls_more(self, eng: SSLEngine) -> bool:
+        if self.net_in is None:
+            self.net_in = ByteBuffer.allocate(self._pkt_size(eng))
+        elif self.net_in.remaining() == 0:
+            self.net_in = self._grow_net_in(eng, self.net_in)
+        n = await self._read_raw_into(self.net_in)
+        if n < 0:
+            self.net_in = None
+            self.tls_eof = True
+            return False
+        return True
+
+    async def read_some(self, max_bytes: int = 16384) -> bytes:
+        eng = self.engine
+        if eng is None:
+            return await self._read_plain(max_bytes)
+        while not self.tls_eof:
+            net_in = self.net_in
+            if net_in is None:
+                net_in = ByteBuffer.allocate(self._pkt_size(eng))
+            if net_in.position() == 0:
+                n = self.ch.read(net_in)
+                if n == 0:
+                    self.net_in = None
+                    await self._wait_op(SelectionKey.OP_READ)
+                    continue
+                if n < 0:
+                    self.net_in = None
+                    self.tls_eof = True
+                    return b""
+            app_buf = ByteBuffer.allocate(self._app_size(eng))
+            self.ssl_guard.acquireUninterruptibly()
+            try:
+                net_in.flip()
+                res = eng.unwrap(net_in, app_buf)
+                net_in.compact()
+                st = res.getStatus().name()
+                hs = res.getHandshakeStatus().name()
+                produced = app_buf.position()
+            finally:
+                self.ssl_guard.release()
+            self.net_in = net_in if net_in.position() > 0 else None
+            if hs == "NEED_TASK":
+                self._run_delegated_tasks(eng)
+            elif hs == "NEED_WRAP":
+                await self._wrap_and_send(b"")
+            if produced > 0:
+                return app_buf.array()[:produced]
+            if st == "CLOSED":
+                self.tls_eof = True
+                return b""
+            if st == "BUFFER_UNDERFLOW" and not await self._read_tls_more(eng):
+                return b""
+        return b""
+
+    async def _wrap_and_send(self, data: bytes) -> None:
+        eng = self.engine
+        if eng is None:
+            return
+        src = ByteBuffer.wrap(data)
+        pkt_sz = eng.getSession().getPacketBufferSize()
+        if pkt_sz < 16665:
+            pkt_sz = 16665
+        net_out = ByteBuffer.allocate(pkt_sz)
+        while True:
+            st = ""
+            hs = ""
+            self.ssl_guard.acquireUninterruptibly()
+            try:
+                net_out.clear()
+                res = eng.wrap(src, net_out)
+                st = res.getStatus().name()
+                hs = res.getHandshakeStatus().name()
+            finally:
+                self.ssl_guard.release()
+            if st == "BUFFER_OVERFLOW":
+                cap = eng.getSession().getPacketBufferSize()
+                if cap <= net_out.capacity():
+                    cap = net_out.capacity() * 2
+                net_out = ByteBuffer.allocate(cap)
+                continue
+            net_out.flip()
+            if net_out.hasRemaining():
+                await self._write_net_buf(net_out)
+            if hs == "NEED_TASK":
+                self._run_delegated_tasks(eng)
+            if st == "CLOSED" or not src.hasRemaining():
+                return
+
+    def write(self, data: bytes) -> None:
+        """Start sending ``data`` immediately; queue any unsent remainder."""
+        if len(data) == 0:
+            return
+        if self.closing_flag.get():
+            raise IOException("connection is closing")
+        start_flush = False
+        self.write_guard.acquireUninterruptibly()
+        try:
+            if self.write_err is not None:
+                raise self.write_err
+            self.out_chunks.add(data)
+            self.out_bytes = self.out_bytes + len(data)
+            # Plaintext fast path: send immediately without waiting for drain().
+            if self.engine is None and not self.flushing:
+                try:
+                    while self.out_chunks.size() > 0:
+                        head = cast(bytes, self.out_chunks.get(0))
+                        rem = len(head) - self.out_offset
+                        bb = ByteBuffer.wrap(head, self.out_offset, rem)
+                        n = self.ch.write(bb)
+                        if n <= 0:
+                            break
+                        self.out_bytes = self.out_bytes - n
+                        self.out_offset = self.out_offset + n
+                        if self.out_offset >= len(head):
+                            self.out_chunks.remove(0)
+                            self.out_offset = 0
+                except Throwable as exc:
+                    self.write_err = exc
+                    self.out_chunks.clear()
+                    self.out_offset = 0
+                    self.out_bytes = 0
+                    raise
+            if self.out_bytes > 0 and not self.flushing:
+                self.flushing = True
+                start_flush = True
+        finally:
+            self.write_guard.release()
+        if start_flush:
+            _ = self._bg_flush()
+
+    def _pop_drain_waiters_locked(self) -> ArrayList:
+        wake = ArrayList()
+        i = 0
+        n = self.drain_waiters.size()
+        while i < n:
+            wake.add(self.drain_waiters.get(i))
+            i = i + 1
+        self.drain_waiters.clear()
+        return wake
+
+    def _wake_promises(self, items: ArrayList, err: Throwable | None) -> None:
+        i = 0
+        n = items.size()
+        while i < n:
+            w = cast(Promise, items.get(i))
+            if err is not None:
+                w.try_fail(err)
+            else:
+                w.try_complete(cast(Object, None))
+            i = i + 1
+
+    async def _send_one_chunk(self, chunk: bytes, off: int) -> int:
+        if self.engine is None:
+            rem = len(chunk) - off
+            bb = ByteBuffer.wrap(chunk, off, rem)
+            while bb.hasRemaining():
+                n = self.ch.write(bb)
+                if n == 0:
+                    await self._wait_op(SelectionKey.OP_WRITE)
+            return rem
+        part = chunk if off == 0 else chunk[off:]
+        await self._wrap_and_send(part)
+        return len(part)
+
+    async def _bg_flush(self) -> None:
+        err: Throwable | None = None
+        try:
+            while True:
+                chunk: bytes | None = None
+                off = 0
+                self.write_guard.acquireUninterruptibly()
+                try:
+                    if self.out_chunks.size() > 0:
+                        chunk = cast(bytes, self.out_chunks.get(0))
+                        off = self.out_offset
+                finally:
+                    self.write_guard.release()
+                if chunk is None:
+                    break
+                sent = await self._send_one_chunk(chunk, off)
+                wake: ArrayList | None = None
+                self.write_guard.acquireUninterruptibly()
+                try:
+                    if self.out_chunks.size() > 0:
+                        self.out_chunks.remove(0)
+                    self.out_offset = 0
+                    self.out_bytes = self.out_bytes - sent
+                    if self.out_bytes < 0:
+                        self.out_bytes = 0
+                    if self.out_bytes <= _WRITE_HIGH_WATER:
+                        wake = self._pop_drain_waiters_locked()
+                finally:
+                    self.write_guard.release()
+                if wake is not None:
+                    self._wake_promises(wake, None)
         except Throwable as exc:
-            self.target.try_fail(exc)
+            err = exc
+        self._finish_flush(err)
+
+    def _finish_flush(self, err: Throwable | None) -> None:
+        do_close = False
+        close_promise: Promise | None = None
+        do_eof = False
+        self.write_guard.acquireUninterruptibly()
+        try:
+            if err is not None:
+                self.write_err = err
+                self.out_chunks.clear()
+                self.out_offset = 0
+                self.out_bytes = 0
+            self.flushing = False
+            wake_all = self._pop_drain_waiters_locked()
+            if self.eof_after_flush and err is None:
+                self.eof_after_flush = False
+                do_eof = True
+            if self.close_after_flush:
+                self.close_after_flush = False
+                do_close = True
+                close_promise = self.close_done
+        finally:
+            self.write_guard.release()
+        self._wake_promises(wake_all, err)
+        if do_eof:
+            try:  # noqa: SIM105
+                self.ch.socket().shutdownOutput()
+            except Throwable:
+                pass
+        if do_close:
+            self.sel.enqueue(_SelCmd(_CMD_CLOSE, self, 0, close_promise))
+
+    async def drain(self) -> None:
+        waiter: Promise[None] | None = None  # ty: ignore[invalid-type-form]
+        self.write_guard.acquireUninterruptibly()
+        try:
+            if self.write_err is not None:
+                raise self.write_err
+            if self.out_bytes > _WRITE_HIGH_WATER:
+                waiter = Promise()
+                self.drain_waiters.add(waiter)
+        finally:
+            self.write_guard.release()
+        if waiter is not None:
+            await waiter  # ty: ignore[invalid-await]
+
+    async def flush_all(self) -> None:
+        """Wait until all currently queued write bytes have been sent."""
+        while True:
+            waiter: Promise[None] | None = None  # ty: ignore[invalid-type-form]
+            self.write_guard.acquireUninterruptibly()
+            try:
+                if self.write_err is not None:
+                    raise self.write_err
+                if self.out_bytes > 0 or self.flushing:
+                    waiter = Promise()
+                    self.drain_waiters.add(waiter)
+            finally:
+                self.write_guard.release()
+            if waiter is None:
+                return
+            await waiter  # ty: ignore[invalid-await]
+
+    def write_eof(self) -> None:
+        if self.engine is not None:
+            raise RuntimeError("Cannot call write_eof() on TLS stream")
+        now_eof = False
+        self.write_guard.acquireUninterruptibly()
+        try:
+            if self.out_bytes > 0 or self.flushing:
+                self.eof_after_flush = True
+            else:
+                now_eof = True
+        finally:
+            self.write_guard.release()
+        if now_eof:
+            try:  # noqa: SIM105
+                self.ch.socket().shutdownOutput()
+            except Throwable:
+                pass
+
+    def close(self) -> None:
+        """Queue non-blocking close on the selector thread (safe from UI)."""
+        if not self.closing_flag.compareAndSet(False, True):
+            return
+        done: Promise[None] = Promise()  # ty: ignore[invalid-type-form]
+        immediate = False
+        self.write_guard.acquireUninterruptibly()
+        try:
+            self.close_done = done
+            if self.flushing and self.out_bytes > 0:
+                self.close_after_flush = True
+            else:
+                immediate = True
+        finally:
+            self.write_guard.release()
+        if immediate:
+            self.sel.enqueue(_SelCmd(_CMD_CLOSE, self, 0, done))
+
+    async def wait_closed(self) -> None:
+        done: Promise[None] | None = None  # ty: ignore[invalid-type-form]
+        self.write_guard.acquireUninterruptibly()
+        try:
+            done = self.close_done
+        finally:
+            self.write_guard.release()
+        if done is not None:
+            await done
+
+
+def _find_bytes(haystack: bytes, needle: bytes, start: int) -> int:
+    nlen = len(needle)
+    limit = len(haystack) - nlen
+    i = start
+    while i <= limit:
+        j = 0
+        while j < nlen and haystack[i + j] == needle[j]:
+            j = j + 1
+        if j == nlen:
+            return i
+        i = i + 1
+    return -1
 
 
 class StreamReader:
-    raw: Socket
-    stream: BufferedInputStream
+    _conn: _NioConn
+    _buf: bytes
+    _eof: bool
+    _limit: int
 
-    def __init__(self, stream: BufferedInputStream, raw: Socket | None = None) -> None:
-        self.stream = stream
-        self.raw = cast(Socket, raw)
+    def __init__(self, conn: _NioConn, limit: int = _LIMIT) -> None:
+        self._conn = conn
+        self._buf = b""
+        self._eof = False
+        self._limit = limit
+
+    def at_eof(self) -> bool:
+        return self._eof and len(self._buf) == 0
+
+    def __aiter__(self) -> StreamReader:
+        return self
+
+    async def __anext__(self) -> bytes:
+        line = await self.readline()
+        if len(line) == 0:
+            raise StopAsyncIteration()
+        return line
+
+    async def _fill(self) -> bool:
+        if self._eof:
+            return False
+        # Pause reading at 2x limit; callers consume from _buf before refilling.
+        chunk = await self._conn.read_some(16384)
+        if len(chunk) == 0:
+            self._eof = True
+            return False
+        self._buf = self._buf + chunk
+        return True
 
     async def read(self, n: int = -1) -> bytes:
-        """Read all until the end, or wait for 1 to ``n`` bytes."""
-        target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
-        if self.raw is not None:
-            target.set_cancel_hook(_CancelSocket(self.raw))
-        submit_io(_ReadTask(self.stream, n, target))
-        return await target  # ty: ignore[invalid-await]
-
-    async def readline(self) -> bytes:
-        target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
-        if self.raw is not None:
-            target.set_cancel_hook(_CancelSocket(self.raw))
-        submit_io(_ReadlineTask(self.stream, target))
-        return await target  # ty: ignore[invalid-await]
+        """Read all until EOF, or wait for 1 to ``n`` bytes."""
+        if n == 0:
+            return b""
+        if n < 0:
+            out = ByteArrayOutputStream()
+            if len(self._buf) > 0:
+                out.write(self._buf, 0, len(self._buf))
+                self._buf = b""
+            while not self._eof:
+                chunk = await self._conn.read_some(16384)
+                if len(chunk) == 0:
+                    self._eof = True
+                    break
+                out.write(chunk, 0, len(chunk))
+            return out.toByteArray()
+        if len(self._buf) == 0 and not self._eof:
+            await self._fill()
+        if len(self._buf) == 0:
+            return b""
+        if len(self._buf) <= n:
+            res = self._buf
+            self._buf = b""
+            return res
+        res = self._buf[:n]
+        self._buf = self._buf[n:]
+        return res
 
     async def readexactly(self, n: int) -> bytes:
-        target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
-        if self.raw is not None:
-            target.set_cancel_hook(_CancelSocket(self.raw))
-        submit_io(_ReadExactlyTask(self.stream, n, target))
-        return await target  # ty: ignore[invalid-await]
+        if n < 0:
+            raise ValueError("readexactly size can not be less than zero")
+        if n == 0:
+            return b""
+        while len(self._buf) < n:
+            if not await self._fill():
+                partial = self._buf
+                self._buf = b""
+                raise IncompleteReadError(partial, n)
+        res = self._buf[:n]
+        self._buf = self._buf[n:]
+        return res
 
     async def readuntil(self, separator: bytes | None = None) -> bytes:
         sep = b"\n" if separator is None else separator
-        target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
-        if self.raw is not None:
-            target.set_cancel_hook(_CancelSocket(self.raw))
-        submit_io(_ReadUntilTask(self.stream, sep, target))
-        return await target  # ty: ignore[invalid-await]
+        sep_len = len(sep)
+        if sep_len == 0:
+            raise ValueError("Separator should be at least one-byte string")
+        offset = 0
+        while True:
+            pos = _find_bytes(self._buf, sep, offset)
+            if pos >= 0:
+                if pos > self._limit:
+                    raise LimitOverrunError(
+                        "Separator is found, but chunk is longer than limit",
+                        pos,
+                    )
+                end = pos + sep_len
+                res = self._buf[:end]
+                self._buf = self._buf[end:]
+                return res
+            consumed = len(self._buf) + 1 - sep_len
+            if consumed > self._limit:
+                raise LimitOverrunError(
+                    "Separator is not found, and chunk exceed the limit",
+                    consumed,
+                )
+            if len(self._buf) > sep_len:
+                offset = len(self._buf) + 1 - sep_len
+            if not await self._fill():
+                partial = self._buf
+                self._buf = b""
+                raise IncompleteReadError(partial, None)
 
-
-class _WriteTask(Runnable):
-    stream: OutputStream
-    data: bytes
-    target: Promise
-
-    def __init__(self, stream: OutputStream, data: bytes, target: Promise) -> None:
-        self.stream = stream
-        self.data = data
-        self.target = target
-
-    def run(self) -> None:
+    async def readline(self) -> bytes:
         try:
-            self.stream.write(self.data, 0, len(self.data))
-            self.stream.flush()
-            self.target.try_complete(cast(Object, None))
-        except Throwable as exc:
-            self.target.try_fail(exc)
-
-
-class _CloseWriterTask(Runnable):
-    """Send the last bytes on the write pool, then close on the close pool."""
-
-    raw: Socket
-    stream: OutputStream
-    data: bytes
-    target: Promise
-    error: Throwable
-
-    def __init__(
-        self, raw: Socket, stream: OutputStream, data: bytes, target: Promise
-    ) -> None:
-        self.raw = raw
-        self.stream = stream
-        self.data = data
-        self.target = target
-        self.error = cast(Throwable, None)
-
-    def start(self) -> None:
-        if len(self.data) > 0:
-            submit_io_write(self)
-        else:
-            submit_io_close(self)
-
-    def run(self) -> None:
-        if len(self.data) > 0:
-            self._send()
-            submit_io_close(self)
-            return
-        try:
-            self.raw.close()
-        except Throwable as exc:
-            if self.error is None:
-                self.error = exc
-        if self.error is not None:
-            self.target.try_fail(self.error)
-        else:
-            self.target.try_complete(cast(Object, None))
-
-    def _send(self) -> None:
-        try:
-            self.stream.write(self.data, 0, len(self.data))
-            self.stream.flush()
-        except Throwable as exc:
-            self.error = exc
-        self.data = b""
+            return await self.readuntil(b"\n")
+        except IncompleteReadError as exc:
+            return exc.partial
+        except LimitOverrunError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class StreamWriter:
-    raw: Socket
-    stream: OutputStream
-    waiting: ByteArrayOutputStream
-    closing: Promise[None] | None  # ty: ignore[invalid-type-form]
+    _conn: _NioConn
 
-    def __init__(self, raw: Socket) -> None:
-        self.raw = raw
-        self.stream = raw.getOutputStream()
-        self.waiting = ByteArrayOutputStream()
-        self.closing = None
+    def __init__(self, conn: _NioConn) -> None:
+        self._conn = conn
 
     def write(self, data: bytes) -> None:
-        """Keep ``data`` until ``drain`` sends it."""
-        self.waiting.write(data, 0, len(data))
+        self._conn.write(data)
+
+    def writelines(self, data: list[bytes]) -> None:
+        i = 0
+        n = len(data)
+        while i < n:
+            self._conn.write(data[i])
+            i = i + 1
 
     async def drain(self) -> None:
-        data = self.waiting.toByteArray()
-        self.waiting.reset()
-        target: Promise[None] = Promise()  # ty: ignore[invalid-type-form]
-        target.set_cancel_hook(_CancelSocket(self.raw))
-        submit_io_write(_WriteTask(self.stream, data, target))
-        await target  # ty: ignore[invalid-await]
+        await self._conn.drain()
+
+    def can_write_eof(self) -> bool:
+        return not self._conn.is_tls()
+
+    def write_eof(self) -> None:
+        self._conn.write_eof()
 
     def is_closing(self) -> bool:
-        return self.closing is not None
+        return self._conn.is_closing()
 
     def close(self) -> None:
-        """Send what is left, then close the socket, on the I/O pools."""
-        if self.closing is None:
-            data = self.waiting.toByteArray()
-            self.waiting.reset()
-            target: Promise[None] = Promise()  # ty: ignore[invalid-type-form]
-            self.closing = target
-            _CloseWriterTask(self.raw, self.stream, data, target).start()
+        self._conn.close()
 
     async def wait_closed(self) -> None:
-        if self.closing is not None:
-            await self.closing
+        await self._conn.wait_closed()
 
-
-class _ConnectTask(Runnable):
-    raw: Socket
-    host: str
-    port: int
-    ssl: SSLContext | None
-    target: Promise
-
-    def __init__(
-        self,
-        raw: Socket,
-        host: str,
-        port: int,
-        ssl: SSLContext | None,
-        target: Promise,
+    async def start_tls(
+        self, sslcontext: SSLContext, server_hostname: str | None = None
     ) -> None:
-        self.raw = raw
-        self.host = host
-        self.port = port
-        self.ssl = ssl
-        self.target = target
+        await self._conn.flush_all()
+        host = (
+            server_hostname if server_hostname is not None else self._conn.host
+        )
+        await self._conn.start_tls(sslcontext, host)
 
-    def run(self) -> None:
-        sock = self.raw
-        try:
-            sock.connect(InetSocketAddress(self.host, self.port))
-            if self.ssl is not None:
-                sock = self.ssl.secured(sock, self.host, self.port)  # ty: ignore[missing-attribute]
-            reader = StreamReader(BufferedInputStream(sock.getInputStream()), sock)
-            self.target.try_complete((reader, StreamWriter(sock)))
-        except Throwable as exc:
-            submit_io_close(_CloseSocket(sock))
-            self.target.try_fail(exc)
+    def get_extra_info(
+        self, name: str, default: Object | None = None
+    ) -> Object | None:
+        if name == "socket":
+            return cast(Object, self._conn.ch.socket())
+        if name == "ssl_object":
+            if self._conn.engine is not None:
+                return cast(Object, self._conn.engine)
+            return default
+        if name == "sslcontext":
+            if self._conn.ssl_ctx is not None:
+                return cast(Object, self._conn.ssl_ctx)
+            return default
+        if name == "peername":
+            sock = self._conn.ch.socket()
+            addr = sock.getInetAddress()
+            if addr is None:
+                return default
+            return cast(Object, (addr.getHostAddress(), sock.getPort()))
+        if name == "sockname":
+            sock = self._conn.ch.socket()
+            addr = sock.getLocalAddress()
+            return cast(Object, (addr.getHostAddress(), sock.getLocalPort()))
+        return default
 
 
 async def open_connection(
-    host: str, port: int, ssl: SSLContext | None = None
+    host: str,
+    port: int,
+    ssl: Object | None = None,
+    limit: int = _LIMIT,
+    server_hostname: str | None = None,
+    ttl_dns_cache: int = _DNS_DEFAULT_TTL_MS,
 ) -> tuple[StreamReader, StreamWriter]:
-    raw = Socket()
-    target: Promise[tuple[StreamReader, StreamWriter]] = Promise()  # ty: ignore[invalid-type-form]
-    target.set_cancel_hook(_CancelSocket(raw))
-    submit_io_write(_ConnectTask(raw, host, port, ssl, target))
-    return await target  # ty: ignore[invalid-await]
+    addrs = await _get_dns().resolve(host, ttl_dns_cache)
+    sel = _get_selector()
+    conn: _NioConn | None = None
+    last_err: Throwable | None = None
+    i = 0
+    n = addrs.size()
+    while i < n:
+        addr = cast(InetAddress, addrs.get(i))
+        ch = SocketChannel.open()
+        ch.configureBlocking(False)
+        cand = _NioConn(ch, sel, host, port)
+        try:
+            if not ch.connect(InetSocketAddress(addr, port)):
+                await cand.finish_connect()
+            else:
+                try:  # noqa: SIM105
+                    ch.socket().setTcpNoDelay(True)
+                except Throwable:
+                    pass
+            conn = cand
+            break
+        except Throwable as exc:
+            cand.close()
+            last_err = exc
+        i = i + 1
+    if conn is None:
+        if last_err is not None:
+            raise last_err
+        raise IOException("could not connect to " + host)
+
+    ssl_ctx = _resolve_ssl_arg(ssl)
+    if ssl_ctx is not None:
+        sni = server_hostname if server_hostname is not None else host
+        try:
+            await conn.start_tls(ssl_ctx, sni)
+        except Throwable:
+            conn.close()
+            raise
+    return (StreamReader(conn, limit), StreamWriter(conn))

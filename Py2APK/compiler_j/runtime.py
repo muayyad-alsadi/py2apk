@@ -425,7 +425,30 @@ RUNTIME_METHODS = {
     "current_task": _CURRENT_TASK,
     "io_executor": _IO_EXECUTOR,
     "submit_io": _submit_method("submit_io", "IoExecutorHolder"),
-    "submit_io_write": _submit_method("submit_io_write", "IoWriteExecutorHolder"),
-    "submit_io_close": _submit_method("submit_io_close", "IoCloseExecutorHolder"),
+    "slot_get": """.method public static slot_get(Ljava/lang/String;)Ljava/lang/Object;
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    invokestatic py2apk$Slots/get(Ljava/lang/String;)Ljava/lang/Object;
+    areturn
+.end method
+""",
+    "slot_set": """.method public static slot_set(Ljava/lang/String;Ljava/lang/Object;)V
+    .limit stack 2
+    .limit locals 2
+    aload_0
+    aload_1
+    invokestatic py2apk$Slots/set(Ljava/lang/String;Ljava/lang/Object;)V
+    return
+.end method
+""",
+    "slot_lock": """.method public static slot_lock(Ljava/lang/String;)Ljava/util/concurrent/Semaphore;
+    .limit stack 1
+    .limit locals 1
+    aload_0
+    invokestatic py2apk$Slots/lock(Ljava/lang/String;)Ljava/util/concurrent/Semaphore;
+    areturn
+.end method
+""",
 }
 """The text that replaces each method of the same name in ``py2apk.py``."""

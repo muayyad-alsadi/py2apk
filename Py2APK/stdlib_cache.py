@@ -300,17 +300,46 @@ _CONTAINER_METHODS = (
 )
 
 _TLS = "javax/net/ssl"
+_NIO = "java/nio"
+_NIO_CH = "java/nio/channels"
 _NETWORK_CLASSES = (
     ("java/lang/ArithmeticException", "java/lang/RuntimeException", 0),
     ("java/lang/Long", "java/lang/Number", 0),
+    ("java/lang/Enum", "java/lang/Object", 0),
+    ("java/lang/Error", "java/lang/Throwable", 0),
+    ("java/lang/LinkageError", "java/lang/Error", 0),
+    ("java/lang/UnsupportedOperationException", "java/lang/RuntimeException", 0),
     ("java/io/EOFException", "java/io/IOException", 0),
     ("java/net/SocketTimeoutException", "java/io/IOException", 0),
     ("java/net/ProtocolException", "java/io/IOException", 0),
     (f"{_TLS}/SSLException", "java/io/IOException", 0),
+    (f"{_TLS}/SSLHandshakeException", f"{_TLS}/SSLException", 0),
     (f"{_TLS}/SSLParameters", "java/lang/Object", 0),
+    (f"{_TLS}/SSLContext", "java/lang/Object", 0),
+    (f"{_TLS}/SSLEngine", "java/lang/Object", 0),
+    (f"{_TLS}/SSLEngineResult", "java/lang/Object", 0),
+    (f"{_TLS}/SSLEngineResult$Status", "java/lang/Enum", 0),
+    (f"{_TLS}/SSLEngineResult$HandshakeStatus", "java/lang/Enum", 0),
+    (f"{_TLS}/SSLSession", "java/lang/Object", 1),
+    (f"{_TLS}/HttpsURLConnection", "java/net/HttpURLConnection", 0),
+    (f"{_TLS}/HostnameVerifier", "java/lang/Object", 1),
     (f"{_TLS}/SSLSocket", "java/net/Socket", 0),
     (f"{_TLS}/SSLSocketFactory", "javax/net/SocketFactory", 0),
     ("javax/net/SocketFactory", "java/lang/Object", 0),
+    (f"{_NIO}/Buffer", "java/lang/Object", 0),
+    (f"{_NIO}/ByteBuffer", f"{_NIO}/Buffer", 0),
+    (f"{_NIO_CH}/Channel", "java/io/Closeable", 1),
+    (f"{_NIO_CH}/SelectableChannel", "java/lang/Object", 0),
+    (f"{_NIO_CH}/SocketChannel", f"{_NIO_CH}/SelectableChannel", 0),
+    (f"{_NIO_CH}/Selector", "java/lang/Object", 0),
+    (f"{_NIO_CH}/SelectionKey", "java/lang/Object", 0),
+    ("java/util/concurrent/ConcurrentLinkedQueue", "java/lang/Object", 0),
+    ("java/util/zip/Inflater", "java/lang/Object", 0),
+    ("java/util/zip/DataFormatException", "java/lang/Exception", 0),
+    ("java/util/zip/CRC32", "java/lang/Object", 0),
+    ("java/security/MessageDigest", "java/lang/Object", 0),
+    ("java/util/Random", "java/lang/Object", 0),
+    ("java/security/SecureRandom", "java/util/Random", 0),
 )
 _NETWORK_METHODS = (
     *_rows("java/lang/Class", "invokevirtual", f"getSimpleName(){_STRING}"),
@@ -371,6 +400,178 @@ _NETWORK_METHODS = (
         "invokevirtual",
         f"setEndpointIdentificationAlgorithm({_STRING})V",
     ),
+    *_rows(
+        f"{_TLS}/SSLContext",
+        "invokestatic",
+        f"getDefault()L{_TLS}/SSLContext;",
+    ),
+    *_rows(
+        f"{_TLS}/SSLContext",
+        "invokevirtual",
+        f"createSSLEngine({_STRING}I)L{_TLS}/SSLEngine; createSSLEngine()L{_TLS}/SSLEngine;",
+    ),
+    *_rows(
+        f"{_TLS}/SSLEngine",
+        "invokevirtual",
+        f"setUseClientMode(Z)V getSSLParameters()L{_TLS}/SSLParameters; "
+        f"setSSLParameters(L{_TLS}/SSLParameters;)V beginHandshake()V "
+        f"getHandshakeStatus()L{_TLS}/SSLEngineResult$HandshakeStatus; "
+        f"wrap(L{_NIO}/ByteBuffer;L{_NIO}/ByteBuffer;)L{_TLS}/SSLEngineResult; "
+        f"unwrap(L{_NIO}/ByteBuffer;L{_NIO}/ByteBuffer;)L{_TLS}/SSLEngineResult; "
+        f"getDelegatedTask()Ljava/lang/Runnable; getSession()L{_TLS}/SSLSession; "
+        "closeOutbound()V closeInbound()V isOutboundDone()Z isInboundDone()Z",
+    ),
+    *_rows(
+        f"{_TLS}/SSLEngineResult",
+        "invokevirtual",
+        f"getStatus()L{_TLS}/SSLEngineResult$Status; "
+        f"getHandshakeStatus()L{_TLS}/SSLEngineResult$HandshakeStatus; "
+        "bytesConsumed()I bytesProduced()I",
+    ),
+    *_rows(
+        f"{_TLS}/SSLSession",
+        "invokeinterface",
+        f"getApplicationBufferSize()I getPacketBufferSize()I "
+        f"getPeerHost(){_STRING} getPeerPort()I getProtocol(){_STRING} "
+        f"getCipherSuite(){_STRING}",
+    ),
+    *_rows(
+        f"{_TLS}/SSLHandshakeException",
+        "invokespecial",
+        f"<init>({_STRING})V",
+    ),
+    *_rows(
+        f"{_TLS}/HttpsURLConnection",
+        "invokestatic",
+        f"getDefaultHostnameVerifier()L{_TLS}/HostnameVerifier;",
+    ),
+    *_rows(
+        f"{_TLS}/HostnameVerifier",
+        "invokeinterface",
+        f"verify({_STRING}L{_TLS}/SSLSession;)Z",
+    ),
+    *_rows("java/lang/Enum", "invokevirtual", f"name(){_STRING}"),
+    *_rows(
+        f"{_NIO}/Buffer",
+        "invokevirtual",
+        f"flip()L{_NIO}/Buffer; clear()L{_NIO}/Buffer; position()I "
+        f"position(I)L{_NIO}/Buffer; limit()I limit(I)L{_NIO}/Buffer; "
+        "remaining()I hasRemaining()Z capacity()I",
+    ),
+    *_rows(
+        f"{_NIO}/ByteBuffer",
+        "invokestatic",
+        f"allocate(I)L{_NIO}/ByteBuffer; wrap([B)L{_NIO}/ByteBuffer; "
+        f"wrap([BII)L{_NIO}/ByteBuffer;",
+    ),
+    *_rows(
+        f"{_NIO}/ByteBuffer",
+        "invokevirtual",
+        f"compact()L{_NIO}/ByteBuffer; get([B)L{_NIO}/ByteBuffer; "
+        f"get([BII)L{_NIO}/ByteBuffer; put([B)L{_NIO}/ByteBuffer; "
+        f"put([BII)L{_NIO}/ByteBuffer; put(L{_NIO}/ByteBuffer;)L{_NIO}/ByteBuffer; "
+        "array()[B arrayOffset()I hasArray()Z",
+    ),
+    *_rows(
+        f"{_NIO_CH}/SelectableChannel",
+        "invokevirtual",
+        f"configureBlocking(Z)L{_NIO_CH}/SelectableChannel; "
+        f"register(L{_NIO_CH}/Selector;ILjava/lang/Object;)L{_NIO_CH}/SelectionKey; "
+        f"register(L{_NIO_CH}/Selector;I)L{_NIO_CH}/SelectionKey; "
+        "isOpen()Z close()V",
+    ),
+    *_rows(
+        f"{_NIO_CH}/SocketChannel",
+        "invokestatic",
+        f"open()L{_NIO_CH}/SocketChannel;",
+    ),
+    *_rows(
+        f"{_NIO_CH}/SocketChannel",
+        "invokevirtual",
+        f"connect(Ljava/net/SocketAddress;)Z finishConnect()Z isConnected()Z "
+        f"read(L{_NIO}/ByteBuffer;)I write(L{_NIO}/ByteBuffer;)I "
+        "socket()Ljava/net/Socket;",
+    ),
+    *_rows(
+        f"{_NIO_CH}/Selector",
+        "invokestatic",
+        f"open()L{_NIO_CH}/Selector;",
+    ),
+    *_rows(
+        f"{_NIO_CH}/Selector",
+        "invokevirtual",
+        f"select()I select(J)I selectNow()I selectedKeys()Ljava/util/Set; "
+        f"keys()Ljava/util/Set; wakeup()L{_NIO_CH}/Selector; close()V isOpen()Z",
+    ),
+    *_rows(
+        f"{_NIO_CH}/SelectionKey",
+        "invokevirtual",
+        f"isValid()Z readyOps()I interestOps()I "
+        f"interestOps(I)L{_NIO_CH}/SelectionKey; cancel()V "
+        f"attachment(){_ANY} attach({_ANY}){_ANY} "
+        f"channel()L{_NIO_CH}/SelectableChannel; "
+        "isReadable()Z isWritable()Z isConnectable()Z",
+    ),
+    *_rows(
+        "java/net/InetAddress",
+        "invokestatic",
+        f"getAllByName({_STRING})[Ljava/net/InetAddress;",
+    ),
+    *_rows(
+        "java/net/InetSocketAddress",
+        "invokespecial",
+        "<init>(Ljava/net/InetAddress;I)V",
+    ),
+    *_rows(
+        "java/net/InetSocketAddress",
+        "invokevirtual",
+        "getAddress()Ljava/net/InetAddress; getPort()I",
+    ),
+    *_rows(
+        "java/net/Socket",
+        "invokevirtual",
+        "setTcpNoDelay(Z)V shutdownOutput()V getLocalAddress()Ljava/net/InetAddress; "
+        "getLocalPort()I getInetAddress()Ljava/net/InetAddress; getPort()I",
+    ),
+    *_rows(
+        "java/util/concurrent/ConcurrentLinkedQueue",
+        "invokespecial",
+        "<init>()V",
+    ),
+    *_rows(
+        "java/util/concurrent/ConcurrentLinkedQueue",
+        "invokevirtual",
+        f"add({_ANY})Z poll(){_ANY} isEmpty()Z",
+    ),
+    *_rows(
+        "java/lang/Thread",
+        "invokespecial",
+        f"<init>(Ljava/lang/Runnable;{_STRING})V",
+    ),
+    *_rows("java/lang/Runnable", "invokeinterface", "run()V"),
+    *_rows("java/lang/Thread", "invokevirtual", "start()V"),
+    *_rows(
+        "java/lang/System",
+        "invokestatic",
+        f"getProperty({_STRING}){_STRING} getenv({_STRING}){_STRING}",
+    ),
+    *_rows("java/util/Set", "invokeinterface", "iterator()Ljava/util/Iterator; clear()V"),
+    *_rows("java/util/zip/Inflater", "invokespecial", "<init>(Z)V"),
+    *_rows(
+        "java/util/zip/Inflater",
+        "invokevirtual",
+        "setInput([BII)V inflate([BII)I needsInput()Z finished()Z end()V getRemaining()I",
+    ),
+    *_rows("java/util/zip/CRC32", "invokespecial", "<init>()V"),
+    *_rows("java/util/zip/CRC32", "invokevirtual", "update([BII)V getValue()J"),
+    *_rows(
+        "java/security/MessageDigest",
+        "invokestatic",
+        f"getInstance({_STRING})Ljava/security/MessageDigest;",
+    ),
+    *_rows("java/security/MessageDigest", "invokevirtual", "digest([B)[B"),
+    *_rows("java/security/SecureRandom", "invokespecial", "<init>()V"),
+    *_rows("java/security/SecureRandom", "invokevirtual", "nextBytes([B)V"),
 )
 
 _RUNTIME_CLASSES = (
@@ -467,6 +668,9 @@ _RUNTIME_FIELDS = (
     ("java/net/Proxy$Type", "HTTP", "Ljava/net/Proxy$Type;", 1),
     ("java/net/CookiePolicy", "ACCEPT_ORIGINAL_SERVER", "Ljava/net/CookiePolicy;", 1),
     ("java/net/CookiePolicy", "ACCEPT_ALL", "Ljava/net/CookiePolicy;", 1),
+    (f"{_NIO_CH}/SelectionKey", "OP_READ", "I", 1),
+    (f"{_NIO_CH}/SelectionKey", "OP_WRITE", "I", 1),
+    (f"{_NIO_CH}/SelectionKey", "OP_CONNECT", "I", 1),
     *_RUNTIME_REGEX_FIELDS,
 )
 

@@ -40,7 +40,7 @@ from py2apk import (
     is_array,
     is_list,
     is_tuple,
-    submit_io_close,
+    submit_io,
     text,
 )
 from requests.exceptions import (
@@ -875,7 +875,7 @@ class _ConnectionCancel(Runnable):
         finally:
             self.guard.release()
         if target is not None:
-            submit_io_close(_Disconnect(target))
+            submit_io(_Disconnect(target))
 
 
 def _stop_if_cancelled(canceller: _ConnectionCancel | None) -> None:

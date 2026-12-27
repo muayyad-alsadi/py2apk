@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -12,6 +13,7 @@ import time
 import unittest
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager, redirect_stdout
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier, BrokenBarrierError, Lock, Thread
@@ -252,12 +254,96 @@ def _assemble_project(root: Path, jasmin_jar: Path, java_bin: str) -> Path:
     return classes
 
 
+@dataclass(frozen=True)
+class _TlsCert:
+    cert_pem: Path
+    key_pem: Path
+    truststore: Path
+    password: str
+    jvm_args: tuple[str, ...]
+
+
+@contextmanager
+def _temp_tls_cert(
+    cn: str = "localhost",
+    san: str = "DNS:localhost,IP:127.0.0.1",
+) -> Generator[_TlsCert]:
+    """Generate a temporary self-signed certificate and PKCS12 truststore."""
+    openssl_bin = shutil.which("openssl")
+    keytool_bin = shutil.which("keytool")
+    if openssl_bin is None or keytool_bin is None:
+        raise unittest.SkipTest("openssl or keytool not available")
+    password = secrets.token_hex(12)
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        cert_pem = root / "cert.pem"
+        key_pem = root / "key.pem"
+        truststore = root / "truststore.p12"
+        subprocess.run(  # noqa: S603
+            [
+                openssl_bin,
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-keyout",
+                str(key_pem),
+                "-out",
+                str(cert_pem),
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                f"/CN={cn}",
+                "-addext",
+                f"subjectAltName={san}",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(  # noqa: S603
+            [
+                keytool_bin,
+                "-importcert",
+                "-noprompt",
+                "-trustcacerts",
+                "-alias",
+                "py2apk-test-ca",
+                "-file",
+                str(cert_pem),
+                "-keystore",
+                str(truststore),
+                "-storetype",
+                "PKCS12",
+                "-storepass",
+                password,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        jvm_args = (
+            f"-Djavax.net.ssl.trustStore={truststore}",
+            f"-Djavax.net.ssl.trustStorePassword={password}",
+            "-Djavax.net.ssl.trustStoreType=PKCS12",
+        )
+        yield _TlsCert(
+            cert_pem=cert_pem,
+            key_pem=key_pem,
+            truststore=truststore,
+            password=password,
+            jvm_args=jvm_args,
+        )
+
+
 def _run_jvm_case(
     test: unittest.TestCase,
     source: str | dict[str, str],
     expected: list[str],
     *,
     timeout: int = 20,
+    jvm_args: tuple[str, ...] = (),
 ) -> None:
     """Run ``Main.py``, or a project given as a dict of paths and sources."""
     tools = _find_jvm_tools()
@@ -267,7 +353,9 @@ def _run_jvm_case(
     files = {"Main.py": source} if isinstance(source, str) else source
     with tempfile.TemporaryDirectory() as temporary:
         classes = _compile_and_assemble(Path(temporary), files, jasmin_jar, java_bin)
-        result = _run_verified_class(java_bin, classes, "Main", timeout=timeout)
+        result = _run_verified_class(
+            java_bin, classes, "Main", timeout=timeout, jvm_args=jvm_args
+        )
         test.assertEqual(result.stderr, "")
         test.assertEqual(result.stdout.splitlines(), expected)
 
@@ -434,6 +522,7 @@ def _alias_catalog(database: Path) -> None:
         ("java/lang/StringBuilder", "append", "D", builder, 0, "invokevirtual"),
         ("java/lang/StringBuilder", "toString", "", string, 0, "invokevirtual"),
         ("java/lang/AutoCloseable", "close", "", "V", 0, "invokeinterface"),
+        ("java/io/IOException", "<init>", string, "V", 0, "invokespecial"),
         ("java/lang/Integer", "parseInt", string, "I", 1, "invokestatic"),
         ("java/lang/Integer", "valueOf", "I", "Ljava/lang/Integer;", 1, "invokestatic"),
         ("java/lang/Float", "valueOf", "F", "Ljava/lang/Float;", 1, "invokestatic"),

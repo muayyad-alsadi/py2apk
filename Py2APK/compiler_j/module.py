@@ -490,6 +490,7 @@ class _ModuleBaseMixin(_CompilerBase):
                 ("py2apk$TimerFactory.j", _TIMER_FACTORY_JASMIN),
                 ("py2apk$TimerHolder.j", _TIMER_HOLDER_JASMIN),
                 ("py2apk$Suspend.j", _SUSPEND_MARK_JASMIN),
+                ("py2apk$Slots.j", _SLOTS_JASMIN),
                 (
                     "AsyncIterator.j",
                     _async_interface_class("AsyncIterator", "__anext__()Lpy2apk/Promise;"),
@@ -2657,9 +2658,6 @@ ASYNC_POOL_STACK_BYTES = 8 * 1024 * 1024
 IO_POOL_READY = 4
 IO_POOL_MAX = 64
 IO_POOL_IDLE_MS = 60000
-IO_SMALL_POOL_READY = 1
-IO_WRITE_POOL_MAX = 16
-IO_CLOSE_POOL_MAX = 4
 
 _POOL_THREAD_JASMIN = """.source py2apk.py
 .class public py2apk$PoolThread
@@ -3194,27 +3192,80 @@ def _io_pool_classes(
     return (f"{factory}.j", factory_text), (f"{holder}.j", holder_text)
 
 
-# A blocked read keeps its thread. So writes and closes, which can end that
-# read, have threads of their own.
+# Blocking calls (to_thread, DNS lookups) run on this pool.
 _IO_POOL_CLASSES = (
     *_io_pool_classes(
         "Io", "asyncio-io-", "py2apk.io", IO_POOL_READY, IO_POOL_MAX
     ),
-    *_io_pool_classes(
-        "IoWrite",
-        "asyncio-write-",
-        "py2apk.io_write",
-        IO_SMALL_POOL_READY,
-        IO_WRITE_POOL_MAX,
-    ),
-    *_io_pool_classes(
-        "IoClose",
-        "asyncio-close-",
-        "py2apk.io_close",
-        IO_SMALL_POOL_READY,
-        IO_CLOSE_POOL_MAX,
-    ),
 )
+
+_SLOTS_JASMIN = """.source py2apk.py
+.class public py2apk$Slots
+.super java/lang/Object
+
+.field private static final "VALUES" Ljava/util/HashMap;
+.field private static final "LOCKS" Ljava/util/HashMap;
+
+.method static <clinit>()V
+    .limit stack 2
+    .limit locals 0
+    new java/util/HashMap
+    dup
+    invokespecial java/util/HashMap/<init>()V
+    putstatic py2apk$Slots/VALUES Ljava/util/HashMap;
+    new java/util/HashMap
+    dup
+    invokespecial java/util/HashMap/<init>()V
+    putstatic py2apk$Slots/LOCKS Ljava/util/HashMap;
+    return
+.end method
+
+.method public static synchronized get(Ljava/lang/String;)Ljava/lang/Object;
+    .limit stack 2
+    .limit locals 1
+    getstatic py2apk$Slots/VALUES Ljava/util/HashMap;
+    aload_0
+    invokevirtual java/util/HashMap/get(Ljava/lang/Object;)Ljava/lang/Object;
+    areturn
+.end method
+
+.method public static synchronized set(Ljava/lang/String;Ljava/lang/Object;)V
+    .limit stack 3
+    .limit locals 2
+    getstatic py2apk$Slots/VALUES Ljava/util/HashMap;
+    aload_0
+    aload_1
+    invokevirtual java/util/HashMap/put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    pop
+    return
+.end method
+
+.method public static synchronized lock(Ljava/lang/String;)Ljava/util/concurrent/Semaphore;
+    .limit stack 4
+    .limit locals 2
+    getstatic py2apk$Slots/LOCKS Ljava/util/HashMap;
+    aload_0
+    invokevirtual java/util/HashMap/get(Ljava/lang/Object;)Ljava/lang/Object;
+    checkcast java/util/concurrent/Semaphore
+    astore_1
+    aload_1
+    ifnonnull done
+    new java/util/concurrent/Semaphore
+    dup
+    iconst_1
+    iconst_1
+    invokespecial java/util/concurrent/Semaphore/<init>(IZ)V
+    astore_1
+    getstatic py2apk$Slots/LOCKS Ljava/util/HashMap;
+    aload_0
+    aload_1
+    invokevirtual java/util/HashMap/put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    pop
+done:
+    aload_1
+    areturn
+.end method
+"""
 
 _ERROR_REF_JASMIN = """.source py2apk.py
 .class public py2apk$ErrorRef

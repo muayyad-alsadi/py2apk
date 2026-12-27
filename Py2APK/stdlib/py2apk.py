@@ -3575,14 +3575,16 @@ def submit_io(task: Runnable) -> None:
     io_executor().execute(task)
 
 
-def submit_io_write(task: Runnable) -> None:
-    """Run a connect, a write, or a drain. A blocked read cannot stop it."""
-    io_executor().execute(task)
+def slot_get(key: str) -> Object | None:
+    return cast(Object, None)
 
 
-def submit_io_close(task: Runnable) -> None:
-    """Close a socket or a connection. Blocked reads and writes cannot stop it."""
-    io_executor().execute(task)
+def slot_set(key: str, value: Object | None) -> None:
+    return
+
+
+def slot_lock(key: str) -> Semaphore:
+    return Semaphore(1, True)
 
 
 def cancel_if_promise(item: Object) -> None:

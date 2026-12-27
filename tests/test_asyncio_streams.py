@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import socketserver
+import ssl
 import threading
 import unittest
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from _compile_helpers import _run_jvm_case
+from _compile_helpers import _run_jvm_case, _temp_tls_cert
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -107,6 +109,190 @@ def main(args: list[str]) -> None:
                 self,
                 source,
                 ["b'xaaab|'", "b'a:::b'", "b'::'", "65538", "limit 65537", "65539", "closed"],
+            )
+
+    def test_tls_open_connection_wrong_hostname_and_start_tls(self) -> None:
+        with _temp_tls_cert() as cert:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(str(cert.cert_pem), str(cert.key_pem))
+
+            class _TlsEcho(socketserver.StreamRequestHandler):
+                def handle(self) -> None:
+                    try:
+                        tls_sock = ctx.wrap_socket(
+                            self.connection, server_side=True
+                        )
+                    except ssl.SSLError:
+                        return
+                    try:
+                        data = tls_sock.recv(1024)
+                        if data:
+                            tls_sock.sendall(b"TLS:" + data)
+                    finally:
+                        tls_sock.close()
+
+            class _StartTlsEcho(socketserver.StreamRequestHandler):
+                def handle(self) -> None:
+                    line = self.rfile.readline()
+                    if line == b"STARTTLS\n":
+                        self.wfile.write(b"OK\n")
+                        self.wfile.flush()
+                        tls_sock = ctx.wrap_socket(
+                            self.connection, server_side=True
+                        )
+                        try:
+                            data = tls_sock.recv(1024)
+                            if data:
+                                tls_sock.sendall(b"UPGRADED:" + data)
+                        finally:
+                            tls_sock.close()
+
+            with _tcp_server(_TlsEcho) as tls_port, _tcp_server(_StartTlsEcho) as up_port:
+                source = f'''\
+import asyncio
+import ssl
+
+
+async def go() -> None:
+    sctx = ssl.create_default_context()
+    r, w = await asyncio.open_connection("localhost", {tls_port}, ssl=sctx)
+    w.write(b"hello\\n")
+    await w.drain()
+    print((await r.readline()).decode("utf-8").strip())
+    print("can_eof_tls", w.can_write_eof())
+    print("has_ssl_obj", w.get_extra_info("ssl_object") is not None)
+    w.close()
+    await w.wait_closed()
+
+    rejected = False
+    try:
+        r2, w2 = await asyncio.open_connection(
+            "127.0.0.1", {tls_port}, ssl=sctx, server_hostname="wrong.example"
+        )
+        w2.close()
+    except Exception:
+        rejected = True
+    print("wrong_host_rejected", rejected)
+
+    r3, w3 = await asyncio.open_connection("127.0.0.1", {up_port})
+    w3.write(b"STARTTLS\\n")
+    await w3.drain()
+    print((await r3.readline()).decode("utf-8").strip())
+    await w3.start_tls(sctx, server_hostname="localhost")
+    w3.write(b"secret\\n")
+    await w3.drain()
+    print((await r3.readline()).decode("utf-8").strip())
+    w3.close()
+    await w3.wait_closed()
+
+
+def main(args: list[str]) -> None:
+    asyncio.run(go())
+'''
+                _run_jvm_case(
+                    self,
+                    source,
+                    [
+                        "TLS:hello",
+                        "can_eof_tls False",
+                        "has_ssl_obj True",
+                        "wrong_host_rejected True",
+                        "OK",
+                        "UPGRADED:secret",
+                    ],
+                    jvm_args=cert.jvm_args,
+                )
+
+    def test_stream_parity_aiter_writelines_write_eof_and_weather_builtin(
+        self,
+    ) -> None:
+        class _Lines(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                data = self.rfile.read()
+                self.wfile.write(data)
+                self.wfile.flush()
+
+        with _tcp_server(_Lines) as port:
+            source = f'''\
+import asyncio
+
+
+async def go() -> None:
+    r, w = await asyncio.open_connection("127.0.0.1", {port})
+    print("can_eof", w.can_write_eof())
+    print("closing_before", w.is_closing())
+    w.writelines([b"one\\n", b"two\\n"])
+    w.write_eof()
+    lines: list[str] = []
+    async for line in r:
+        lines.append(line.decode("utf-8").strip())
+    print("lines", ",".join(lines))
+    print("at_eof", r.at_eof())
+    print("has_peer", w.get_extra_info("peername") is not None)
+    w.close()
+    print("closing_after", w.is_closing())
+    await w.wait_closed()
+
+
+def main(args: list[str]) -> None:
+    asyncio.run(go())
+'''
+            _run_jvm_case(
+                self,
+                source,
+                [
+                    "can_eof True",
+                    "closing_before False",
+                    "lines one,two",
+                    "at_eof True",
+                    "has_peer True",
+                    "closing_after True",
+                ],
+            )
+
+        # Verify templates/weather_builtin http_client.py compiles and works unchanged.
+        weather_src = (
+            Path(__file__).resolve().parents[1]
+            / "templates"
+            / "weather_builtin"
+            / "src"
+            / "__PACKAGE__"
+            / "http_client.py"
+        ).read_text(encoding="utf-8")
+
+        class _JsonHttp(socketserver.StreamRequestHandler):
+            def handle(self) -> None:
+                while True:
+                    line = self.rfile.readline()
+                    if not line or line == b"\r\n":
+                        break
+                body = b'{"temp": 21}'
+                self.wfile.write(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                    + body
+                )
+                self.wfile.flush()
+
+        with _tcp_server(_JsonHttp) as http_port:
+            main_src = f'''\
+import asyncio
+import http_client
+
+
+async def go() -> None:
+    data = await http_client.fetch_json("http://127.0.0.1:{http_port}/weather")
+    print("temp", data["temp"])
+
+
+def main(args: list[str]) -> None:
+    asyncio.run(go())
+'''
+            _run_jvm_case(
+                self,
+                {"Main.py": main_src, "http_client.py": weather_src},
+                ["temp 21"],
             )
 
 
