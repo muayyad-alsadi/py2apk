@@ -131,9 +131,13 @@ def has_own_yield(roots: Iterable[ast.AST]) -> bool:
     return any(isinstance(node, ast.Yield | ast.YieldFrom) for node in own_nodes(roots))
 
 
-def has_own_await(*roots: ast.AST) -> bool:
-    """Return whether the scope itself has an ``await`` that no pass lowered."""
-    return any(type(node) is ast.Await for node in own_nodes(roots))
+def has_own_await(*roots: ast.AST, lowered: bool = False) -> bool:
+    """Return whether the scope itself has an ``await``.
+
+    With ``lowered``, the nodes that a pass makes from an ``await`` count too.
+    """
+    found = (node for node in own_nodes(roots) if isinstance(node, ast.Await))
+    return any(lowered or type(node) is ast.Await for node in found)
 
 
 def arg_names(args: ast.arguments) -> list[str]:

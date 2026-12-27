@@ -17,10 +17,23 @@ indexer also calls `normalize_signatures` before `infer_types`.
 `Py2APK/compiler_j/passes/__init__.py`.
 
 A processor for a builtin such as `print` must first ask if the program
-gave that name a new meaning. `is_builtin_shadowed(name, ctx)` and
-`is_bound_locally(name, ctx)` in `Py2APK/compiler_j/passes/scope.py`
-answer this. They know all binding forms of Python. Do not write a new
+gave that name a new meaning. `is_builtin_call(node, ctx, "print")` in
+`Py2APK/compiler_j/passes/scope.py` answers this. Do not write a new
 scope check in a processor.
+
+Three leaf modules hold the rules that more than one part of the compiler
+needs. Add a new rule there, and not in the module that uses it.
+
+| Module | Question | Main interface |
+| :--- | :--- | :--- |
+| `scopes.py` | Which names does this function own? | `scope_names`, `function_names`, `own_nodes` |
+| `list_changes.py` | Does this syntax change or fill a list? | `changed_lists`, `added_items` |
+| `methods.py` | What does this builtin or method return? | `BUILTIN_RESULTS`, `method_result` |
+
+All three are in `Py2APK/compiler_j`. `tests/test_scopes.py` compares
+`scopes.py` with the `symtable` module of Python. Pass 1 and the Jasmin
+writer both read the method tables in `methods.py`. When you add a method
+there, a function that returns it needs no return annotation.
 
 ## How a processor works
 
@@ -127,8 +140,9 @@ Attached facts:
   mutated.
 - `list_subscript_stores`: subscript targets storing list locals (used to
   reject growing a list after storing it in a fixed-array slot).
-- `param_facts`: per-parameter list usage (`ParamListFacts`) used by
-  fixed-point `$grown[T]` parameter promotion in `infer.py`.
+- `param_passes`: the calls that get a parameter as an argument. The
+  writer reads it to reject a Java array when the called function changes
+  that list.
 
 `passes/calls.py` also holds `iter_builtin` (lowering `iter(x)` and
 `iter(callable, sentinel)`), `pow_call` (`pow(a, b)` to `a ** b`),

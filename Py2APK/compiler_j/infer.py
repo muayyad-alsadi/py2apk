@@ -20,13 +20,19 @@ from Py2APK.compiler_j.ast_util import _ERRORS, _Function
 from Py2APK.compiler_j.generic import (
     GROWN_LIST,
     _is_empty_container,
+    _is_tuple,
     is_constant_value,
 )
 from Py2APK.compiler_j.list_changes import added_items
+from Py2APK.compiler_j.methods import BUILTIN_RESULTS, method_result
 from Py2APK.compiler_j.scopes import function_names, own_nodes, scope_names
-from Py2APK.compiler_j.types import ORDER_METHODS, _fits_int, _NodeError
-
-"""The method names that change the size or the order of a list."""
+from Py2APK.compiler_j.types import (
+    _STRING,
+    _STRING_ARRAY,
+    ORDER_METHODS,
+    _fits_int,
+    _NodeError,
+)
 
 
 class InferredField(ast.AnnAssign):
@@ -42,32 +48,10 @@ _LITERALS: tuple[tuple[type, str], ...] = (
     (str, "str"),
     (bytes, "bytes"),
 )
-_BUILTIN_RESULTS = {
-    "str": "str",
-    "int": "int",
-    "float": "float",
-    "bool": "bool",
-    "len": "int",
-    "chr": "str",
-    "ord": "int",
-    "format": "str",
-}
+_NAMES = {"Z": "bool", "I": "int", "F": "float", _STRING: "str", "[B": "bytes"}
+"""The Python name of each result in ``methods.py`` that is not a container."""
 _NUMBERS = ("int", "long", "float")
 _SET_NAMES = ("set", "frozenset")
-_STR_RESULTS = frozenset(
-    {
-        "lower",
-        "upper",
-        "strip",
-        "lstrip",
-        "rstrip",
-        "replace",
-        "join",
-        "title",
-        "format",
-        "format_map",
-    }
-)
 
 
 @dataclass
@@ -254,19 +238,55 @@ class _Reader:
             return None
         return self._iter_call_element(node) if node.func.attr == "keys" else None
 
-    def _set_call(self, node: ast.Call, func: ast.Attribute) -> ast.expr | None:
-        """Return the type of ``s.pop()``, ``s.isdisjoint(x)``, or ``d.popitem()``."""
-        receiver = self.type_of(func.value)
-        item = _set_parts(receiver)
-        known = item is not None or self._keys_item(func.value) is not None
-        if func.attr == "isdisjoint" and known:
-            return _named("bool", node)
-        if func.attr == "pop" and not node.args:
-            return item
-        pair = _dict_parts(receiver)
-        if func.attr != "popitem" or pair is None:
+    def _container_call(self, node: ast.Call, func: ast.Attribute) -> ast.expr | None:
+        """Return the type of a method of ``str``, ``list``, ``dict``, or ``set``."""
+        count = len(node.args) + len(node.keywords)
+        if any(isinstance(item, ast.Starred) for item in node.args):
             return None
-        return Py2APK.compiler_j.ast_util._subscript("tuple", list(pair), node)
+        if self._keys_item(func.value) is not None:
+            found = method_result("keys", func.attr, count)
+            return _named(_NAMES[found], node) if found in _NAMES else None
+        receiver = self.type_of(func.value)
+        if receiver is None:
+            return None
+        parts = _subscript_parts(receiver)
+        kind, items = parts or (Py2APK.compiler_j.ast_util._text(receiver), [])
+        found = method_result(kind, func.attr, count)
+        if found in _NAMES:
+            return _named(_NAMES[found], node)
+        if found == _STRING_ARRAY:
+            text = _named("str", node)
+            if not _is_tuple(found):
+                return Py2APK.compiler_j.ast_util._subscript("list", [text], node)
+            rest = ast.copy_location(ast.Constant(...), node)
+            return Py2APK.compiler_j.ast_util._subscript("tuple", [text, rest], node)
+        if len(items) != (2 if kind == "dict" else 1):
+            return None
+        return self._result_of_items(found, receiver, items, node)
+
+    def _result_of_items(
+        self, found: str, receiver: ast.expr, items: list[ast.expr], node: ast.Call
+    ) -> ast.expr | None:
+        """Return the type for a result letter of ``methods.py``."""
+        if found in {"x", "v"}:
+            return items[-1]
+        if found == "?":
+            return _optional(items[-1])
+        if found == "pair":
+            return Py2APK.compiler_j.ast_util._subscript("tuple", items, node)
+        if found == "d":
+            empty = _is_empty_container(node.args[1])
+            return items[-1] if empty else _join(items[-1], self.type_of(node.args[1]))
+        if found == "c":
+            grown = _subscript_parts(receiver) == (GROWN_LIST, items)
+            return Py2APK.compiler_j.ast_util._subscript("list", items, node) if grown else receiver
+        if found != "u":
+            return None
+        other = self.iter_element_type(node.args[0])
+        if other is None:
+            return None
+        same = Py2APK.compiler_j.ast_util._text(other) == Py2APK.compiler_j.ast_util._text(items[0])
+        return receiver if same else None
 
     def _same(self, node: ast.BinOp) -> ast.expr | None:
         left, right = self.type_of(node.left), self.type_of(node.right)
@@ -469,42 +489,12 @@ class _Reader:
             return self.type_of(node.args[0])
         if self._is_module_class(func):
             return func
-        found = self._set_call(node, func)
-        if found is not None:
-            return found
         receiver = self.type_of(func.value)
-        if receiver is None:
-            return None
-        methods = self.known.class_methods.get(Py2APK.compiler_j.ast_util._text(receiver))
-        if methods is not None:
-            return methods.get(func.attr)
-        if Py2APK.compiler_j.ast_util._text(receiver) == "str":
-            if func.attr in _STR_RESULTS:
-                return _named("str", node)
-            if func.attr == "split":
-                return Py2APK.compiler_j.ast_util._subscript("list", [_named("str", node)], node)
-            return None
-        parts = _subscript_parts(receiver)
-        if parts is not None and parts[0] == "dict" and len(parts[1]) == 2:
-            val = parts[1][1]
-            if func.attr == "get":
-                if len(node.args) >= 2:
-                    return _join(val, self.type_of(node.args[1]))
-                if len(node.args) == 1:
-                    return _optional(val)
-            if func.attr == "pop":
-                if len(node.args) >= 2:
-                    return _join(val, self.type_of(node.args[1]))
-                if len(node.args) == 1:
-                    return val
-        if (
-            parts is not None
-            and parts[0] in {"list", GROWN_LIST}
-            and len(parts[1]) == 1
-            and func.attr == "pop"
-        ):
-            return parts[1][0]
-        return None
+        if receiver is not None:
+            methods = self.known.class_methods.get(Py2APK.compiler_j.ast_util._text(receiver))
+            if methods is not None:
+                return methods.get(func.attr)
+        return self._container_call(node, func)
 
     def _is_module_class(self, node: ast.Attribute) -> bool:
         """Return whether ``node`` is ``module.Name``, with the name of a class."""
@@ -521,9 +511,9 @@ class _Reader:
                 return self.known.returns[target.id]
             if target.id in self.known.classes:
                 return _named(target.id, target)
-            result = _BUILTIN_RESULTS.get(target.id)
+            result = BUILTIN_RESULTS.get(target.id)
             if result is not None and self._is_builtin(target.id):
-                return _named(result, target)
+                return _named(_NAMES[result], target)
         elif (
             isinstance(target, ast.Attribute)
             and isinstance(target.value, ast.Name)
@@ -542,57 +532,71 @@ class _Reader:
 
     def _call_builtin_or_name(self, node: ast.Call, func: ast.Name) -> ast.expr | None:
         name = func.id
-        if not self._is_builtin(name):
+        if not self._is_builtin(name) or name in BUILTIN_RESULTS:
             return self._called_name(func)
-        if (
-            name == "next"
-            and 1 <= len(node.args) <= 2
-            and not node.keywords
-            and not any(isinstance(arg, ast.Starred) for arg in node.args)
-        ):
-            elem = self.iter_element_type(node.args[0])
-            if len(node.args) == 2:
-                return _join(elem, self.type_of(node.args[1]))
-            return elem
-        if (
-            name == "iter"
-            and 1 <= len(node.args) <= 2
-            and not node.keywords
-            and not any(isinstance(arg, ast.Starred) for arg in node.args)
-        ):
-            if len(node.args) == 1:
-                elem = self.iter_element_type(node.args[0])
-                return None if elem is None else Py2APK.compiler_j.ast_util._subscript("Iterator", [elem], node)
-            elem = self._callable_return_type(node.args[0])
-            if elem is None:
-                elem = self.type_of(node.args[1])
-            return None if elem is None else Py2APK.compiler_j.ast_util._subscript("Iterator", [elem], node)
         if name in {"max", "min"} and node.args:
-            if len(node.args) == 1:
-                elem = self.iter_element_type(node.args[0])
-                default = next(
-                    (kw.value for kw in node.keywords if kw.arg == "default"), None
-                )
-                return elem if default is None else _join(elem, self.type_of(default))
-            return _join_all([self.type_of(arg) for arg in node.args])
-        if name in {"sorted", "list"} and len(node.args) == 1:
+            return self._extreme_result(node)
+        if name in {"sorted", "list", "tuple", *_SET_NAMES} and len(node.args) == 1:
+            return self._collection_result(node, name)
+        count = len(node.args)
+        starred = any(isinstance(arg, ast.Starred) for arg in node.args)
+        if name in {"next", "iter"} and (node.keywords or starred):
+            return None
+        if name in {"next", "sum"} and 1 <= count <= 2:
             elem = self.iter_element_type(node.args[0])
-            return None if elem is None else Py2APK.compiler_j.ast_util._subscript("list", [elem], node)
-        if name in _SET_NAMES and len(node.args) == 1:
-            elem = self.iter_element_type(node.args[0])
-            return None if elem is None else Py2APK.compiler_j.ast_util._subscript(name, [elem], node)
-        if name == "sum" and 1 <= len(node.args) <= 2:
-            elem = self.iter_element_type(node.args[0])
-            if len(node.args) == 2:
-                return _join(elem, self.type_of(node.args[1]))
-            return elem
-        if name == "abs" and len(node.args) == 1:
+            return elem if count == 1 else _join(elem, self.type_of(node.args[1]))
+        if name == "iter" and 1 <= count <= 2:
+            return self._iter_result(node)
+        if name in {"divmod", "round"} and 1 <= count <= 2:
+            return self._rounded_result(node, name)
+        if name == "abs" and count == 1:
             return self.type_of(node.args[0])
-        if name == "pow" and len(node.args) == 3:
+        if name == "pow" and count == 3:
             return self.type_of(node.args[2])
-        if name in {"any", "all", "isinstance", "callable"}:
-            return _named("bool", node)
-        return self._called_name(func)
+        return None
+
+    def _iter_result(self, node: ast.Call) -> ast.expr | None:
+        """Return the type of ``iter(xs)`` or ``iter(call, stop)``."""
+        first = node.args[0]
+        if len(node.args) == 1:
+            elem = self.iter_element_type(first)
+        else:
+            elem = self._callable_return_type(first) or self.type_of(node.args[1])
+        return None if elem is None else Py2APK.compiler_j.ast_util._subscript("Iterator", [elem], node)
+
+    def _extreme_result(self, node: ast.Call) -> ast.expr | None:
+        """Return the type of ``min(...)`` or ``max(...)``."""
+        if len(node.args) > 1:
+            return _join_all([self.type_of(arg) for arg in node.args])
+        elem = self.iter_element_type(node.args[0])
+        default = next((kw.value for kw in node.keywords if kw.arg == "default"), None)
+        return elem if default is None else _join(elem, self.type_of(default))
+
+    def _collection_result(self, node: ast.Call, name: str) -> ast.expr | None:
+        """Return the type of ``list(xs)``, ``sorted(xs)``, ``tuple(xs)``, or a set."""
+        elem = self.iter_element_type(node.args[0])
+        if elem is None:
+            return None
+        if name == "tuple":
+            rest = ast.copy_location(ast.Constant(...), node)
+            return Py2APK.compiler_j.ast_util._subscript(name, [elem, rest], node)
+        kind = "list" if name == "sorted" else name
+        return Py2APK.compiler_j.ast_util._subscript(kind, [elem], node)
+
+    def _rounded_result(self, node: ast.Call, name: str) -> ast.expr | None:
+        """Return the type of ``round(x)``, ``round(x, digits)``, or ``divmod(a, b)``."""
+        first = self.type_of(node.args[0])
+        kind = "" if first is None else Py2APK.compiler_j.ast_util._text(first)
+        if kind not in {*_NUMBERS, "double", "bool"} or node.keywords:
+            return None
+        if name == "round" and len(node.args) == 1:
+            return _named("long" if kind == "long" else "int", node)
+        if name == "round":
+            return _named("double" if kind == "double" else "float", node)
+        both = _join_all([self.type_of(arg) for arg in node.args])
+        if both is None or len(node.args) != 2 or kind == "bool":
+            return None
+        return Py2APK.compiler_j.ast_util._subscript("tuple", [both, both], node)
 
     def _called_name(self, func: ast.Name) -> ast.expr | None:
         if func.id in self.known.classes:
@@ -601,8 +605,8 @@ class _Reader:
             return self.known.returns[func.id]
         if not self._is_builtin(func.id):
             return None
-        result = _BUILTIN_RESULTS.get(func.id)
-        return None if result is None else _named(result, func)
+        result = BUILTIN_RESULTS.get(func.id)
+        return None if result is None else _named(_NAMES[result], func)
 
 
 def _is_empty_dict(node: ast.expr) -> bool:

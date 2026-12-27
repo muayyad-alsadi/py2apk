@@ -22,6 +22,7 @@ from Py2APK.compiler_j.generic import (
     _items_of,
     _tuple_items,
 )
+from Py2APK.compiler_j.methods import BUILTIN_RESULTS
 from Py2APK.compiler_j.types import (
     _BOX_METHODS,
     _JSON_DUMPS,
@@ -1283,7 +1284,7 @@ def _type_builtin_op(
         _check_printed(compiler, node, types)
         return "V"
     if name == "chr" and len(types) == 1 and types[0] == "I":
-        return _STRING
+        return BUILTIN_RESULTS[name]
     if (
         name == "range"
         and 1 <= len(types) <= 3
@@ -1294,9 +1295,9 @@ def _type_builtin_op(
     if name in _PARSE_METHODS and len(types) == 1:
         return _type_parse_builtin(compiler, node, name, types)
     if name == "int" and types == (_STRING, "I"):
-        return "I"
+        return BUILTIN_RESULTS[name]
     if name == "len" and len(types) == 1 and compiler._len_accepted(types[0]):
-        return "I"
+        return BUILTIN_RESULTS[name]
     return _type_math_builtin(compiler, node, name, types)
 
 

@@ -12,7 +12,7 @@ from Py2APK.compiler_j.generators import (
     _SUPPRESS,
 )
 from Py2APK.compiler_j.generic import _OBJECT
-from Py2APK.compiler_j.scopes import own_nodes
+from Py2APK.compiler_j.scopes import has_own_await
 from Py2APK.compiler_j.types import (
     _EXIT_ARG,
     _descriptor,
@@ -31,10 +31,6 @@ def _expand_catch(catch_type: str) -> list[str]:
     if catch_type == _LOOKUP_ERROR:
         return [catch_type, _INDEX_ERROR]
     return [catch_type]
-
-
-def _stmts_have_await(stmts: list[ast.stmt]) -> bool:
-    return any(isinstance(node, ast.Await) for node in own_nodes(stmts))
 
 
 def _proved_after(statement: ast.stmt) -> ast.expr | None:
@@ -297,7 +293,7 @@ class _ExceptionsMixin(_CompilerBase):
                 owner == "java/util/concurrent/locks/Lock"
                 or self._related(owner, "java/util/concurrent/locks/Lock", set())
             )
-            and _stmts_have_await(body)
+            and has_own_await(*body, lowered=True)
         ):
             raise self.error(
                 item.context_expr,
