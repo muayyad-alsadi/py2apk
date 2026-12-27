@@ -10,6 +10,22 @@ pages = await asyncio.gather(*(fetch(url) for url in urls))
 # 100 open connections, one select thread, not more than 16 pool threads
 ```
 
+## What Success Means
+
+The number of threads is small, and stays the same when the number of open
+connections grows. A usual screen of 20 items opens 100 images at one time.
+The reason and the numbers of now are in "The objective: few threads, many
+connections" in [docs/asyncio-threads.md](../../docs/asyncio-threads.md).
+
+| Open connections | Threads now | Threads after this goal |
+|---|---|---|
+| 20 | 37 | not more than 22 |
+| 100 | 81, and only 64 are open | the same as for 20 |
+| 500 | 81, and only 64 are open | the same as for 20 |
+
+22 is: 16 pool, 4 ready I/O threads, one timer, and one `select`. The
+microseconds of one `await` are not a measure of this goal.
+
 The order of the work:
 
 1. `asyncio.open_connection` on the `Selector`, with TLS. Then

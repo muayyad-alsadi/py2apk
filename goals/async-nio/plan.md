@@ -8,9 +8,12 @@ Read [facts.md](facts.md) first. Start when `async-suspend` and
 - [ ] Run `sila prime` and record the time. Run `sila recall` for
       `Selector`, `SSLEngine`, and `HttpEngine`. Record each query and its
       match count.
-- [ ] Measure 16, 64, and 200 requests with the I/O pool of
-      `async-suspend`, on the emulator, with time, threads, and memory.
-      Write the numbers in `evidence.md`. They are the base for Phase 4.
+- [ ] Measure 1, 20, 100, and 500 requests with the I/O pool of
+      `async-suspend`, on the emulator. For each: connections open at one
+      time (counted by the server), threads by name, memory, and the time
+      from the first to the last reply. Use the method in "How to measure
+      it" in `docs/asyncio-threads.md`. The JVM numbers are there. Write
+      the numbers in `evidence.md`. They are the base for Phase 4.
 - [ ] Try `HttpEngine` in one small app. Write down what it saves, and
       what old devices need.
 
@@ -39,10 +42,21 @@ Read [facts.md](facts.md) first. Start when `async-suspend` and
 
 ## Phase 4 — Verification
 
-- [ ] 100 HTTPS requests to a server that answers only when all are open.
-      Not more than 16 pool threads and one `select` thread. Run it on the
-      JVM and on an emulator. If no device can start, write
+- [ ] **The main check: threads against connections.** Send 1, 20, 100, and
+      500 HTTPS requests with `TCPConnector(limit=0)`, to a server that
+      answers only when all are open. Count the threads by name while all
+      are open. Pass: all N are open at one time, there is one `select`
+      thread, our threads are not more than 22, and 500 connections use no
+      more threads than 20. Use a host name, so that DNS is in the test.
+      Run it on the JVM and on an emulator. If no device can start, write
       `Android: not run`.
+- [ ] Keep the check for 20 and 100 as a test in `tests/test_aiohttp.py`, so
+      that a later change cannot bring back one thread for each connection.
+- [ ] The list screen: 20 items with 5 images each, from 3 hosts. One host is
+      slow. The images of the other hosts do not wait for it.
+- [ ] Put the new numbers beside the old ones in "Where we are now" in
+      `docs/asyncio-threads.md`. The time of one `await` is not a pass
+      condition.
 - [ ] Tests for a server that sends one byte at a time, stops in the
       middle, sends nothing, or has a wrong certificate.
 - [ ] Update `docs/asyncio-threads.md`, `docs/covered.md`,

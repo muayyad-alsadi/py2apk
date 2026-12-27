@@ -17,10 +17,17 @@ answered only when 100 connections were open:
 The test client was about 40 lines of Java. It had TLS with `SSLEngine`
 and a check of the host name. It did **not** have what is below.
 
+2026-12-27, commit `5574306`, OpenJDK 25, the I/O pool of `async-suspend`:
+100 and 500 requests open only 64 connections, with 81 threads of ours. The
+full table and the method are in
+[docs/asyncio-threads.md](../../docs/asyncio-threads.md), "Where we are now".
+
 ## What is missing for real use
 
-- **DNS.** `InetAddress.getByName` blocks. Run it on the pool.
-  `android.net.DnsResolver` is there since API 29 only.
+- **DNS.** `InetAddress.getByName` blocks. Run it on the I/O pool.
+  `android.net.DnsResolver` is there since API 29 only. 100 images from one
+  host must share one lookup. If not, 100 lookups start 64 I/O threads, and
+  the threads grow with the connections again.
 - **Time limits,** for the connection and for each read.
 - **HTTP/1.1:** chunked replies, replies with no length, and connections
   that are used again. Gzip, redirects, and cookies are in `aiohttp.py`,
@@ -30,7 +37,9 @@ and a check of the host name. It did **not** have what is below.
   `setEndpointIdentificationAlgorithm` needs API 24. Our `ssl` has the same
   limit now.
 - **A cut reply** must be an error.
-- **A limit of connections.** CPython `aiohttp` has 100.
+- **A limit of connections.** CPython `aiohttp` has 100. A test with more
+  connections must use `TCPConnector(limit=0)`. If not, it measures the
+  limit, and not the threads.
 
 ## Constraints
 

@@ -13,17 +13,85 @@ tested the important ones on an Android 35 emulator.
   ready. It cannot continue an `async def` that waits. For that, the
   compiler must cut each `async def` into pieces (a state machine).
   Kotlin does the same for `suspend`.
-- **The two together work.** We tested it with HTTPS. Py2APK does not do it
-  yet. It is planned in two goals: `async-suspend`, which is
-  challenging, and `async-nio`.
+- **The two together work.** We tested it with HTTPS. The first half,
+  `async-suspend`, is done. The second half, `async-nio`, is not.
 
-Until then, `await` keeps a real thread while it waits. The pool keeps 4
-ready daemon threads, grows to a hard ceiling of 16, and queues extra
-tasks, so up to 16 requests can be open at one time. An `await` of a
-known `async def` runs on the same pool thread, and a waiting pool thread
-helps run queued `Promise` tasks. On the UI thread, start an `async def`
-without waiting; `asyncio.run` raises `RuntimeError` there. A task that
-waits for a `Lock` or `Semaphore` still keeps its thread.
+Now, a task that waits at `await` in an `async def` keeps no thread. But
+each open connection still keeps one thread of the I/O pool, which has a
+ceiling of 64. So the objective below is **not reached yet**. On the UI
+thread, start an `async def` without waiting; `asyncio.run` raises
+`RuntimeError` there.
+
+## The objective: few threads, many connections
+
+**The number of threads must be small, and must not grow with the number of
+open connections.** This is why we have `async-suspend` and `async-nio`. A
+faster `await` is not the reason.
+
+Think of a usual app screen: a list that opens details. The API returns a
+page of 20 items. Each item starts its own image requests:
+
+| Each item shows | Images for 20 items |
+|---|---|
+| A card and an avatar | 40 |
+| Also 3 avatars of "liked by A, B, C and 5 others" | 100 |
+
+So one usual screen can have 100 requests open at one time, and a fast
+scroll adds the next page. These requests do almost no work. They wait.
+With one thread for each open request, both choices are bad:
+
+- **A small pool:** the images come in groups. A request that could be on
+  its way waits for a free thread. One slow server can hold the threads
+  that the other images need.
+- **A pool with no limit:** each thread is a real thread of the operating
+  system. It needs a stack and must be started. A thread that waits for a
+  socket uses no CPU. But when many replies come together, many threads
+  wake together. They compete for a few cores with each other and with the
+  UI thread. Android has no virtual threads to make this cheap.
+
+The way out is to not use a thread to wait:
+
+- `async-suspend`: a waiting task is an object on the heap.
+- `async-nio`: one thread waits for all the sockets.
+- The pool threads run only code that has work to do. Their number depends
+  on the cores, and not on the connections.
+
+### How to measure it
+
+Count **threads** and **open connections** together, for 1, 20, 100, and 500
+requests. The server must count the connections that are open at one time.
+Good: all requests are open together, and the number of threads stays the
+same.
+
+These numbers do not show it, so do not use them as the target:
+
+- The microseconds of one `await`. A request takes many milliseconds.
+- Many tasks in `asyncio.sleep`. They open no connection.
+- "100 requests completed". A pool of 16 also completes them, in groups.
+- The number of threads alone. It is also small when requests wait in a
+  queue.
+
+### Where we are now
+
+2026-12-27, commit `5574306`, OpenJDK 25, plain HTTP on the same computer.
+Each request is `session.get(url)` with a body of 20 KB. The server waits
+300 ms before each reply. Three runs for each row gave the same threads and
+connections.
+
+| Requests | Open at one time | Pool | I/O | Timer | Our threads | First to last reply |
+|---|---|---|---|---|---|---|
+| 1 | 1 | 4 | 4 | 1 | 9 | 0 ms |
+| 20 | 20 | 16 | 20 | 1 | 37 | 3 to 6 ms |
+| 40 | 40 | 16 | 40 | 1 | 57 | 3 to 16 ms |
+| 100 | **64** | 16 | **64** | 1 | **81** | 344 to 358 ms |
+| 200 | **64** | 16 | **64** | 1 | **81** | about 1040 ms |
+| 500 | **64** | 16 | **64** | 1 | **81** | about 2460 ms |
+
+- One open connection is one I/O thread. The number stops at 81 only
+  because the other requests wait in a queue.
+- The screen with 100 images does not fit. It loads in two groups.
+- `async-nio` must make "Open at one time" equal to "Requests", with no
+  I/O thread for each connection. Not measured on Android yet.
 
 ## Each way that we studied
 
@@ -146,7 +214,9 @@ to machine code for each processor type, a garbage collector, and JNI for
 each call of an Android class. That is a new product, and not a change of
 this one.
 
-## Measured with `aiohttp`
+## Measured with `aiohttp`, before `async-suspend`
+
+These numbers are old. For the numbers of now, see "Where we are now".
 
 On OpenJDK 25 with the 4-to-16 prefork pool (`async-pool`), starting 1, 10,
 and 100 concurrent `async with session.get(url)` calls against a local
@@ -179,6 +249,10 @@ a preemption check on OpenJDK 25 and Android API 35 (`emulator-5554`):
 `await asyncio.sleep(0)`.
 
 ## Measured with `async-suspend`
+
+This table shows the cost of `await`, and that a waiting task keeps no
+thread. It has **no network**, so it says nothing about connections. For
+threads and connections, see "Where we are now".
 
 | Test | OpenJDK 25 | Android API 35 |
 |---|---|---|
