@@ -6,6 +6,7 @@ compile and one JVM run.
 
 from __future__ import annotations
 
+import gc
 import io
 import subprocess
 import sys
@@ -105,6 +106,36 @@ class PythonicTypeTests(unittest.TestCase):
             ):
                 _ = _compiled_with_stdlib(source)
             self.assertIn(message, str(raised.exception))
+
+    def test_sequence_ordering_wanted_items_deterministic(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "app"
+            create_template(self, "blank", root)
+            source = root / "src"
+            for old in source.rglob("*.py"):
+                old.unlink()
+            _ = (source / "sequence_ordering.py").write_text(
+                (_IDIOMS / "sequence_ordering.py").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            jroot = root / ".py2apk" / "j"
+            first: dict[str, str] | None = None
+            for _ in range(10):
+                gc.collect()
+                for old_j in jroot.rglob("*.j"):
+                    old_j.unlink()
+                output = io.StringIO()
+                with redirect_stdout(output), redirect_stderr(output):
+                    status = compile_project(root)
+                self.assertEqual(status, 0, output.getvalue())
+                current = {
+                    p.relative_to(jroot).as_posix(): p.read_text(encoding="utf-8")
+                    for p in sorted(jroot.rglob("*.j"))
+                }
+                if first is None:
+                    first = current
+                else:
+                    self.assertEqual(current, first)
 
 
 if __name__ == "__main__":

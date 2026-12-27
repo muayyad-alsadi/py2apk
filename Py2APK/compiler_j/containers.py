@@ -765,14 +765,26 @@ class _ContainersMixin(_CompilerBase):
                 return None
             return self._list_for(node, element, wanted)
         if isinstance(node, ast.Dict) and wanted == _LINKED_HASH_MAP:
-            self.wanted_items[id(node)] = _map_items(wanted)
-            return self._expression(node)
+            return self._with_wanted_items(node, _map_items(wanted))
         if isinstance(node, ast.Set) and wanted == _HASH_SET:
-            self.wanted_items[id(node)] = (self._item_of(wanted),)
-            return self._expression(node)
+            return self._with_wanted_items(node, (self._item_of(wanted),))
         if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp):
             return self._comprehension_for(node, wanted)
         return self._tuple_for(node, wanted)
+
+    def _with_wanted_items(self, node: ast.expr, items: tuple[str, ...]) -> str:
+        """Emit ``node`` while binding ``wanted_items`` for its lifetime."""
+        key = id(node)
+        had = key in self.wanted_items
+        prev = self.wanted_items.get(key)
+        self.wanted_items[key] = items
+        try:
+            return self._expression(node)
+        finally:
+            if had and prev is not None:
+                self.wanted_items[key] = prev
+            else:
+                self.wanted_items.pop(key, None)
 
     def _comprehension_for(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp, wanted: str
@@ -787,14 +799,12 @@ class _ContainersMixin(_CompilerBase):
             items = (self._item_of(wanted),) if wanted == _HASH_SET else None
         if items is None or _tuple_items(wanted) is not None:
             return None
-        self.wanted_items[id(node)] = items
-        return self._fit_list(node, self._expression(node), wanted)
+        return self._fit_list(node, self._with_wanted_items(node, items), wanted)
 
     def _list_for(
         self, node: ast.List | ast.Tuple, element: str, wanted: str
     ) -> str:
-        self.wanted_items[id(node)] = (element,)
-        descriptor = self._expression(node)
+        descriptor = self._with_wanted_items(node, (element,))
         if _list_element(wanted) is not None and _list_element(descriptor) is None:
             self._emit_grown(element, node)
             return wanted

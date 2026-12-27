@@ -116,7 +116,7 @@ _WRAPPER_CASES: dict[str, tuple[str, tuple[str, ...]]] = {
         "    a = await fetch(1)\n"
         "    b = await fetch(x=2)\n"
         "    return a + b\n",
-        ("iconst_1", "iconst_5", "invokestatic Host/fetch(II)Lpy2apk/Promise;"),
+        ("iconst_1", "iconst_5", "invokestatic Host/fetch$plain(II)I"),
     ),
     "generator_function_default": (
         "def count(start: int, limit: int = 3) -> int:\n"

@@ -1413,7 +1413,7 @@ def _select_boxed_vars(
 ) -> dict[tuple[_Scope, str], tuple[str, str]]:
     captured_by: dict[tuple[_Scope, str], list[_Scope]] = {}
     for s in scopes:
-        for cap in var_caps[s]:
+        for cap in sorted(var_caps[s], key=lambda c: (c[0].depth, c[1])):
             captured_by.setdefault(cap, []).append(s)
 
     boxed_all: dict[tuple[_Scope, str], tuple[str, str]] = {}

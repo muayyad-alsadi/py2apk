@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import os
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -682,6 +685,45 @@ async def f(a: int, b: int) -> int:
         # Idempotent under a second pass.
         twice = run_pass2(lowered)
         self.assertEqual(ast.dump(lowered), ast.dump(twice))
+
+    def test_select_boxed_vars_deterministic_across_hash_seeds(self) -> None:
+        src = (
+            "def outer(n: int) -> int:\n"
+            "    a: int = 1\n"
+            "    b: int = 2\n"
+            "    c: str = 'x'\n"
+            "    def middle() -> int:\n"
+            "        nonlocal a, b, c\n"
+            "        d: int = 3\n"
+            "        def inner() -> int:\n"
+            "            nonlocal a, b, c, d\n"
+            "            a = a + d\n"
+            "            b = b + n\n"
+            "            c = c + 'y'\n"
+            "            d = d + 1\n"
+            "            return a + b + len(c) + d\n"
+            "        return inner()\n"
+            "    return middle()\n"
+        )
+        script = (
+            "import ast, sys\n"
+            "from Py2APK.compiler_j.passes import lower\n"
+            f"print(ast.dump(lower(ast.parse({src!r}))))\n"
+        )
+        dumps: list[str] = []
+        for seed in ("1", "2", "3", "42"):
+            env = dict(os.environ)
+            env["PYTHONHASHSEED"] = seed
+            done = subprocess.run(  # noqa: S603
+                [sys.executable, "-c", script],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            dumps.append(done.stdout)
+        for dump in dumps[1:]:
+            self.assertEqual(dumps[0], dump)
 
 
 if __name__ == "__main__":
