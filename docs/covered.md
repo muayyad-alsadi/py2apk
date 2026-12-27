@@ -1283,15 +1283,14 @@ already-settled promises.
 work on one shared daemon thread pool. A project class or module with an
 `async def` warms the pool in `<clinit>` without blocking: 4 ready daemon
 threads start in the background, the pool grows to a hard ceiling of 16
-during a burst, and extra tasks wait in an unbounded queue. Up to 16
-requests can be open at one time; idle threads above 4 exit after 60 s
-and the pool never shrinks below 4. Programs without `async def` start no
-pool threads.
+during a burst, and extra tasks wait in an unbounded queue. Idle threads
+above 4 exit after 60 s and the pool never shrinks below 4. Programs
+without `async def` start no pool threads.
 
-When a pool thread awaits a queued `Promise`, `Promise.get()` claims and
-runs that task on the waiting thread (`compareAndSet`), so `await`,
-`gather`, `create_task`, `async for`, and `Lock` do not deadlock even at
-a ceiling of 1. Blocking on the Android UI thread (`asyncio.run`,
+`Promise.get()` in a normal `def` keeps its pool thread. While it waits, the
+thread runs the tasks that the result depends on. When every pool thread
+waits in `get()`, it also runs other tasks of the queue. So `get()` works
+even at a ceiling of 1. Blocking on the Android UI thread (`asyncio.run`,
 `Promise.get` on an unfinished `Promise`, or `await` on an unfinished
 Java `Future`) raises `RuntimeError`; start an `async def` from the UI
 thread without waiting and update views with `runOnUiThread`. Calling
@@ -1315,7 +1314,10 @@ ceiling 16) and returns the `Promise`. `await m(...)` calls `m$enter` for a
 known `async def` (including inherited methods and `super().m()`), running
 the first piece inline on the caller's thread with no queue when it does not
 pause; if it pauses, the caller registers itself with `Promise.then` and
-releases its thread. `asyncio.run(...)` always runs on a pool thread.
+releases its thread. An `await` of a module function of the same file that
+has no pause of its own is a plain call, with no task object. A cycle of
+functions that call each other keeps the task object.
+`asyncio.run(...)` always runs on a pool thread.
 `async for` over an async generator uses `$anext_enter` and `$aclose_enter`
 and never blocks a pool thread. A `super().method(...)` call in a synthetic
 task or generator body goes through a bridge on the owner class, so
@@ -1342,8 +1344,9 @@ class Calculator:
 ```
 
 `await` accepts a `py2apk.Promise` with known element metadata or a
-Java `java.util.concurrent.Future` subtype. It blocks the worker thread
-with `Promise.get()` or `Future.get()`. The awaited result is unboxed or
+Java `java.util.concurrent.Future` subtype. A wait for a `Promise` releases
+the thread. A wait for a `Future` blocks it, because an API 21 `Future` has
+no callback. The awaited result is unboxed or
 cast back to its element type; a primitive restores through a boxed
 `checkcast` then `xxxValue`. `Promise[None]` is awaited in statement or
 void-return position and cannot be stored as a value. A `Promise[T]`
@@ -1354,8 +1357,11 @@ from the argument type, and `rejected(error)` is accepted in statement,
 or a `Callable` value is rejected.
 
 `await` works inside expressions, calls, `if`, `while`, `for`, `with`,
-and `try`/`except`/`finally` without a state machine. The exception is
-the original throwable from `Promise.get()`. `Future.get()` instead
+`try`/`except`/`finally`, comprehensions, and the first iterable of a
+generator expression. The order is the order of CPython: a value to the
+left of an `await` is read before the wait, also in `x += await f()`,
+`self.items.append(await f())`, and an f-string. The exception is
+the original throwable of the task. `Future.get()` instead
 wraps task failures in `ExecutionException`, with the original failure
 as its cause. A `Future` result is `Object` unless an annotated
 assignment, `return`, call argument, or `typing.cast(...)` narrows it.
@@ -1383,9 +1389,12 @@ rejected.
 
 `asyncio` runs suspending tasks on the shared pool (4 to 16 threads) with
 no event loop, plus a dedicated I/O pool (4 to 64 threads) for blocking
-calls (`to_thread`, streams, and `aiohttp._exchange`) and one timer thread
-for `sleep`, `wait_for`, and `timeout`. A call to an `async def` starts at
-once, so `create_task(load())` is the same as `load()`.
+calls (`to_thread`, reads of streams, and `aiohttp._exchange`) and one timer
+thread for `sleep`, `wait_for`, and `timeout`. Connect and write have a small
+pool of their own (1 to 16 threads), and so does closing a socket (1 to 4).
+Both start on their first use. So 64 reads that wait cannot stop the write
+that ends them, and a slow close cannot stop the timer. A call to an
+`async def` starts at once, so `create_task(load())` is the same as `load()`.
 
 - Synchronization: `Lock`, `Semaphore`, `BoundedSemaphore`, `Event`,
   `Condition`, and `Queue` (`maxsize`, `put`, `get`, `put_nowait`,
@@ -1395,13 +1404,17 @@ once, so `create_task(load())` is the same as `load()`.
 - Tasks and cancellation: `asyncio.Task[T]` (alias of `Promise[T]`)
   provides `cancel()`, `cancelled()`, `done()`, `result()`, `exception()`,
   and `add_done_callback(f)`. `CancelledError`, `InvalidStateError`,
-  `shield`, `wait_for`, `async with timeout(delay)`, `TaskGroup`, and
-  builtin `ExceptionGroup` (`message`, `exceptions`) are supported.
-- Blocking offload and streams: `to_thread(f, *args)` runs `f(*args)` on
-  the I/O pool. `open_connection`, `StreamReader` (`read`, `readline`,
-  `readexactly`, `readuntil`, `IncompleteReadError`), and `StreamWriter`
-  (`write`, `drain`, `close`, `is_closing`, `wait_closed`) run on the I/O
-  pool and close the socket on cancel. `contextlib.nullcontext` and
+  `shield`, `wait_for(task, timeout=...)`, `async with timeout(delay)` (with
+  `expired()`), `TaskGroup`, and builtin `ExceptionGroup` (`message`,
+  `exceptions`) are supported. A cancel goes to the innermost wait, also in
+  an async generator, so a task can catch it and go on. `wait_for` and
+  `TaskGroup` wait until the cancelled tasks end.
+- Blocking offload and streams: `asyncio.to_thread(f, *args)` evaluates the
+  arguments at the call, and runs `f(*args)` on the I/O pool.
+  `open_connection`, `StreamReader` (`read`, `readline`, `readexactly`,
+  `readuntil`, `IncompleteReadError`, `LimitOverrunError` after 64 KiB), and
+  `StreamWriter` (`write`, `drain`, `close`, `is_closing`, `wait_closed`)
+  close the socket on cancel. `contextlib.nullcontext` and
   `contextlib.aclosing` also work with `async with`.
 
 ```python
@@ -1458,7 +1471,7 @@ annotations are rejected. `collections.abc.AsyncIterator[T]` and
 parameters and locals.
 
 `async for` is allowed only inside an async definition. It awaits each
-`__anext__` result through `Promise.get()`, catches
+`__anext__` result and releases its thread while it waits, catches
 `java.util.NoSuchElementException` for exhaustion, and supports `break`,
 `continue`, and `else` like a synchronous `for`. It accepts synthetic
 async generators, user classes that define `__aiter__` and an `async

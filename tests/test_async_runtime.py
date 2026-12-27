@@ -12,6 +12,7 @@ from unittest import mock
 from _compile_helpers import (
     _compile_and_assemble,
     _compiled_with_stdlib,
+    _run_verified_class,
 )
 from test_print_call_and_bytes_text import _find_jvm_tools
 
@@ -1268,6 +1269,92 @@ public class StressRunner {
                 self.assertEqual(
                     lines[0], f"100,20,123,42,40,{expected_10k}"
                 )
+
+    def test_blocking_get_resumes_a_paused_task_one_time(self) -> None:
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, _javac_bin, java_bin = tools
+        source = """\
+import asyncio
+from py2apk import Promise
+
+
+async def one() -> int:
+    await asyncio.sleep(0.001)
+    return 1
+
+
+async def child() -> int:
+    total = 0
+    for _ in range(6):
+        total += await one()
+    return total
+
+
+async def waiter(a: asyncio.Event, b: asyncio.Event) -> None:
+    await a.wait()
+    await b.wait()
+
+
+async def setter(a: asyncio.Event, b: asyncio.Event) -> int:
+    a.set()
+    b.set()
+    return 2
+
+
+async def wait_event(a: asyncio.Event) -> int:
+    await a.wait()
+    return 3
+
+
+async def set_event(a: asyncio.Event) -> None:
+    await asyncio.sleep(0)
+    a.set()
+
+
+def block(p: Promise[int]) -> int:
+    return p.get()
+
+
+async def go() -> None:
+    a = asyncio.Event()
+    b = asyncio.Event()
+    w = asyncio.create_task(waiter(a, b))
+    await asyncio.sleep(0.05)
+    print(block(asyncio.create_task(setter(a, b))))
+    await w
+    c = asyncio.Event()
+    t = asyncio.create_task(wait_event(c))
+    s = asyncio.create_task(set_event(c))
+    print(block(t))
+    await s
+    bad = 0
+    for _ in range(300):
+        t = asyncio.create_task(child())
+        await asyncio.sleep(0.002)
+        if block(t) != 6:
+            bad += 1
+    print("bad", bad)
+
+
+def main(args: list[str]) -> None:
+    asyncio.run(go())
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            classes = _compile_and_assemble(
+                Path(temporary), {"Main.py": source}, jasmin_jar, java_bin
+            )
+            for ceiling in (1, 2, 16):
+                with self.subTest(ceiling=ceiling):
+                    result = _run_verified_class(
+                        java_bin,
+                        classes,
+                        "Main",
+                        jvm_args=(f"-Dpy2apk.pool.max={ceiling}",),
+                    )
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.stdout.splitlines(), ["2", "3", "bad 0"])
 
 
 if __name__ == "__main__":

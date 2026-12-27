@@ -538,7 +538,7 @@ class AsyncAwaitCompileTests(unittest.TestCase):
         self.assertIn(
             ".method public run$enter(Lpy2apk/Promise;I)Lpy2apk/Promise;", owner
         )
-        self.assertIn("invokestatic Host/pause$enter()Lpy2apk/Promise;", task)
+        self.assertIn("invokestatic Host/pause$plain()V", task)
         self.assertIn(".catch java/lang/Throwable", task)
         self.assertIn("py2apk/Promise/complete(Ljava/lang/Object;)V", task)
         self.assertIn("py2apk/Promise/fail(Ljava/lang/Throwable;)V", task)

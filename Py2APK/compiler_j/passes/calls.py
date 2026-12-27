@@ -16,6 +16,7 @@ from Py2APK.compiler_j.passes.closures import (
     _target_iterator_elem,
     is_type_of,
 )
+from Py2APK.compiler_j.passes.facts import eager_call_lambda
 
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes import Ctx
@@ -250,10 +251,7 @@ def lower_asyncio_to_thread(node: ast.AST, ctx: Ctx) -> ast.AST:
     if not isinstance(node, ast.Call) or not node.args:
         return node
     inner = ast.Call(node.args[0], list(node.args[1:]), list(node.keywords))
-    lam = ast.Lambda(
-        ast.arguments([], [], None, [], [], None, []),
-        inner,
-    )
+    lam = eager_call_lambda(inner)
     func: ast.expr = (
         ast.Attribute(node.func.value, "_to_thread", ast.Load())
         if isinstance(node.func, ast.Attribute)

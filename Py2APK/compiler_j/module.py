@@ -480,10 +480,10 @@ class _ModuleBaseMixin(_CompilerBase):
                 ("py2apk$DaemonFactory.j", _DAEMON_FACTORY_JASMIN),
                 ("py2apk$PoolQueue.j", _POOL_QUEUE_JASMIN),
                 ("py2apk$PoolReject.j", _POOL_REJECT_JASMIN),
+                ("py2apk$PoolHelp.j", _POOL_HELP_JASMIN),
                 ("py2apk$WarmUp.j", _WARM_UP_JASMIN),
                 ("py2apk$ExecutorHolder.j", _EXECUTOR_HOLDER_JASMIN),
-                ("py2apk$IoDaemonFactory.j", _IO_DAEMON_FACTORY_JASMIN),
-                ("py2apk$IoExecutorHolder.j", _IO_EXECUTOR_HOLDER_JASMIN),
+                *_IO_POOL_CLASSES,
                 ("py2apk$LooperHolder.j", _LOOPER_HOLDER_JASMIN),
                 ("py2apk$ErrorRef.j", _ERROR_REF_JASMIN),
                 ("py2apk$ErrorReaper.j", _ERROR_REAPER_JASMIN),
@@ -2657,12 +2657,14 @@ ASYNC_POOL_STACK_BYTES = 8 * 1024 * 1024
 IO_POOL_READY = 4
 IO_POOL_MAX = 64
 IO_POOL_IDLE_MS = 60000
+IO_SMALL_POOL_READY = 1
+IO_WRITE_POOL_MAX = 16
+IO_CLOSE_POOL_MAX = 4
 
 _POOL_THREAD_JASMIN = """.source py2apk.py
 .class public py2apk$PoolThread
 .super java/lang/Thread
 
-.field public "blocking" I
 .field public "current_task" Lpy2apk/Promise;
 
 .method public <init>(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V
@@ -2841,8 +2843,107 @@ _POOL_REJECT_JASMIN = """.source py2apk.py
     checkcast java/util/concurrent/LinkedTransferQueue
     aload_1
     invokevirtual java/util/concurrent/LinkedTransferQueue/put(Ljava/lang/Object;)V
+    invokestatic py2apk$PoolHelp/signal()V
 L_done:
     return
+.end method
+"""
+
+# The meeting point of the pool threads that wait in ``Promise.get``. A writer
+# changes its state first and then calls ``signal``. A waiter counts itself in
+# ``WATCHERS``, reads ``epoch``, looks for work, and then calls ``take``. So a
+# change after the look always ends the wait. ``parked`` is guarded by ``LOCK``.
+# The last thread to park takes a task of the queue, because no other can.
+_POOL_HELP_JASMIN = """.source py2apk.py
+.class public py2apk$PoolHelp
+.super java/lang/Object
+
+.field public static final "LOCK" Ljava/util/concurrent/locks/ReentrantLock;
+.field public static final "CHANGED" Ljava/util/concurrent/locks/Condition;
+.field public static final "WATCHERS" Ljava/util/concurrent/atomic/AtomicInteger;
+.field public static volatile "epoch" I
+.field private static "parked" I
+
+.method static <clinit>()V
+    .limit stack 3
+    .limit locals 0
+    new java/util/concurrent/locks/ReentrantLock
+    dup
+    invokespecial java/util/concurrent/locks/ReentrantLock/<init>()V
+    putstatic py2apk$PoolHelp/LOCK Ljava/util/concurrent/locks/ReentrantLock;
+    getstatic py2apk$PoolHelp/LOCK Ljava/util/concurrent/locks/ReentrantLock;
+    invokevirtual java/util/concurrent/locks/ReentrantLock/newCondition()Ljava/util/concurrent/locks/Condition;
+    putstatic py2apk$PoolHelp/CHANGED Ljava/util/concurrent/locks/Condition;
+    new java/util/concurrent/atomic/AtomicInteger
+    dup
+    iconst_0
+    invokespecial java/util/concurrent/atomic/AtomicInteger/<init>(I)V
+    putstatic py2apk$PoolHelp/WATCHERS Ljava/util/concurrent/atomic/AtomicInteger;
+    return
+.end method
+
+.method public static signal()V
+    .limit stack 2
+    .limit locals 0
+    getstatic py2apk$PoolHelp/WATCHERS Ljava/util/concurrent/atomic/AtomicInteger;
+    invokevirtual java/util/concurrent/atomic/AtomicInteger/get()I
+    ifle L_signal_done
+    getstatic py2apk$PoolHelp/LOCK Ljava/util/concurrent/locks/ReentrantLock;
+    invokevirtual java/util/concurrent/locks/ReentrantLock/lock()V
+    getstatic py2apk$PoolHelp/epoch I
+    iconst_1
+    iadd
+    putstatic py2apk$PoolHelp/epoch I
+    getstatic py2apk$PoolHelp/CHANGED Ljava/util/concurrent/locks/Condition;
+    invokeinterface java/util/concurrent/locks/Condition/signalAll()V 1
+    getstatic py2apk$PoolHelp/LOCK Ljava/util/concurrent/locks/ReentrantLock;
+    invokevirtual java/util/concurrent/locks/ReentrantLock/unlock()V
+L_signal_done:
+    return
+.end method
+
+.method public static take(I)Ljava/lang/Runnable;
+    .limit stack 2
+    .limit locals 3
+    aconst_null
+    astore_1
+    getstatic py2apk$ExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    checkcast java/util/concurrent/ThreadPoolExecutor
+    astore_2
+    getstatic py2apk$PoolHelp/LOCK Ljava/util/concurrent/locks/ReentrantLock;
+    invokevirtual java/util/concurrent/locks/ReentrantLock/lock()V
+    getstatic py2apk$PoolHelp/parked I
+    iconst_1
+    iadd
+    putstatic py2apk$PoolHelp/parked I
+L_check:
+    getstatic py2apk$PoolHelp/epoch I
+    iload_0
+    if_icmpne L_leave
+    getstatic py2apk$PoolHelp/parked I
+    aload_2
+    invokevirtual java/util/concurrent/ThreadPoolExecutor/getPoolSize()I
+    if_icmplt L_park
+    aload_2
+    invokevirtual java/util/concurrent/ThreadPoolExecutor/getQueue()Ljava/util/concurrent/BlockingQueue;
+    invokeinterface java/util/Queue/poll()Ljava/lang/Object; 1
+    astore_1
+    aload_1
+    ifnonnull L_leave
+L_park:
+    getstatic py2apk$PoolHelp/CHANGED Ljava/util/concurrent/locks/Condition;
+    invokeinterface java/util/concurrent/locks/Condition/awaitUninterruptibly()V 1
+    goto L_check
+L_leave:
+    getstatic py2apk$PoolHelp/parked I
+    iconst_1
+    isub
+    putstatic py2apk$PoolHelp/parked I
+    getstatic py2apk$PoolHelp/LOCK Ljava/util/concurrent/locks/ReentrantLock;
+    invokevirtual java/util/concurrent/locks/ReentrantLock/unlock()V
+    aload_1
+    checkcast java/lang/Runnable
+    areturn
 .end method
 """
 
@@ -2986,8 +3087,18 @@ L_fallback:
 .end method
 """
 
-_IO_DAEMON_FACTORY_JASMIN = """.source py2apk.py
-.class public py2apk$IoDaemonFactory
+
+def _io_pool_classes(
+    name: str, threads: str, setting: str, ready: int, ceiling: int
+) -> tuple[tuple[str, str], tuple[str, str]]:
+    """Return the thread factory and the holder of one pool for blocking calls.
+
+    The pool starts when the holder class loads, so on the first use.
+    """
+    factory = f"py2apk${name}DaemonFactory"
+    holder = f"py2apk${name}ExecutorHolder"
+    factory_text = f""".source py2apk.py
+.class public {factory}
 .super java/lang/Object
 .implements java/util/concurrent/ThreadFactory
 
@@ -3003,7 +3114,7 @@ _IO_DAEMON_FACTORY_JASMIN = """.source py2apk.py
     dup
     iconst_0
     invokespecial java/util/concurrent/atomic/AtomicInteger/<init>(I)V
-    putfield py2apk$IoDaemonFactory/nextId Ljava/util/concurrent/atomic/AtomicInteger;
+    putfield {factory}/nextId Ljava/util/concurrent/atomic/AtomicInteger;
     return
 .end method
 
@@ -3015,10 +3126,10 @@ _IO_DAEMON_FACTORY_JASMIN = """.source py2apk.py
     aload_1
     new java/lang/StringBuilder
     dup
-    ldc "asyncio-io-"
+    ldc "{threads}"
     invokespecial java/lang/StringBuilder/<init>(Ljava/lang/String;)V
     aload_0
-    getfield py2apk$IoDaemonFactory/nextId Ljava/util/concurrent/atomic/AtomicInteger;
+    getfield {factory}/nextId Ljava/util/concurrent/atomic/AtomicInteger;
     invokevirtual java/util/concurrent/atomic/AtomicInteger/incrementAndGet()I
     invokevirtual java/lang/StringBuilder/append(I)Ljava/lang/StringBuilder;
     invokevirtual java/lang/StringBuilder/toString()Ljava/lang/String;
@@ -3031,9 +3142,8 @@ _IO_DAEMON_FACTORY_JASMIN = """.source py2apk.py
     areturn
 .end method
 """
-
-_IO_EXECUTOR_HOLDER_JASMIN = f""".source py2apk.py
-.class public py2apk$IoExecutorHolder
+    holder_text = f""".source py2apk.py
+.class public {holder}
 .super java/lang/Object
 
 .field public static final "instance" Ljava/util/concurrent/ExecutorService;
@@ -3041,15 +3151,15 @@ _IO_EXECUTOR_HOLDER_JASMIN = f""".source py2apk.py
 .method static <clinit>()V
     .limit stack 12
     .limit locals 5
-    ldc "py2apk.io.max"
-    bipush {IO_POOL_MAX}
+    ldc "{setting}.max"
+    bipush {ceiling}
     invokestatic py2apk$ExecutorHolder/readInt(Ljava/lang/String;I)I
     istore_0
-    ldc "py2apk.io.idle_ms"
+    ldc "{setting}.idle_ms"
     ldc2_w {IO_POOL_IDLE_MS}
     invokestatic py2apk$ExecutorHolder/readLong(Ljava/lang/String;J)J
     lstore_1
-    bipush {IO_POOL_READY}
+    bipush {ready}
     iload_0
     invokestatic java/lang/Math/min(II)I
     istore_3
@@ -3062,16 +3172,16 @@ _IO_EXECUTOR_HOLDER_JASMIN = f""".source py2apk.py
     new py2apk$PoolQueue
     dup
     invokespecial py2apk$PoolQueue/<init>()V
-    new py2apk$IoDaemonFactory
+    new {factory}
     dup
-    invokespecial py2apk$IoDaemonFactory/<init>()V
+    invokespecial {factory}/<init>()V
     new py2apk$PoolReject
     dup
     invokespecial py2apk$PoolReject/<init>()V
     invokespecial java/util/concurrent/ThreadPoolExecutor/<init>(IIJLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/BlockingQueue;Ljava/util/concurrent/ThreadFactory;Ljava/util/concurrent/RejectedExecutionHandler;)V
     astore 4
     aload 4
-    putstatic py2apk$IoExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    putstatic {holder}/instance Ljava/util/concurrent/ExecutorService;
     aload 4
     new py2apk$WarmUp
     dup
@@ -3081,6 +3191,30 @@ _IO_EXECUTOR_HOLDER_JASMIN = f""".source py2apk.py
     return
 .end method
 """
+    return (f"{factory}.j", factory_text), (f"{holder}.j", holder_text)
+
+
+# A blocked read keeps its thread. So writes and closes, which can end that
+# read, have threads of their own.
+_IO_POOL_CLASSES = (
+    *_io_pool_classes(
+        "Io", "asyncio-io-", "py2apk.io", IO_POOL_READY, IO_POOL_MAX
+    ),
+    *_io_pool_classes(
+        "IoWrite",
+        "asyncio-write-",
+        "py2apk.io_write",
+        IO_SMALL_POOL_READY,
+        IO_WRITE_POOL_MAX,
+    ),
+    *_io_pool_classes(
+        "IoClose",
+        "asyncio-close-",
+        "py2apk.io_close",
+        IO_SMALL_POOL_READY,
+        IO_CLOSE_POOL_MAX,
+    ),
+)
 
 _ERROR_REF_JASMIN = """.source py2apk.py
 .class public py2apk$ErrorRef

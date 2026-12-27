@@ -15,6 +15,7 @@ from Py2APK.compiler_j.infer import (
     iter_elem_type_of,
     local_types_of,
 )
+from Py2APK.compiler_j.passes.facts import is_eager_call
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -554,6 +555,12 @@ def _scan_expr(
     if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load):
         if expr.id not in bound:
             scope.reads.add(expr.id)
+        return
+    if isinstance(expr, ast.Lambda) and is_eager_call(expr):
+        # The writer reads these names now, so they are not captures.
+        _scan_expr(
+            scope, expr.body, bound, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+        )
         return
     if isinstance(expr, ast.Lambda):
         if expr.args.defaults or any(d is not None for d in expr.args.kw_defaults):

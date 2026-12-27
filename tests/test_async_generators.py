@@ -331,7 +331,7 @@ _REJECTED_CASES = {
         "from contextlib import asynccontextmanager\n\n"
         "@asynccontextmanager\n"
         "async def f() -> int:\n    yield 1\n",
-        "async def is unsupported",
+        "unsupported import contextlib.asynccontextmanager",
     ),
 }
 
@@ -784,7 +784,7 @@ class Host:
             "java/util/concurrent/atomic/AtomicBoolean/set(Z)V",
             "py2apk/Promise/complete(Ljava/lang/Object;)V",
             "py2apk/Promise/fail(Ljava/lang/Throwable;)V",
-            "py2apk/Promise/get()Ljava/lang/Object;",
+            "py2apk/Promise/set_waiting(Lpy2apk/Promise;)V",
             "new java/util/NoSuchElementException",
             "invokespecial java/util/NoSuchElementException/<init>()V",
             "putfield Host/base I",
@@ -831,7 +831,7 @@ async def consume(source: AsyncIterator[int], other: AsyncIterable[int]) -> int:
         for needle in (
             "invokeinterface py2apk/AsyncIterable/__aiter__()Lpy2apk/AsyncIterator; 1",
             "invokeinterface py2apk/AsyncIterator/__anext__()Lpy2apk/Promise; 1",
-            "invokevirtual py2apk/Promise/get()Ljava/lang/Object;",
+            "invokevirtual py2apk/Promise/resume_wait(Lpy2apk/Promise;)Ljava/lang/Object;",
             ".catch java/util/NoSuchElementException",
             "checkcast java/lang/Integer",
             "invokevirtual java/lang/Integer/intValue()I",

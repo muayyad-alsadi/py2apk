@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import chain
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 from Py2APK.classfile import parameter_descriptors
 from Py2APK.compiler_j.base import _CompilerBase, reject_newer_member
@@ -1818,20 +1818,19 @@ class _CallsMixin(_CompilerBase):
 
     def _emit_direct_async_call(
         self, node: ast.Call, element: str
-    ) -> str | None:
-        direct_result = _jvm_descriptor(element)
+    ) -> Literal["promise", "result"] | None:
         func = node.func
         if isinstance(func, ast.Name):
-            return self._emit_direct_named_async(node, func, element, direct_result)
+            return self._emit_direct_named_async(node, func, element)
         if not isinstance(func, ast.Attribute):
             return None
         if self._is_super_call(func.value):
-            return self._emit_direct_super_async(node, func.attr, element, direct_result)
-        return self._emit_direct_attr_async(node, func, element, direct_result)
+            return self._emit_direct_super_async(node, func.attr)
+        return self._emit_direct_attr_async(node, func)
 
     def _emit_direct_named_async(
-        self, node: ast.Call, func: ast.Name, element: str, direct_result: str
-    ) -> str | None:
+        self, node: ast.Call, func: ast.Name, element: str
+    ) -> Literal["promise", "result"] | None:
         if func.id in self.locals or self._is_type_reference(func):
             return None
         binding = self._named_call_owner(func)
@@ -1844,16 +1843,21 @@ class _CallsMixin(_CompilerBase):
             return None
         owner, method, signature = bound
         _emit_call_arguments(self, node, signature)
-        _ = direct_result
         params = "".join(_jvm_descriptor(p) for p in signature.parameters)
+        if self._is_plain_async(owner, method):
+            self._instruction(
+                f"invokestatic {owner}/{method}$plain({params})"
+                f"{_jvm_descriptor(element)}"
+            )
+            return "result"
         self._instruction(
             f"invokestatic {owner}/{method}$enter({params})Lpy2apk/Promise;"
         )
-        return element
+        return "promise"
 
     def _emit_direct_super_async(
-        self, node: ast.Call, attr: str, element: str, direct_result: str
-    ) -> str | None:
+        self, node: ast.Call, attr: str
+    ) -> Literal["promise"] | None:
         if not self._is_async_def(self.super_internal, attr):
             return None
         if not _has_vararg_target(self, node):
@@ -1869,7 +1873,6 @@ class _CallsMixin(_CompilerBase):
             raise self.error(
                 node, f"unknown super call {self.super_internal}.{attr}"
             )
-        _ = direct_result
         enter_sig = _MethodSignature(
             signature.parameters,
             "Lpy2apk/Promise;",
@@ -1883,17 +1886,17 @@ class _CallsMixin(_CompilerBase):
             self._instruction(
                 f"invokevirtual {self.class_internal}/{bridge}{enter_sig.descriptor}"
             )
-            return element
+            return "promise"
         self._instruction("aload_0")
         _emit_call_arguments(self, node, signature)
         self._instruction(
             f"invokespecial {signature.owner or self.super_internal}/{attr}$enter{enter_sig.descriptor}"
         )
-        return element
+        return "promise"
 
     def _emit_direct_attr_async(
-        self, node: ast.Call, func: ast.Attribute, element: str, direct_result: str
-    ) -> str | None:
+        self, node: ast.Call, func: ast.Attribute
+    ) -> Literal["promise"] | None:
         rebound = self._instance_static(node)
         if rebound is not None:
             node = rebound
@@ -1901,7 +1904,7 @@ class _CallsMixin(_CompilerBase):
                 return None
             func = node.func
         if self._is_type_reference(func.value):
-            return self._emit_direct_static_async(node, func, element, direct_result)
+            return self._emit_direct_static_async(node, func)
         receiver_desc = self._type_of(func.value)
         if not receiver_desc.startswith("L"):
             return None
@@ -1922,17 +1925,16 @@ class _CallsMixin(_CompilerBase):
                 node, self._unknown_method(owner, func.attr, types, static=False)
             )
         _emit_call_arguments(self, node, signature)
-        _ = direct_result
         declaring = signature.owner or owner
         params = "".join(_jvm_descriptor(p) for p in signature.parameters)
         self._instruction(
             f"invokevirtual {declaring}/{func.attr}$enter({params})Lpy2apk/Promise;"
         )
-        return element
+        return "promise"
 
     def _emit_direct_static_async(
-        self, node: ast.Call, func: ast.Attribute, element: str, direct_result: str
-    ) -> str | None:
+        self, node: ast.Call, func: ast.Attribute
+    ) -> Literal["promise"] | None:
         owner = self._resolve_type_name(func.value)
         if not self._is_async_def(owner, func.attr):
             return None
@@ -1948,12 +1950,11 @@ class _CallsMixin(_CompilerBase):
         if signature is None:
             return None
         _emit_call_arguments(self, node, signature)
-        _ = direct_result
         params = "".join(_jvm_descriptor(p) for p in signature.parameters)
         self._instruction(
             f"invokestatic {signature.owner or owner}/{func.attr}$enter({params})Lpy2apk/Promise;"
         )
-        return element
+        return "promise"
 
     def _emit_constructor(self, owner: str, node: ast.Call) -> str:
         if owner == _NULLCONTEXT and not node.args and not node.keywords:

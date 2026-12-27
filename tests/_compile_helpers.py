@@ -239,15 +239,15 @@ def _assemble_project(root: Path, jasmin_jar: Path, java_bin: str) -> Path:
     """Return the directory of the classes of a compiled project."""
     classes = root / "classes"
     classes.mkdir()
-    for j_path in sorted((root / ".py2apk" / "j").rglob("*.j")):
-        assembled = subprocess.run(  # noqa: S603
-            [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), str(j_path)],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if assembled.returncode != 0 or assembled.stderr:
-            raise AssertionError(f"jasmin failed for {j_path}: {assembled.stderr}")
+    files = [str(path) for path in sorted((root / ".py2apk" / "j").rglob("*.j"))]
+    assembled = subprocess.run(  # noqa: S603
+        [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), *files],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if assembled.returncode != 0 or assembled.stderr:
+        raise AssertionError(f"jasmin failed: {assembled.stderr}")
     return classes
 
 

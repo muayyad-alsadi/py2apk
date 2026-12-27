@@ -5,11 +5,11 @@ from __future__ import annotations
 import ast
 import json
 import math
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 
 from Py2APK.compiler_j.generic import (
     _OBJECT,
@@ -222,6 +222,8 @@ class _CompilerCore:
         self.catalog: JarCatalog = catalog
         self.project: dict[str, LocalType] = project
         self.package: str = _package_for(source, output)
+        stem = source.parent.name if source.name == "__init__.py" else source.stem
+        self.module_internal: str = "/".join(filter(None, (self.package, stem)))
         self._init_imports()
         self.project_root: Path = source.parent
         self.method_result: str = "V"
@@ -1220,9 +1222,40 @@ class _CompilerCore:
     ) -> None:
         raise NotImplementedError((node, signature))
 
+    def _is_plain_async(self, owner: str, name: str) -> bool:
+        raise NotImplementedError((owner, name))
+
+    def _async_task_suspend_run(
+        self, task_internal: str, current: Sequence[str] = ("    aload_0",)
+    ) -> list[str]:
+        raise NotImplementedError((task_internal, current))
+
+    def _state_dispatch_lines(
+        self, internal: str, start_label: str, done_label: str
+    ) -> list[str]:
+        """Return the jump to the resume label of ``$state``, which becomes -1."""
+        lines = [
+            "    aload_0",
+            f"    getfield {internal}/$state I",
+            "    aload_0",
+            "    iconst_m1",
+            f"    putfield {internal}/$state I",
+            "    lookupswitch",
+            f"    0 : {start_label}",
+        ]
+        for index, label in enumerate(self.resume_labels, start=1):
+            lines.append(f"    {index} : {label}")
+        lines.append(f"    default : {done_label}")
+        lines.append(f"{start_label}:")
+        return lines
+
     def _emit_direct_async_call(
         self, node: ast.Call, element: str
-    ) -> str | None:
+    ) -> Literal["promise", "result"] | None:
+        """Call an ``async def`` on this stack. Return what is on the stack now.
+
+        ``None`` means that no code was written.
+        """
         raise NotImplementedError((node, element))
 
     def _emit_suspend_return(self, node: ast.Return) -> None:

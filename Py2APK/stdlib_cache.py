@@ -348,7 +348,7 @@ _NETWORK_METHODS = (
         "invokevirtual",
         "size()I reset()V write(I)V toByteArray()[B",
     ),
-    *_rows("java/io/BufferedInputStream", "invokevirtual", "read()I available()I"),
+    *_rows("java/io/BufferedInputStream", "invokevirtual", "read()I available()I mark(I)V reset()V"),
     *_rows("java/net/Socket", "invokevirtual", "isClosed()Z"),
     *_rows(
         f"{_TLS}/SSLSocketFactory",

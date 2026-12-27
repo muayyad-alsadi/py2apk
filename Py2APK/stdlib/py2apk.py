@@ -273,7 +273,12 @@ class Promise(Runnable):
     reported: AtomicBoolean
     ready: AtomicBoolean
     is_coroutine: bool
+    inline: bool
+    driven: bool
     cancelled_flag: AtomicBoolean
+    cancel_sent: bool
+    cancel_owner: Object
+    outside_cancel: bool
     wait_lock: Semaphore
     waiters: ArrayList
     waiting_on: "Promise"
@@ -288,12 +293,17 @@ class Promise(Runnable):
         self.published = AtomicBoolean(False)
         self.task = cast(Runnable, None)
         self.started = AtomicBoolean(False)
-        self.ready = AtomicBoolean(True)
+        self.ready = AtomicBoolean(False)
         self.is_coroutine = False
+        self.inline = False
+        self.driven = False
         self.detached = AtomicBoolean(False)
         self.observed = AtomicBoolean(False)
         self.reported = AtomicBoolean(False)
         self.cancelled_flag = AtomicBoolean(False)
+        self.cancel_sent = False
+        self.cancel_owner = cast(Object, None)
+        self.outside_cancel = False
         self.wait_lock = Semaphore(1)
         self.waiters = cast(ArrayList, None)
         self.waiting_on = cast(Promise, None)
@@ -304,22 +314,28 @@ class Promise(Runnable):
         self.is_coroutine = True
 
     def start_inline(self) -> None:
+        self.inline = True
         self.started.set(True)
         self.ready.set(False)
 
     def schedule_self(self) -> None:
+        self.ready.set(True)
         executor().execute(self)
 
     def claim_step(self) -> bool:
+        """Take the one turn to run. A stale copy in the queue gets ``False``."""
+        if not self.ready.compareAndSet(True, False):
+            return False
         self.started.set(True)
-        return self.ready.compareAndSet(True, False)
+        return True
 
     def schedule(self, task: Runnable) -> None:
         self.task = task
+        self.ready.set(True)
         executor().execute(self)
 
     def run(self) -> None:
-        if not self.started.compareAndSet(False, True):
+        if not self.claim_step():
             return
         work = self.task
         self.task = cast(Runnable, None)
@@ -340,6 +356,7 @@ class Promise(Runnable):
         return self.settled.compareAndSet(False, True)
 
     def _publish(self) -> None:
+        """Show the result. Each waiter goes to the queue, never on this stack."""
         to_run = cast(ArrayList, None)
         self.wait_lock.acquireUninterruptibly()
         try:
@@ -352,7 +369,6 @@ class Promise(Runnable):
             self.wait_lock.release()
         self.sem.release()
         if to_run is not None:
-            blocking = in_blocking_mode()
             ex = executor()
             i = 0
             n = to_run.size()
@@ -360,11 +376,9 @@ class Promise(Runnable):
                 waiter = cast(Runnable, to_run.get(i))
                 if isinstance(waiter, Promise):
                     waiter.ready.set(True)
-                if blocking:
-                    run_task(waiter)
-                else:
-                    ex.execute(waiter)
+                ex.execute(waiter)
                 i = i + 1
+        pool_signal()
 
     def then(self, waiter: Runnable) -> bool:
         self.observed.set(True)
@@ -381,26 +395,48 @@ class Promise(Runnable):
         finally:
             self.wait_lock.release()
 
+    def _joined(self) -> bool:
+        """Tell if CPython runs this in the task of its waiter, not in its own."""
+        return self.inline or (self.driven and not self.is_coroutine)
+
+    def _was_cancelled(self) -> bool:
+        return self.settled.get() and isinstance(self.error, CancelledError)
+
+    def _take_from_callers(self) -> bool:
+        """Take a pending cancel of the tasks that run this one inline."""
+        node: Promise = self
+        while node.inline and node.caller is not None:
+            node = node.caller
+            if node.cancelled_flag.compareAndSet(True, False):
+                return True
+        return False
+
     def set_waiting(self, inner: "Promise") -> None:
+        """Record the wait. A pending cancel goes to ``inner`` at once."""
+        if inner is None:
+            return
+        pending = not inner._joined() and self._take_from_callers()
         self.wait_lock.acquireUninterruptibly()
-        cancelled_now = False
         try:
-            if self.cancelled_flag.get():
-                cancelled_now = True
-            else:
-                self.waiting_on = inner
+            self.waiting_on = inner
+            self.driven = True
+            if self.cancelled_flag.compareAndSet(True, False):
+                pending = True
+            if self._was_cancelled():
+                pending = True
+            self.cancel_sent = pending
         finally:
             self.wait_lock.release()
-        if cancelled_now and inner is not None:
-            inner.cancel()
+        if pending and not inner.cancel():
+            self.cancelled_flag.set(True)
 
     def set_cancel_hook(self, hook: Runnable) -> None:
+        """Set the code that ``cancel`` runs on its own thread. It must not block."""
         self.wait_lock.acquireUninterruptibly()
         cancelled_now = False
         try:
-            if self.cancelled_flag.get():
-                cancelled_now = True
-            else:
+            cancelled_now = self._was_cancelled()
+            if not cancelled_now and not self.published.get():
                 self.cancel_hook = hook
         finally:
             self.wait_lock.release()
@@ -462,31 +498,112 @@ class Promise(Runnable):
                 watch_error(self, error, self.observed, self.reported)
 
     def cancel(self) -> bool:
-        if self.published.get():
-            return False
-        self.cancelled_flag.set(True)
+        """Cancel the innermost wait. If there is none, the next wait raises."""
+        return self._cancel(cast(Object, None))
+
+    def cancel_from(self, owner: Object) -> bool:
+        """Do ``cancel()``, and record ``owner`` as the sender."""
+        return self._cancel(owner)
+
+    def cancelled_by(self, owner: Object) -> bool:
+        """Tell if ``owner`` sent the last cancel. An outside cancel wins."""
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            return owner is not None and self.cancel_owner is owner
+        finally:
+            self.wait_lock.release()
+
+    def retract_cancel(self, owner: Object) -> bool:
+        """Drop a cancel of ``owner`` that is not delivered yet."""
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            if owner is None or self.cancel_owner is not owner:
+                return False
+            return self.cancelled_flag.compareAndSet(True, False)
+        finally:
+            self.wait_lock.release()
+
+    def forget_delivered_cancel(self) -> None:
+        """Let a new owner count again. A cancel before its block is not its own."""
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            if not self.cancelled_flag.get():
+                self.outside_cancel = False
+        finally:
+            self.wait_lock.release()
+
+    def _note_cancel(self, owner: Object) -> None:
+        """Record the sender. The caller holds ``wait_lock``."""
+        if owner is None:
+            self.outside_cancel = True
+            self.cancel_owner = cast(Object, None)
+        elif not self.outside_cancel:
+            self.cancel_owner = owner
+
+    def _cancel(self, owner: Object) -> bool:
         inner = cast(Promise, None)
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            if self.published.get():
+                return False
+            self._note_cancel(owner)
+            inner = self.waiting_on
+            self.cancel_sent = inner is not None
+        finally:
+            self.wait_lock.release()
+        if not self._runs_own_code():
+            return self._cancel_now()
+        # No lock is held here: ``inner`` takes its own lock.
+        while inner is None or not inner.cancel():
+            seen = inner
+            self.wait_lock.acquireUninterruptibly()
+            try:
+                if self.published.get():
+                    return False
+                inner = self.waiting_on
+                if inner is None or inner is seen:
+                    self.cancelled_flag.set(True)
+                    return True
+                self.cancel_sent = True
+            finally:
+                self.wait_lock.release()
+        return True
+
+    def _runs_own_code(self) -> bool:
+        """Tell if code that has started must end this promise.
+
+        A task that has not started gives its only turn to this thread, so
+        its body never runs.
+        """
+        if self.driven:
+            return True
+        if not self.is_coroutine:
+            return False
+        if self.started.get() or not self.ready.compareAndSet(True, False):
+            return True
+        if not self.started.get():
+            return False
+        # It started and paused after the first check. Give the turn back.
+        self.schedule_self()
+        return True
+
+    def _cancel_now(self) -> bool:
+        if not self._claim():
+            return False
+        if self.task is None:
+            self.ready.set(False)
+        self.error = CancelledError()
         hook = cast(Runnable, None)
         self.wait_lock.acquireUninterruptibly()
         try:
-            inner = self.waiting_on
             hook = self.cancel_hook
-            self.waiting_on = cast(Promise, None)
             self.cancel_hook = cast(Runnable, None)
         finally:
             self.wait_lock.release()
+        self._publish()
         if hook is not None:
             run_task(hook)
-        if inner is not None:
-            inner.cancel()
-        if self.is_coroutine and self.started.get():
-            return True
-        self.ready.set(False)
-        if self._claim():
-            self.error = CancelledError()
-            self._publish()
-            return True
-        return self.cancelled_flag.get() and isinstance(self.error, CancelledError)
+        return True
 
     def cancelled(self) -> bool:
         return self.published.get() and isinstance(self.error, CancelledError)
@@ -513,33 +630,91 @@ class Promise(Runnable):
         return self.value
 
     def resume_wait(self, wait: "Promise") -> Object:
-        if self.cancelled_flag.compareAndSet(True, False):
+        """Return or raise the result of ``wait``, or deliver a pending cancel.
+
+        When ``wait`` is a part of this same task (``_joined``), its value can
+        be a lock that nobody else can hand back. So a pending cancel then
+        stays for the next wait, as in CPython, where no cancel can come
+        between the two.
+        """
+        sent = False
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            self.waiting_on = cast(Promise, None)
+            sent = self.cancel_sent
+            self.cancel_sent = False
+        finally:
+            self.wait_lock.release()
+        joined = wait._joined()
+        if (joined or sent) and wait.cancelled_flag.compareAndSet(True, False):
+            self._keep_cancel(sent)
+        if joined:
+            return wait.value_or_throw()
+        if (
+            self.cancelled_flag.compareAndSet(True, False)
+            or self._take_from_callers()
+        ):
             wait.observed.set(True)
             if isinstance(wait.error, CancelledError):
                 raise wait.error
             raise CancelledError()
         return wait.value_or_throw()
 
+    def _keep_cancel(self, sent: bool) -> None:
+        """Take over a cancel that the wait got but did not deliver."""
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            if not sent:
+                self._note_cancel(cast(Object, None))
+            self.cancelled_flag.set(True)
+        finally:
+            self.wait_lock.release()
+
+    def _waits_for(self) -> "Promise":
+        self.wait_lock.acquireUninterruptibly()
+        try:
+            return self.waiting_on
+        finally:
+            self.wait_lock.release()
+
+    def _run_ready_wait(self) -> bool:
+        """Run one step of the first task in the chain of waits that is ready.
+
+        The limit stops a chain that waits for itself.
+        """
+        node: Promise = self
+        depth = 0
+        while node is not None and depth < 64:
+            if node.ready.get():
+                node.run()
+                return True
+            node = node._waits_for()
+            depth = depth + 1
+        return False
+
+    def _help_until_done(self) -> None:
+        """Wait on a pool thread, and run what the result can depend on.
+
+        First the tasks that this promise waits for. A task of the queue runs
+        here only when each pool thread waits in this loop, because this
+        ``get`` cannot return before that task ends.
+        """
+        caller = swap_current_task(cast(Promise, None))
+        pool_watch(1)
+        try:
+            while not self.is_done():
+                epoch = pool_epoch()
+                if not self._run_ready_wait() and not self.is_done():
+                    _run_helped(pool_take(epoch))
+        finally:
+            pool_watch(-1)
+            _ = swap_current_task(caller)
+
     def get(self) -> Object:
         self.observed.set(True)
         if not self.is_done():
             if is_pool_thread():
-                enter_blocking()
-                try:
-                    while not self.is_done():
-                        self.run()
-                        if self.is_done():
-                            break
-                        inner = self.waiting_on
-                        if inner is None:
-                            break
-                        try:  # noqa: SIM105
-                            inner.get()
-                        except Throwable:
-                            pass
-                        self.ready.set(True)
-                finally:
-                    exit_blocking()
+                self._help_until_done()
             else:
                 check_not_ui_thread()
         self.sem.acquireUninterruptibly()
@@ -3290,16 +3465,37 @@ def is_pool_thread() -> bool:
     return False
 
 
-def in_blocking_mode() -> bool:
-    return False
-
-
-def enter_blocking() -> None:
+def pool_signal() -> None:
+    """Wake each pool thread that waits in ``Promise.get``."""
     return
 
 
-def exit_blocking() -> None:
-    return
+def pool_watch(delta: int) -> None:
+    """Count the pool threads in ``Promise.get``. No signal is sent for 0."""
+    _ = delta
+
+
+def pool_epoch() -> int:
+    """Return the number of signals. Read it before you look for work."""
+    return 0
+
+
+def pool_take(epoch: int) -> Runnable:
+    """Wait for a signal after ``epoch``, and return ``None``.
+
+    When all pool threads wait here, one gets a task of the queue.
+    """
+    _ = epoch
+    return cast(Runnable, None)
+
+
+def _run_helped(task: Runnable) -> None:
+    if task is None:
+        return
+    try:
+        run_task(task)
+    except Throwable as error:
+        report_error(error)
 
 
 def schedule_delay(delay_ms: int, task: Runnable) -> Object:
@@ -3376,6 +3572,16 @@ def io_executor() -> ExecutorService:
 
 
 def submit_io(task: Runnable) -> None:
+    io_executor().execute(task)
+
+
+def submit_io_write(task: Runnable) -> None:
+    """Run a connect, a write, or a drain. A blocked read cannot stop it."""
+    io_executor().execute(task)
+
+
+def submit_io_close(task: Runnable) -> None:
+    """Close a socket or a connection. Blocked reads and writes cannot stop it."""
     io_executor().execute(task)
 
 

@@ -210,63 +210,39 @@ _IS_POOL_THREAD = """.method public static is_pool_thread()Z
 .end method
 """
 
-_IN_BLOCKING_MODE = """.method public static in_blocking_mode()Z
+_POOL_SIGNAL = """.method public static pool_signal()V
+    .limit stack 0
+    .limit locals 0
+    invokestatic py2apk$PoolHelp/signal()V
+    return
+.end method
+"""
+
+_POOL_WATCH = """.method public static pool_watch(I)V
     .limit stack 2
     .limit locals 1
-    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
-    astore_0
-    aload_0
-    instanceof py2apk$PoolThread
-    ifeq L_not_blocking
-    aload_0
-    checkcast py2apk$PoolThread
-    getfield py2apk$PoolThread/blocking I
-    ifle L_not_blocking
-    iconst_1
-    ireturn
-L_not_blocking:
-    iconst_0
-    ireturn
-.end method
-"""
-
-_ENTER_BLOCKING = """.method public static enter_blocking()V
-    .limit stack 3
-    .limit locals 1
-    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
-    astore_0
-    aload_0
-    instanceof py2apk$PoolThread
-    ifeq L_enter_done
-    aload_0
-    checkcast py2apk$PoolThread
-    dup
-    getfield py2apk$PoolThread/blocking I
-    iconst_1
-    iadd
-    putfield py2apk$PoolThread/blocking I
-L_enter_done:
+    getstatic py2apk$PoolHelp/WATCHERS Ljava/util/concurrent/atomic/AtomicInteger;
+    iload_0
+    invokevirtual java/util/concurrent/atomic/AtomicInteger/addAndGet(I)I
+    pop
     return
 .end method
 """
 
-_EXIT_BLOCKING = """.method public static exit_blocking()V
-    .limit stack 3
+_POOL_EPOCH = """.method public static pool_epoch()I
+    .limit stack 1
+    .limit locals 0
+    getstatic py2apk$PoolHelp/epoch I
+    ireturn
+.end method
+"""
+
+_POOL_TAKE = """.method public static pool_take(I)Ljava/lang/Runnable;
+    .limit stack 1
     .limit locals 1
-    invokestatic java/lang/Thread/currentThread()Ljava/lang/Thread;
-    astore_0
-    aload_0
-    instanceof py2apk$PoolThread
-    ifeq L_exit_done
-    aload_0
-    checkcast py2apk$PoolThread
-    dup
-    getfield py2apk$PoolThread/blocking I
-    iconst_1
-    isub
-    putfield py2apk$PoolThread/blocking I
-L_exit_done:
-    return
+    iload_0
+    invokestatic py2apk$PoolHelp/take(I)Ljava/lang/Runnable;
+    areturn
 .end method
 """
 
@@ -412,15 +388,19 @@ _IO_EXECUTOR = """.method public static io_executor()Ljava/util/concurrent/Execu
 .end method
 """
 
-_SUBMIT_IO = """.method public static submit_io(Ljava/lang/Runnable;)V
+
+def _submit_method(name: str, holder: str) -> str:
+    """Return a method that gives its task to the pool of ``holder``."""
+    return f""".method public static {name}(Ljava/lang/Runnable;)V
     .limit stack 2
     .limit locals 1
-    getstatic py2apk$IoExecutorHolder/instance Ljava/util/concurrent/ExecutorService;
+    getstatic py2apk${holder}/instance Ljava/util/concurrent/ExecutorService;
     aload_0
     invokeinterface java/util/concurrent/ExecutorService/execute(Ljava/lang/Runnable;)V 2
     return
 .end method
 """
+
 
 RUNTIME_METHODS = {
     "order_with": _ORDER_WITH,
@@ -430,9 +410,10 @@ RUNTIME_METHODS = {
     "truth": _TRUTH,
     "is_ui_thread": _IS_UI_THREAD,
     "is_pool_thread": _IS_POOL_THREAD,
-    "in_blocking_mode": _IN_BLOCKING_MODE,
-    "enter_blocking": _ENTER_BLOCKING,
-    "exit_blocking": _EXIT_BLOCKING,
+    "pool_signal": _POOL_SIGNAL,
+    "pool_watch": _POOL_WATCH,
+    "pool_epoch": _POOL_EPOCH,
+    "pool_take": _POOL_TAKE,
     "schedule_delay": _SCHEDULE_DELAY,
     "cancel_delay": _CANCEL_DELAY,
     "warm_pool": _WARM_POOL,
@@ -443,6 +424,8 @@ RUNTIME_METHODS = {
     "swap_current_task": _SWAP_CURRENT_TASK,
     "current_task": _CURRENT_TASK,
     "io_executor": _IO_EXECUTOR,
-    "submit_io": _SUBMIT_IO,
+    "submit_io": _submit_method("submit_io", "IoExecutorHolder"),
+    "submit_io_write": _submit_method("submit_io_write", "IoWriteExecutorHolder"),
+    "submit_io_close": _submit_method("submit_io_close", "IoCloseExecutorHolder"),
 }
 """The text that replaces each method of the same name in ``py2apk.py``."""

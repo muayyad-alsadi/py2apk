@@ -5,10 +5,12 @@ from __future__ import annotations
 import ast
 import json
 from collections.abc import Callable, Iterator, Sequence
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
+from Py2APK.compiler_j.generators import _has_yield
 from Py2APK.compiler_j.generic import (
     _is_tuple,
     _items_of,
@@ -45,6 +47,9 @@ _PROMISE_DESCRIPTOR = _descriptor(_PY2APK_PROMISE)
 _OBJECT_DESCRIPTOR = "Ljava/lang/Object;"
 _AWAIT_UNKNOWN = "await:unknown"
 
+_OWN_TASK_CALLS = frozenset({"caller_task", "current_task"})
+"""A body that calls one of these needs a task object of its own."""
+
 
 def _waited(node: ast.expr) -> ast.Await:
     return ast.copy_location(_Suspend(node), node)
@@ -54,8 +59,20 @@ def _tuple_of(items: list[ast.expr], node: ast.AST) -> ast.Tuple:
     return ast.copy_location(ast.Tuple(list(items), ast.Load()), node)
 
 
-def _node_suspends(node: ast.AST) -> bool:
-    if isinstance(node, ast.Await) and not isinstance(node, _Run):
+def _calls_plain(node: ast.expr, plain: frozenset[str]) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in plain
+    )
+
+
+def _node_suspends(node: ast.AST, plain: frozenset[str]) -> bool:
+    if (
+        isinstance(node, ast.Await)
+        and not isinstance(node, _Run)
+        and not _calls_plain(node.value, plain)
+    ):
         return True
     if isinstance(node, ast.AsyncFor):
         return True
@@ -63,11 +80,27 @@ def _node_suspends(node: ast.AST) -> bool:
         node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
     ):
         return False
-    return any(_node_suspends(child) for child in ast.iter_child_nodes(node))
+    return any(_node_suspends(child, plain) for child in ast.iter_child_nodes(node))
 
 
-def _stmts_suspend(stmts: list[ast.stmt]) -> bool:
-    return any(_node_suspends(stmt) for stmt in stmts)
+def _stmts_suspend(
+    stmts: list[ast.stmt], plain: frozenset[str] = frozenset()
+) -> bool:
+    """Return whether an ``await`` can pause. A call of a ``plain`` name cannot."""
+    return any(_node_suspends(stmt, plain) for stmt in stmts)
+
+
+def _bound_names(node: ast.AsyncFunctionDef) -> frozenset[str]:
+    """Return each name that the function binds, so it hides a module name."""
+    names: set[str] = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.arg):
+            names.add(child.arg)
+        elif isinstance(child, ast.Name) and not isinstance(child.ctx, ast.Load):
+            names.add(child.id)
+        elif isinstance(child, ast.ExceptHandler) and child.name is not None:
+            names.add(child.name)
+    return frozenset(names)
 
 
 class _AsyncIteratorMixin(_CompilerBase):
@@ -940,21 +973,70 @@ class _AsyncMixin(_AsyncIteratorMixin):
     def _await_expression(self, node: ast.Await, expected: str | None) -> str:
         return self._await_result(node, expected, emit=True)
 
+    @cached_property
+    def _plain_async(self) -> frozenset[str]:
+        """The module functions that ``await`` can call without a task object.
+
+        Such an ``async def`` never pauses: it has no ``await``, or it awaits
+        only direct calls of other names in this set. A cycle stays out.
+        """
+        functions = [
+            item
+            for item in self.tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and not _has_yield(item)
+            and item.name not in self.imported_functions
+            and not self._wants_own_task(item)
+        ]
+        plain: frozenset[str] = frozenset()
+        while True:
+            found = frozenset(
+                item.name
+                for item in functions
+                if not _stmts_suspend(item.body, plain - _bound_names(item))
+            )
+            if found == plain:
+                return plain
+            plain = found
+
+    def _wants_own_task(self, node: ast.AsyncFunctionDef) -> bool:
+        for child in ast.walk(node):
+            if isinstance(child, ast.Attribute) and child.attr in _OWN_TASK_CALLS:
+                return True
+            if not isinstance(child, ast.Name):
+                continue
+            imported = self.imported_functions.get(child.id)
+            name = child.id if imported is None else imported[1]
+            if name in _OWN_TASK_CALLS:
+                return True
+        return False
+
+    def _is_plain_async(self, owner: str, name: str) -> bool:
+        return owner == self.module_internal and name in self._plain_async
+
     def _emit_suspend_on_stack_promise(self) -> None:
+        """Wait for the promise on the stack, and leave its value there.
+
+        A coroutine is its own task. An async generator is not a promise, so
+        its task is ``$promise``, the promise of the running ``__anext__`` or
+        ``aclose``. That task gets the cancel and gives it to ``$wait``.
+        """
         internal = self.generator_internal or self.suspend_internal
         if internal is None:
             raise JasminCompilerError("suspend without a state-machine class")
         is_gen = self.generator_internal is not None
-        blocking = self._label("suspblk")
+
+        def load_task() -> None:
+            self._instruction("aload_0")
+            if is_gen:
+                self._instruction(f"getfield {internal}/$promise Lpy2apk/Promise;")
+
         resume = self._label("suspres")
-        after = self._label("suspaft")
         self.resume_labels.append(resume)
         state = len(self.resume_labels)
         self._instruction("aload_0")
         self._instruction("swap")
         self._instruction(f"putfield {internal}/$wait Lpy2apk/Promise;")
-        self._instruction("invokestatic py2apk/in_blocking_mode()Z")
-        self._instruction(f"ifne {blocking}")
         self._instruction("aload_0")
         self._instruction(f"getfield {internal}/$wait Lpy2apk/Promise;")
         self._instruction("invokevirtual py2apk/Promise/is_done()Z")
@@ -963,16 +1045,15 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self._instruction("aload_0")
         self._emit_int(state)
         self._instruction(f"putfield {internal}/$state I")
-        if not is_gen:
-            self._instruction("aload_0")
-            self._instruction("aload_0")
-            self._instruction(f"getfield {internal}/$wait Lpy2apk/Promise;")
-            self._instruction(
-                "invokevirtual py2apk/Promise/set_waiting(Lpy2apk/Promise;)V"
-            )
+        load_task()
         self._instruction("aload_0")
         self._instruction(f"getfield {internal}/$wait Lpy2apk/Promise;")
+        self._instruction(
+            "invokevirtual py2apk/Promise/set_waiting(Lpy2apk/Promise;)V"
+        )
         self._instruction("aload_0")
+        self._instruction(f"getfield {internal}/$wait Lpy2apk/Promise;")
+        load_task()
         self._instruction("invokevirtual py2apk/Promise/then(Ljava/lang/Runnable;)Z")
         self._instruction(f"ifeq {resume}")
         if is_gen:
@@ -980,42 +1061,28 @@ class _AsyncMixin(_AsyncIteratorMixin):
             self._instruction("areturn")
         else:
             self._instruction("return")
-        self._instruction(f"{blocking}:", indented=False)
+        self._instruction(f"{resume}:", indented=False)
+        load_task()
         self._instruction("aload_0")
         self._instruction(f"getfield {internal}/$wait Lpy2apk/Promise;")
-        self._instruction("invokevirtual py2apk/Promise/get()Ljava/lang/Object;")
+        self._instruction(
+            "invokevirtual py2apk/Promise/resume_wait(Lpy2apk/Promise;)Ljava/lang/Object;"
+        )
         self._instruction("aload_0")
         self._instruction("aconst_null")
         self._instruction(f"putfield {internal}/$wait Lpy2apk/Promise;")
-        self._instruction(f"goto {after}")
-        self._instruction(f"{resume}:", indented=False)
-        if is_gen:
-            self._instruction("aload_0")
-            self._instruction(f"getfield {internal}/$wait Lpy2apk/Promise;")
-            self._instruction(
-                "invokevirtual py2apk/Promise/value_or_throw()Ljava/lang/Object;"
-            )
-        else:
-            self._instruction("aload_0")
-            self._instruction("aload_0")
-            self._instruction(f"getfield {internal}/$wait Lpy2apk/Promise;")
-            self._instruction(
-                "invokevirtual py2apk/Promise/resume_wait(Lpy2apk/Promise;)Ljava/lang/Object;"
-            )
-        self._instruction("aload_0")
-        self._instruction("aconst_null")
-        self._instruction(f"putfield {internal}/$wait Lpy2apk/Promise;")
-        self._instruction(f"{after}:", indented=False)
 
     def _await_promise(
         self, node: ast.Await, expr: ast.expr, expected: str | None
     ) -> str:
         element = self._promise_element(expr)
         if element is not None:
-            emitted = False
+            called: str | None = None
             if not isinstance(node, _Run) and isinstance(expr, ast.Call):
-                emitted = self._emit_direct_async_call(expr, element) is not None
-            if not emitted:
+                called = self._emit_direct_async_call(expr, element)
+            if called == "result":
+                return element
+            if called is None:
                 _ = self._expression(expr)
             if not isinstance(node, _Run) and self._can_suspend():
                 self._emit_suspend_on_stack_promise()
@@ -1168,7 +1235,8 @@ class _AsyncMixin(_AsyncIteratorMixin):
             _jvm_descriptor(descriptor)
             for _field_name, _local_name, descriptor in capture_defs
         )
-        has_suspend = _stmts_suspend(node.body)
+        plain = self._is_plain_async(self.class_internal, node.name)
+        has_suspend = not plain and _stmts_suspend(node.body)
         saved = (
             self.instructions,
             self.locals,
@@ -1214,6 +1282,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
                 task_internal,
                 is_static=is_static,
                 has_suspend=has_suspend,
+                plain=plain,
             )
         finally:
             (
@@ -1252,6 +1321,11 @@ class _AsyncMixin(_AsyncIteratorMixin):
             enter,
             enter_limit,
         )
+        if plain:
+            name = f"{node.name}$plain({params}){_jvm_descriptor(element)}"
+            self._append_async_method(f"{access} {name}", body, body_limit)
+            body = self._plain_body_lines(name, element, capture_defs, task_internal)
+            body_limit = 1
         text = self._async_task_class(
             task_internal,
             element,
@@ -1266,6 +1340,24 @@ class _AsyncMixin(_AsyncIteratorMixin):
         if any(name == filename for name, _text in self.extra_classes):
             filename = self.class_internal.replace("/", "$") + f"$async${serial}.j"
         self.extra_classes.append((filename, text))
+
+    def _plain_body_lines(
+        self,
+        name: str,
+        element: str,
+        capture_defs: list[tuple[str, str, str]],
+        task_internal: str,
+    ) -> list[str]:
+        """Return the task body that calls the ``$plain`` method ``name``."""
+        lines: list[str] = []
+        for field_name, _local_name, descriptor in capture_defs:
+            lines.append("    aload_0")
+            lines.append(
+                f"    getfield {task_internal}/{field_name} {_jvm_descriptor(descriptor)}"
+            )
+        lines.append(f"    invokestatic {self.class_internal}/{name}")
+        lines.append(f"    {'return' if element == 'V' else _return_opcode(element)}")
+        return lines
 
     def _emit_async_wrapper(
         self,
@@ -1462,24 +1554,6 @@ class _AsyncMixin(_AsyncIteratorMixin):
         )
         self._instruction("return")
 
-    def _suspend_dispatch_lines(
-        self, internal: str, start_label: str, done_label: str
-    ) -> list[str]:
-        lines = [
-            "    aload_0",
-            f"    getfield {internal}/$state I",
-            "    aload_0",
-            "    iconst_m1",
-            f"    putfield {internal}/$state I",
-            "    lookupswitch",
-            f"    0 : {start_label}",
-        ]
-        for index, label in enumerate(self.resume_labels, start=1):
-            lines.append(f"    {index} : {label}")
-        lines.append(f"    default : {done_label}")
-        lines.append(f"{start_label}:")
-        return lines
-
     def _compile_async_body(
         self,
         node: ast.AsyncFunctionDef,
@@ -1489,7 +1563,12 @@ class _AsyncMixin(_AsyncIteratorMixin):
         *,
         is_static: bool,
         has_suspend: bool,
+        plain: bool,
     ) -> tuple[list[str], int, list[tuple[str, str]]]:
+        """Compile the body for the task class, or for ``$plain`` if ``plain``.
+
+        ``$plain`` is static, so its parameters start at slot 0.
+        """
         self.instructions = []
         self.locals = {}
         self.next_local = 1
@@ -1515,7 +1594,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self.generator_exhausted = None
         self.resume_labels = []
         self.yield_cursor = 0
-        slot = 1
+        slot = 0 if plain else 1
         for field_name, local_name, descriptor in capture_defs:
             self.locals[local_name] = (slot, descriptor)
             self.preview_locals[local_name] = descriptor
@@ -1528,7 +1607,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         self._note_parameter_annotations(regular)
         self._classify_lists(node)
         if not has_suspend:
-            for field_name, local_name, descriptor in capture_defs:
+            for field_name, local_name, descriptor in () if plain else capture_defs:
                 self._instruction("aload_0")
                 self._instruction(
                     f"getfield {task_internal}/{field_name} {_jvm_descriptor(descriptor)}"
@@ -1594,7 +1673,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
         spill_lines = self._spill_generator_fields()
         for mark in reversed(self.generator_spill_marks):
             self.instructions[mark:mark] = spill_lines
-        prefix = self._reload_generator_fields() + self._suspend_dispatch_lines(
+        prefix = self._reload_generator_fields() + self._state_dispatch_lines(
             task_internal, start_label, done_label
         )
         self.instructions[load_mark:load_mark] = prefix
@@ -1747,7 +1826,10 @@ class _AsyncMixin(_AsyncIteratorMixin):
         )
         return lines
 
-    def _async_task_suspend_run(self, task_internal: str) -> list[str]:
+    def _async_task_suspend_run(
+        self, task_internal: str, current: Sequence[str] = ("    aload_0",)
+    ) -> list[str]:
+        """Return ``run()``. ``current`` loads the task that the step runs as."""
         skip = self._label("async_skip")
         try_lbl = self._label("async_run_try")
         end_lbl = self._label("async_run_end")
@@ -1760,7 +1842,7 @@ class _AsyncMixin(_AsyncIteratorMixin):
             "    aload_0",
             "    invokevirtual py2apk/Promise/claim_step()Z",
             f"    ifeq {skip}",
-            "    aload_0",
+            *current,
             "    invokestatic py2apk/swap_current_task(Lpy2apk/Promise;)Lpy2apk/Promise;",
             "    astore_1",
             f"{try_lbl}:",

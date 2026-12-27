@@ -609,6 +609,132 @@ def main(args: list[str]) -> None:
             srv.shutdown()
             srv.server_close()
 
+    def test_cancel_before_the_job_starts_sends_nothing(self) -> None:
+        paths: list[str] = []
+
+        class _Record(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                pass
+
+            def do_POST(self) -> None:
+                paths.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), _Record) as srv:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            source = f'''\
+import asyncio
+import time
+import aiohttp
+
+
+def busy() -> int:
+    time.sleep(1)
+    return 1
+
+
+async def job() -> int:
+    return await asyncio.to_thread(busy)
+
+
+async def post(url: str) -> None:
+    async with aiohttp.ClientSession() as s:
+        async with s.post(url, data=b"pay") as r:
+            print("status", r.status)
+
+
+async def go() -> None:
+    url = "http://127.0.0.1:{srv.server_address[1]}"
+    ts = [asyncio.create_task(job()) for _ in range(64)]
+    await asyncio.sleep(0.2)
+    t = asyncio.create_task(post(url + "/cancelled"))
+    await asyncio.sleep(0.2)
+    t.cancel()
+    try:
+        await t
+    except asyncio.CancelledError:
+        print("cancelled")
+    for x in ts:
+        await x
+    await post(url + "/later")
+
+
+def main(args: list[str]) -> None:
+    asyncio.run(go())
+'''
+            out = _run_program(self, source)
+            srv.shutdown()
+        self.assertEqual(out.splitlines(), ["cancelled", "status 200"])
+        self.assertEqual(paths, ["/later"])
+
+    def test_slow_disconnect_does_not_stop_the_timer(self) -> None:
+        class _Stall(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"abcd")
+                self.wfile.flush()
+                time.sleep(6.0)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Stall)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        source = f'''\
+import asyncio
+import time
+import aiohttp
+
+
+def busy() -> int:
+    time.sleep(2)
+    return 1
+
+
+async def io() -> None:
+    await asyncio.to_thread(busy)
+    print("job of 2 s")
+
+
+async def tick() -> None:
+    await asyncio.sleep(0.6)
+    print("sleep of 0.6 s")
+
+
+async def get(url: str) -> None:
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6.0)) as s:
+        async with s.get(url) as r:
+            print("status", r.status)
+
+
+async def go() -> None:
+    k = asyncio.create_task(tick())
+    j = asyncio.create_task(io())
+    try:
+        await asyncio.wait_for(get("http://127.0.0.1:{srv.server_address[1]}/x"), 0.3)
+    except TimeoutError:
+        print("timeout")
+    await k
+    await j
+
+
+def main(args: list[str]) -> None:
+    asyncio.run(go())
+'''
+        try:
+            out = _run_program(self, source)
+        finally:
+            srv.shutdown()
+            srv.socket.close()
+        self.assertEqual(
+            out.splitlines(), ["timeout", "sleep of 0.6 s", "job of 2 s"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

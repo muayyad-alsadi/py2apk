@@ -143,6 +143,15 @@ exit truth test and first exit argument through the `_ExitTrue` and
 each `await` inside an `async def` into statement position as a `_Suspend`
 node while preserving left-to-right order, short-circuiting, and
 `while ... else` semantics, leaving typed dispatch to the Jasmin writer.
+A value to the left of an `await` is saved in a new local only when the wait
+can change it. `super()`, a lambda, and an empty list or dict stay in place,
+because in a local they lose their type. The names of a comprehension that
+becomes a loop get new private names. `and` and `or` in a test become
+branches, so their two sides can have different types.
+
+`facts.py` holds `eager_call_lambda`, for `asyncio.to_thread(f, x)`. The
+writer saves `f` and `x` in locals before it makes this lambda, so the names
+in it are not captures.
 
 `text_formats.py` holds `format_builtin`, `str_format`, `str_format_map`,
 and `percent_format`. Each lowers literal templates (and literal

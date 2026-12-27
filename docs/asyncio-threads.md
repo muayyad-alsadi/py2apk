@@ -259,6 +259,10 @@ This table shows the cost of `await`, and that a waiting task keeps no
 thread. It has **no network**, so it says nothing about connections. For
 threads and connections, see "Where we are now".
 
+These numbers are from commit `5574306`. After it, an `await` of a function
+of the same file that never waits is a plain call: about 0.001 µs on OpenJDK
+when the code is warm. Not measured again on Android.
+
 | Test | OpenJDK 25 | Android API 35 |
 |---|---|---|
 | One `await` of a small `async def` | 0.802 µs | 0.751 µs |

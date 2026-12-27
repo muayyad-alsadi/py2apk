@@ -1,15 +1,22 @@
 """Context helpers from ``contextlib``.
 
 ``@contextmanager`` is a marker. The compiler rewrites one ``yield`` into
-``__enter__`` and ``__exit__``. ``suppress`` is recognized at ``with``.
+``__enter__`` and ``__exit__``. ``suppress`` is a marker that ``with`` reads.
 ``nullcontext`` supports both ``with`` and ``async with``.
 """
 
-import py2apk
 from java.lang import AutoCloseable, Object, Throwable
+from java.lang.reflect import (
+    InvocationTargetException,  # ty: ignore[missing-module-member]
+)
+from py2apk import Promise
 
 
 class contextmanager:
+    pass
+
+
+class suppress:
     pass
 
 
@@ -42,8 +49,18 @@ class aclosing:
         exc_value: BaseException | None,
         traceback: object,
     ) -> None:
-        pending: py2apk.Promise[Object] = py2apk.aclose_promise(self.thing)  # ty: ignore[invalid-type-form]
-        await pending  # ty: ignore[invalid-await]
+        method = self.thing.getClass().getMethod("aclose", None)  # ty: ignore[missing-attribute]
+        try:
+            result = method.invoke(self.thing, None)
+        except InvocationTargetException as error:
+            cause = error.getCause()
+            if cause is not None:
+                raise cause  # noqa: B904
+            raise
+        if not isinstance(result, Promise):
+            return
+        pending: Promise[Object] = result  # ty: ignore[invalid-type-form]
+        await pending
 
 
 class nullcontext:

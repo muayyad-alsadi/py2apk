@@ -12,8 +12,8 @@ from Py2APK.compiler_j.generators import (
     _loaded_names,
     _named_targets,
 )
-from Py2APK.compiler_j.generic import _OBJECT
-from Py2APK.compiler_j.passes.facts import get_function_facts
+from Py2APK.compiler_j.generic import _OBJECT, _is_empty_container
+from Py2APK.compiler_j.passes.facts import get_function_facts, is_eager_call
 from Py2APK.compiler_j.types import (
     _STRING,
     _UNBOX_METHODS,
@@ -447,6 +447,8 @@ class _LambdasMixin(_CompilerBase):
             raise self.error(node, "expected a Callable type")
         internal, parameters, result = parsed
         self._require_plain_lambda(node, len(parameters))
+        if is_eager_call(node):
+            node = self._save_call_parts(node)
         names = [arg.arg for arg in node.args.args]
         captures = self._function_captures(node, set(names))
         self._ensure_function_base(internal, parameters, result)
@@ -474,6 +476,42 @@ class _LambdasMixin(_CompilerBase):
         self._push_function_value(owner, captures)
         self.extra_classes.append((f"{simple}$fn${self.lambda_serial}.j", text))
         return expected
+
+    def _save_call_part(self, value: ast.expr) -> ast.expr:
+        """Store ``value`` in a new local, and return the expression to read it."""
+        if isinstance(value, ast.Starred):
+            saved = self._save_call_part(value.value)
+            return ast.copy_location(ast.Starred(saved, ast.Load()), value)
+        if (
+            isinstance(value, ast.Constant | ast.Lambda)
+            or _is_empty_container(value)
+            or self._is_type_reference(value)
+            or (isinstance(value, ast.Name) and value.id not in self.locals)
+        ):
+            return value
+        self.lambda_serial += 1
+        name = f"$thread{self.lambda_serial}"
+        self._assign(ast.copy_location(ast.Name(name, ast.Store()), value), value)
+        return ast.copy_location(ast.Name(name, ast.Load()), value)
+
+    def _save_call_parts(self, node: ast.Lambda) -> ast.Lambda:
+        """Evaluate the function and the arguments of the call before the lambda."""
+        call = node.body
+        if not isinstance(call, ast.Call):
+            return node
+        func = call.func
+        if isinstance(func, ast.Attribute) and not self._is_type_reference(func):
+            owner = self._save_call_part(func.value)
+            func = ast.copy_location(ast.Attribute(owner, func.attr, ast.Load()), func)
+        elif not isinstance(func, ast.Attribute):
+            func = self._save_call_part(func)
+        args = [self._save_call_part(arg) for arg in call.args]
+        keywords = [
+            ast.copy_location(ast.keyword(k.arg, self._save_call_part(k.value)), k)
+            for k in call.keywords
+        ]
+        made = ast.copy_location(ast.Call(func, args, keywords), call)
+        return ast.copy_location(ast.Lambda(node.args, made), node)
 
     def _require_plain_lambda(self, node: ast.Lambda, count: int) -> None:
         if (

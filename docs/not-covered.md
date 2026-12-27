@@ -33,7 +33,10 @@ These are not in the module:
   streamed network chunks.
 - One blocked read can go past `ClientTimeout.total` by at most the time
   left when that read started.
-- Not supported: `wait_for`, `timeout`, `task.cancel()`, `ws_connect`,
+- A cancel of a request that waits for an I/O thread sends nothing. A cancel
+  that comes later closes the connection, but the server can already have the
+  request.
+- Not supported: `ws_connect`,
   `TCPConnector(limit=...)`, module-level `get`/`post` (not in CPython
   either), HTTP servers, `ssl=False`, `GET` with a body, proxy
   authentication, `yarl.URL` (`resp.url` is `str`), `RequestInfo`,
@@ -267,8 +270,9 @@ of racing the state machine. `Future.get()` wraps failures in
 `Semaphore.acquireUninterruptibly()`, keeps the interrupt status, and
 continues. The shared pool keeps 4 ready daemon threads, grows to a hard
 ceiling of 16, and queues extra tasks; blocking I/O calls (`to_thread`,
-streams, and `aiohttp`) use a separate I/O pool (4 ready threads, ceiling
-64). On the UI thread, start an `async def` without waiting; `asyncio.run`
+reads of streams, and `aiohttp`) use a separate I/O pool (4 ready threads,
+ceiling 64). When 64 of them wait, the next one waits in the queue. On the UI
+thread, start an `async def` without waiting; `asyncio.run`
 and blocking `Promise.get()` raise `RuntimeError` there.
 
 Two blocking cases can still stall the 16-thread pool if 16 tasks occupy
@@ -277,9 +281,10 @@ all threads at once:
 1. **Waiting on a Java `Future` queued on the same pool.** API 21 `Future`
    has no callback, so `await future` blocks its thread. Use an `async def`
    or a separate Java pool.
-2. **16 pool threads blocking in `Promise.get()` from a normal `def`**
-   waiting on already-started paused tasks. Use `async def` and `await`
-   instead of `Promise.get()` on pool threads.
+2. **16 pool threads blocking in `Promise.get()` from a normal `def`.** They
+   then run tasks of the queue. But a `get()` cannot return before the task
+   that it runs ends. If that task needs the caller to go on, both wait with
+   no end. Use `async def` and `await` in place of `Promise.get()`.
 
 ### asyncio
 
@@ -297,6 +302,12 @@ all threads at once:
   a thread of the pool, and not at the `await`. Two tasks can run at the
   same moment, so two tasks that change the same object can lose a change.
   In CPython, only one task runs between two `await`s.
+- Two threads can finish a task and cancel it at the same moment. So
+  `sem.release()` and then `task.cancel()` can still give the permit to the
+  task. In CPython, the cancel always comes first there.
+- `asyncio.to_thread(f)` works, but not `from asyncio import to_thread`, and
+  not a function `f` that returns `str` or another object.
+- `asyncio.Queue[int]` does not compile. Write `asyncio.Queue`.
 - No `except*` syntax (`except ExceptionGroup as eg:` works), no event loop
   objects, transports, `start_server`, or subprocesses.
 - Long CPU loops without `await` do not preempt automatically (measured

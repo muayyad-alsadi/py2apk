@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 _FACTS_ATTR = "_py2apk_function_facts"
 _FIELD_LIST_ATTR = "_py2apk_field_list"
+_EAGER_CALL_ATTR = "_py2apk_eager"
 
 GROW_METHODS = frozenset(
     {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
@@ -92,6 +93,22 @@ def get_function_facts(
 def is_field_list(node: ast.List) -> bool:
     """Return True when pass 2 marked *node* as an inline field list literal."""
     return bool(getattr(node, _FIELD_LIST_ATTR, False))
+
+
+def eager_call_lambda(call: ast.Call) -> ast.Lambda:
+    """Return ``lambda: call``, marked for ``is_eager_call``.
+
+    The writer evaluates the function and the arguments of ``call`` one time,
+    left to right, where the lambda is made, not when it runs.
+    """
+    lam = ast.Lambda(ast.arguments([], [], None, [], [], None, []), call)
+    setattr(lam, _EAGER_CALL_ATTR, True)
+    return lam
+
+
+def is_eager_call(node: ast.Lambda) -> bool:
+    """Return True when ``eager_call_lambda`` made *node*."""
+    return bool(getattr(node, _EAGER_CALL_ATTR, False))
 
 
 def is_function_facts(node: ast.AST, _ctx: Ctx) -> bool:

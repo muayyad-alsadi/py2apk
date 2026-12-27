@@ -1,8 +1,9 @@
 """Tasks, sleep, locks, and network streams.
 
 The ``py2apk`` pool starts 4 ready daemon threads, grows to a hard ceiling of
-16, and queues extra tasks. Up to 16 requests can be open at one time.
-``await`` on a known ``async def`` runs on the same pool thread. On the UI
+16, and queues extra tasks. A task that waits at ``await`` keeps no thread of
+this pool. Blocking calls use other pools: reads and ``to_thread`` use one,
+connect and write use one, and closing a socket uses one. On the UI
 thread, start an ``async def`` without waiting and update views with
 ``runOnUiThread``; calling ``asyncio.run`` there raises ``RuntimeError``.
 There is no event loop. See ``docs/asyncio-threads.md`` for why.
@@ -18,6 +19,7 @@ from java.io import BufferedInputStream, ByteArrayOutputStream, OutputStream
 from java.lang import Object, Runnable, Throwable
 from java.net import InetSocketAddress, Socket
 from java.net import SocketTimeoutException as TimeoutError  # noqa: A004
+from java.util import ArrayList
 from java.util.concurrent import Semaphore as JavaSemaphore
 from py2apk import (
     CancelledError,
@@ -25,13 +27,18 @@ from py2apk import (
     InvalidStateError,  # noqa: F401
     Promise,
     caller_task,
+    cancel_all,
     cancel_delay,
-    in_blocking_mode,
     schedule_delay,
     submit,
     submit_io,
+    submit_io_close,
+    submit_io_write,
 )
 from py2apk import Promise as Task  # noqa: F401
+
+# The longest text that ``readline`` and ``readuntil`` give, as in CPython.
+_LIMIT: int = 65536
 
 
 class QueueEmpty(Exception):
@@ -52,6 +59,14 @@ class IncompleteReadError(EOFError):
         super().__init__("incomplete read")
         self.partial = partial
         self.expected = expected
+
+
+class LimitOverrunError(Exception):
+    consumed: int
+
+    def __init__(self, message: str, consumed: int) -> None:
+        super().__init__(message)
+        self.consumed = consumed
 
 
 class _CompleteSleep(Runnable):
@@ -80,10 +95,7 @@ async def sleep(delay: float, result: Object | None = None) -> Object:
     target: Promise[Object] = Promise()  # ty: ignore[invalid-type-form]
     task = _CompleteSleep(target, result)
     if delay <= 0.0:
-        if in_blocking_mode():
-            target.complete(result)
-        else:
-            submit(task)
+        submit(task)
     else:
         ms = int(delay * 1000.0)
         if ms <= 0:
@@ -91,6 +103,32 @@ async def sleep(delay: float, result: Object | None = None) -> Object:
         handle = schedule_delay(ms, task)
         target.set_cancel_hook(_CancelSleep(handle))
     return await target  # ty: ignore[invalid-await]
+
+
+def _last_index(items: ArrayList, wanted: Object) -> int:
+    """Return the last place of the same object as ``wanted``, or -1."""
+    index = items.size() - 1
+    while index >= 0 and items.get(index) is not wanted:
+        index = index - 1
+    return index
+
+
+def _was_granted(guard: JavaSemaphore, waiters: ArrayList, waiter: Promise) -> bool:
+    """Take a cancelled ``waiter`` out of the line.
+
+    Return True when it already has its permit. Then the caller must pass the
+    permit on. ``release`` gives a permit only while it holds ``guard``, and a
+    waiter gets a value or an error, never both.
+    """
+    guard.acquireUninterruptibly()
+    try:
+        at = _last_index(waiters, waiter)
+        if at >= 0:
+            waiters.remove(at)
+            return False
+        return waiter.error is None
+    finally:
+        guard.release()
 
 
 class Semaphore:
@@ -114,7 +152,12 @@ class Semaphore:
         waiter: Promise[bool] = Promise()  # ty: ignore[invalid-type-form]
         self.waiters.append(waiter)
         self.guard.release()
-        return await waiter  # ty: ignore[invalid-await]
+        try:
+            return await waiter  # ty: ignore[invalid-await]
+        except CancelledError:
+            if _was_granted(self.guard, cast(ArrayList, self.waiters), waiter):
+                self.release()
+            raise
 
     def release(self) -> None:
         woke = cast(Promise, None)
@@ -174,7 +217,12 @@ class BoundedSemaphore:
         waiter: Promise[bool] = Promise()  # ty: ignore[invalid-type-form]
         self.waiters.append(waiter)
         self.guard.release()
-        return await waiter  # ty: ignore[invalid-await]
+        try:
+            return await waiter  # ty: ignore[invalid-await]
+        except CancelledError:
+            if _was_granted(self.guard, cast(ArrayList, self.waiters), waiter):
+                self.release()
+            raise
 
     def release(self) -> None:
         woke = cast(Promise, None)
@@ -223,16 +271,31 @@ class Lock:
         self.held = False
         self.waiters = []
 
-    async def acquire(self) -> bool:
+    def _take(self) -> Promise:
+        """Take the lock and return None, or join the line and return the waiter."""
+        waiter = cast(Promise, None)
         self.guard.acquireUninterruptibly()
-        if not self.held and len(self.waiters) == 0:
-            self.held = True
+        try:
+            if not self.held and len(self.waiters) == 0:
+                self.held = True
+            else:
+                waiter = Promise()
+                self.waiters.append(waiter)
+        finally:
             self.guard.release()
+        return waiter
+
+    async def acquire(self) -> bool:
+        waiter = self._take()
+        if waiter is None:
             return True
-        waiter: Promise[bool] = Promise()  # ty: ignore[invalid-type-form]
-        self.waiters.append(waiter)
-        self.guard.release()
-        return await waiter  # ty: ignore[invalid-await]
+        turn: Promise[bool] = waiter  # ty: ignore[invalid-type-form]
+        try:
+            return await turn  # ty: ignore[invalid-await]
+        except CancelledError:
+            if _was_granted(self.guard, cast(ArrayList, self.waiters), waiter):
+                self.release()
+            raise
 
     def release(self) -> None:
         woke = cast(Promise, None)
@@ -362,11 +425,29 @@ class Condition:
         finally:
             self.guard.release()
         self.lock.release()
+        held = cast(Throwable, None)
         try:
             await waiter  # ty: ignore[invalid-await]
-        finally:
-            await self.lock.acquire()
-        return True
+        except CancelledError as exc:
+            held = cast(Throwable, exc)
+        # A cancel must not leave this method without the lock.
+        while True:
+            queued = self.lock._take()
+            if queued is None:
+                break
+            turn: Promise[bool] = queued  # ty: ignore[invalid-type-form]
+            try:
+                await turn  # ty: ignore[invalid-await]
+                break
+            except CancelledError as exc:
+                held = cast(Throwable, exc)
+                if _was_granted(self.lock.guard, cast(ArrayList, self.lock.waiters), queued):
+                    break
+        if held is None:
+            return True
+        if _was_granted(self.guard, cast(ArrayList, self.waiters), waiter):
+            self.notify()
+        raise held
 
     def notify(self, n: int = 1) -> None:
         if not self.lock.locked():
@@ -439,15 +520,37 @@ class Queue:
             return False
         return self.qsize() >= self.maxsize
 
+    def _give(self, item: Object) -> Promise:
+        """Give ``item`` to the first live getter. Return it, or None.
+
+        The caller holds ``guard``, and publishes the result after it.
+        """
+        while len(self.getters) > 0:
+            candidate = self.getters.pop(0)
+            if candidate.try_claim_value(item):
+                return candidate
+        return cast(Promise, None)
+
+    def _admit(self) -> Promise:
+        """Move the item of the first live putter into a free place.
+
+        The caller holds ``guard``, and publishes the result after it.
+        """
+        while len(self.putters) > 0 and len(self.items) < self.maxsize:
+            candidate = self.putters.pop(0)
+            item = self.putter_items.pop(0)
+            if candidate.try_claim_value(True):
+                self.items.append(item)
+                self.unfinished = self.unfinished + 1
+                self.finished.clear()
+                return candidate
+        return cast(Promise, None)
+
     def put_nowait(self, item: Object) -> None:
         woke = cast(Promise, None)
         self.guard.acquireUninterruptibly()
         try:
-            while len(self.getters) > 0:
-                candidate = self.getters.pop(0)
-                if candidate.try_claim_value(item):
-                    woke = candidate
-                    break
+            woke = self._give(item)
             if woke is None:
                 if self.maxsize > 0 and len(self.items) >= self.maxsize:
                     raise QueueFull()
@@ -464,11 +567,7 @@ class Queue:
         putter = cast(Promise, None)
         self.guard.acquireUninterruptibly()
         try:
-            while len(self.getters) > 0:
-                candidate = self.getters.pop(0)
-                if candidate.try_claim_value(item):
-                    woke = candidate
-                    break
+            woke = self._give(item)
             if woke is not None:
                 self.unfinished = self.unfinished + 1
                 self.finished.clear()
@@ -487,7 +586,40 @@ class Queue:
             return
         if putter is not None:
             wait_put: Promise[bool] = putter  # ty: ignore[invalid-type-form]
-            await wait_put  # ty: ignore[invalid-await]
+            try:
+                await wait_put
+            except CancelledError:
+                self._undo_put(putter, item)
+                raise
+
+    def _undo_put(self, putter: Promise, item: Object) -> None:
+        """Take the item of a cancelled ``put`` back out of the queue.
+
+        When a getter already has the item, the ``put`` is done, and nothing
+        changes here.
+        """
+        woke = cast(Promise, None)
+        self.guard.acquireUninterruptibly()
+        try:
+            at = _last_index(cast(ArrayList, self.putters), putter)
+            if at >= 0:
+                self.putters.pop(at)
+                self.putter_items.pop(at)
+                return
+            if putter.error is not None:
+                return
+            at = _last_index(self.items, item)
+            if at < 0:
+                return
+            self.items.pop(at)
+            self.unfinished = self.unfinished - 1
+            woke = self._admit()
+            if self.unfinished == 0:
+                self.finished.set()
+        finally:
+            self.guard.release()
+        if woke is not None:
+            woke.finish_publish()
 
     def get_nowait(self) -> Object:
         woke = cast(Promise, None)
@@ -497,15 +629,7 @@ class Queue:
             if len(self.items) == 0:
                 raise QueueEmpty()
             item = self.items.pop(0)
-            while len(self.putters) > 0:
-                cand = self.putters.pop(0)
-                p_item = self.putter_items.pop(0)
-                if cand.try_claim_value(True):
-                    self.items.append(p_item)
-                    self.unfinished = self.unfinished + 1
-                    self.finished.clear()
-                    woke = cand
-                    break
+            woke = self._admit()
         finally:
             self.guard.release()
         if woke is not None:
@@ -520,15 +644,7 @@ class Queue:
         try:
             if len(self.items) > 0:
                 item = self.items.pop(0)
-                while len(self.putters) > 0:
-                    cand = self.putters.pop(0)
-                    p_item = self.putter_items.pop(0)
-                    if cand.try_claim_value(True):
-                        self.items.append(p_item)
-                        self.unfinished = self.unfinished + 1
-                        self.finished.clear()
-                        woke = cand
-                        break
+                woke = self._admit()
             else:
                 getter = Promise()
                 self.getters.append(getter)
@@ -538,8 +654,31 @@ class Queue:
             woke.finish_publish()
         if getter is not None:
             wait_get: Promise[Object] = getter  # ty: ignore[invalid-type-form]
-            return await wait_get  # ty: ignore[invalid-await]
+            try:
+                return await wait_get  # ty: ignore[invalid-await]
+            except CancelledError:
+                self._undo_get(getter)
+                raise
         return item
+
+    def _undo_get(self, getter: Promise) -> None:
+        """Pass on the item of a cancelled ``get``, or put it back in front."""
+        woke = cast(Promise, None)
+        self.guard.acquireUninterruptibly()
+        try:
+            at = _last_index(cast(ArrayList, self.getters), getter)
+            if at >= 0:
+                self.getters.pop(at)
+                return
+            if getter.error is not None:
+                return
+            woke = self._give(getter.value)
+            if woke is None:
+                self.items.insert(0, getter.value)
+        finally:
+            self.guard.release()
+        if woke is not None:
+            woke.finish_publish()
 
     def task_done(self) -> None:
         self.guard.acquireUninterruptibly()
@@ -580,70 +719,40 @@ def shield(awaitable: Promise) -> Promise:
 
 
 class _WaitForTimeout(Runnable):
-    result: Promise
     inner: Promise
 
-    def __init__(self, result: Promise, inner: Promise) -> None:
-        self.result = result
+    def __init__(self, inner: Promise) -> None:
         self.inner = inner
 
     def run(self) -> None:
-        if self.result.try_fail(cast(Throwable, TimeoutError("timed out"))):
-            self.inner.cancel()
+        self.inner.cancel_from(self)
 
 
-class _WaitForCancel(Runnable):
-    timer: Object
-    inner: Promise
+async def wait_for(awaitable: Promise, timeout: float | None) -> Object:
+    """Cancel ``awaitable`` after ``timeout`` seconds, and wait until it ends.
 
-    def __init__(self, timer: Object, inner: Promise) -> None:
-        self.timer = timer
-        self.inner = inner
-
-    def run(self) -> None:
-        cancel_delay(self.timer)
-        self.inner.cancel()
-
-
-class _WaitForDone(Runnable):
-    inner: Promise
-    result: Promise
-    timer: Object
-
-    def __init__(self, inner: Promise, result: Promise, timer: Object) -> None:
-        self.inner = inner
-        self.result = result
-        self.timer = timer
-
-    def run(self) -> None:
-        cancel_delay(self.timer)
-        if self.inner.error is not None:
-            self.result.try_fail(self.inner.error)
+    A value that it still returns is the result, as in CPython.
+    """
+    inner: Promise[Object] = awaitable  # ty: ignore[invalid-type-form]
+    limit = _WaitForTimeout(awaitable)
+    timer = cast(Object, None)
+    if timeout is not None and not awaitable.done():
+        if timeout <= 0.0:
+            limit.run()
         else:
-            self.result.try_complete(self.inner.value)
-
-
-def wait_for(awaitable: Promise, timeout_s: float | None) -> Promise:
-    if timeout_s is None:
-        return awaitable
-    result = Promise()
-    if timeout_s <= 0.0:
-        if awaitable.is_done():
-            fwd = _ForwardPromise(awaitable, result)
-            fwd.run()
-        else:
-            awaitable.cancel()
-            result.try_fail(cast(Throwable, TimeoutError("timed out")))
-        return result
-    ms = int(timeout_s * 1000.0)
-    if ms <= 0:
-        ms = 1
-    timer = schedule_delay(ms, _WaitForTimeout(result, awaitable))
-    result.set_cancel_hook(_WaitForCancel(timer, awaitable))
-    done = _WaitForDone(awaitable, result, timer)
-    if not awaitable.then(done):
-        done.run()
-    return result
+            ms = int(timeout * 1000.0)
+            if ms <= 0:
+                ms = 1
+            timer = schedule_delay(ms, limit)
+    try:
+        return await inner  # ty: ignore[invalid-await]
+    except CancelledError as exc:
+        # A cancel from another task wins over the time limit.
+        if awaitable.cancelled() and awaitable.cancelled_by(limit):
+            raise TimeoutError("timed out") from exc
+        raise
+    finally:
+        cancel_delay(timer)
 
 
 class _TimeoutFire(Runnable):
@@ -660,7 +769,7 @@ class _Timeout:
     delay: float | None
     task: Promise
     handle: Object
-    expired: bool
+    fired: bool
     exited: bool
     guard: JavaSemaphore
 
@@ -668,24 +777,31 @@ class _Timeout:
         self.delay = delay
         self.task = cast(Promise, None)
         self.handle = cast(Object, None)
-        self.expired = False
+        self.fired = False
         self.exited = False
         self.guard = JavaSemaphore(1)
 
-    def _fire(self) -> None:
-        target = cast(Promise, None)
+    def expired(self) -> bool:
         self.guard.acquireUninterruptibly()
         try:
-            if not self.exited:
-                self.expired = True
-                target = self.task
+            return self.fired
         finally:
             self.guard.release()
-        if target is not None:
-            target.cancel()
+
+    def _fire(self) -> None:
+        self.guard.acquireUninterruptibly()
+        try:
+            # Cancel under the guard: none can come after ``__aexit__`` has it.
+            if not self.exited:
+                self.fired = True
+                self.task.cancel_from(self)
+        finally:
+            self.guard.release()
 
     async def __aenter__(self) -> _Timeout:
         self.task = caller_task()
+        if self.task is not None:
+            self.task.forget_delivered_cancel()
         if self.delay is not None and self.task is not None:
             if self.delay <= 0.0:
                 self._fire()
@@ -702,15 +818,19 @@ class _Timeout:
         exc_value: BaseException | None,
         traceback: object,
     ) -> bool:
-        was_expired = False
+        ours = False
         self.guard.acquireUninterruptibly()
         try:
             self.exited = True
-            was_expired = self.expired
+            if self.fired:
+                if self.task.retract_cancel(self):
+                    self.fired = False
+                else:
+                    ours = self.task.cancelled_by(self)
         finally:
             self.guard.release()
         cancel_delay(self.handle)
-        if was_expired and isinstance(exc_value, CancelledError):
+        if ours and isinstance(exc_value, CancelledError):
             raise TimeoutError("timed out")
         return False
 
@@ -762,31 +882,32 @@ class TaskGroup:
         return coro
 
     def _on_task_done(self, task: Promise) -> None:
-        err = task.error
-        if err is None or isinstance(err, CancelledError):
-            return
-        to_cancel: list[Promise] = []
-        parent = cast(Promise, None)
+        """Record the end of ``task`` one time. The first error stops the group.
+
+        The watcher and ``__aexit__`` both call this. The first call takes the
+        task out of ``tasks``, so the second call does nothing.
+        """
+        failed = False
         self.guard.acquireUninterruptibly()
         try:
+            at = _last_index(cast(ArrayList, self.tasks), task)
+            if at < 0:
+                return
+            self.tasks.pop(at)
+            err = task.error
+            if err is None or isinstance(err, CancelledError):
+                return
             self.errors.append(err)
             if not self.aborting:
                 self.aborting = True
-                parent = self.parent
-                i = 0
-                while i < len(self.tasks):
-                    other = self.tasks[i]
-                    if other is not task:
-                        to_cancel.append(other)
-                    i = i + 1
+                failed = True
+                # Under the guard: none can come after ``__aexit__`` has it.
+                if self.parent is not None:
+                    self.parent.cancel_from(self)
         finally:
             self.guard.release()
-        i = 0
-        while i < len(to_cancel):
-            to_cancel[i].cancel()
-            i = i + 1
-        if parent is not None:
-            parent.cancel()
+        if failed:
+            self._cancel_all()
 
     def _cancel_all(self) -> None:
         to_cancel: list[Promise] = []
@@ -799,13 +920,21 @@ class TaskGroup:
                 i = i + 1
         finally:
             self.guard.release()
-        i = 0
-        while i < len(to_cancel):
-            to_cancel[i].cancel()
-            i = i + 1
+        cancel_all(cast(ArrayList, to_cancel))
+
+    def _first_task(self) -> Promise:
+        self.guard.acquireUninterruptibly()
+        try:
+            if len(self.tasks) == 0:
+                return cast(Promise, None)
+            return self.tasks[0]
+        finally:
+            self.guard.release()
 
     async def __aenter__(self) -> TaskGroup:
         self.parent = caller_task()
+        if self.parent is not None:
+            self.parent.forget_delivered_cancel()
         return self
 
     async def __aexit__(
@@ -814,42 +943,43 @@ class TaskGroup:
         exc_value: BaseException | None,
         traceback: object,
     ) -> bool:
-        propagate_cancel = False
         self.guard.acquireUninterruptibly()
         try:
+            # Our own cancel did its work: the body has ended.
+            if self.parent is not None:
+                self.parent.retract_cancel(self)
             self.parent = cast(Promise, None)
-            if exc_value is not None:
-                if isinstance(exc_value, CancelledError):
-                    if not self.aborting:
-                        propagate_cancel = True
-                else:
-                    self.errors.append(cast(Throwable, exc_value))
         finally:
             self.guard.release()
         if exc_value is not None:
             self._cancel_all()
-        idx = 0
+        held = cast(Throwable, None)
         while True:
-            self.guard.acquireUninterruptibly()
-            next_task = cast(Promise, None)
-            try:
-                if idx < len(self.tasks):
-                    next_task = self.tasks[idx]
-                    idx = idx + 1
-            finally:
-                self.guard.release()
-            if next_task is None:
+            task = self._first_task()
+            if task is None:
                 break
+            if task.done():
+                self._on_task_done(task)
+                continue
+            # Wait on a gate, not on the child. So a cancel here comes from
+            # outside, and is never the cancel or the error of a child.
+            gate: Promise[Object] = Promise()  # ty: ignore[invalid-type-form]
+            if not task.then(_CompleteSleep(gate, cast(Object, None))):
+                continue
             try:
-                await_item: Promise[Object] = next_task  # ty: ignore[invalid-type-form]
-                await await_item  # ty: ignore[invalid-await]
-            except Throwable:
-                pass
-        if propagate_cancel:
-            return False
+                await gate  # ty: ignore[invalid-await]
+            except CancelledError as exc:
+                held = cast(Throwable, exc)
+                self._cancel_all()
+        if exc_value is not None and not isinstance(exc_value, CancelledError):
+            body_error = cast(Throwable, exc_value)
+            if _last_index(self.errors, body_error) < 0:
+                self.errors.append(body_error)
         if len(self.errors) > 0:
             raise ExceptionGroup("unhandled errors in a TaskGroup", list(self.errors))
-        return exc_value is not None and isinstance(exc_value, CancelledError)
+        if held is not None:
+            raise held
+        return False
 
 
 class _ToThreadTask(Runnable):
@@ -884,6 +1014,18 @@ class _CloseSocket(Runnable):
             self.raw.close()
         except Throwable:
             pass
+
+
+class _CancelSocket(Runnable):
+    """A cancel hook. It runs on the timer or UI thread, so it must not block."""
+
+    raw: Socket
+
+    def __init__(self, raw: Socket) -> None:
+        self.raw = raw
+
+    def run(self) -> None:
+        submit_io_close(_CloseSocket(self.raw))
 
 
 class _ReadTask(Runnable):
@@ -928,6 +1070,10 @@ class _ReadlineTask(Runnable):
                 if octet < 0:
                     break
                 out.write(octet)
+                if octet != 10 and out.size() > _LIMIT:
+                    raise ValueError(
+                        "Separator is not found, and chunk exceed the limit"
+                    )
             self.target.try_complete(out.toByteArray())
         except Throwable as exc:
             self.target.try_fail(exc)
@@ -958,18 +1104,23 @@ class _ReadExactlyTask(Runnable):
             self.target.try_fail(exc)
 
 
-def _ends_with_bytes(data: bytes, sep: bytes) -> bool:
-    slen = len(sep)
-    dlen = len(data)
-    if dlen < slen:
-        return False
-    i = 0
-    off = dlen - slen
-    while i < slen:
-        if data[off + i] != sep[i]:
-            return False
-        i = i + 1
-    return True
+def _restarts(sep: bytes) -> list[int]:
+    """Return how much of ``sep`` still matches after a wrong byte.
+
+    Item ``i`` is the length of the longest start of ``sep`` that is also the
+    end of ``sep[: i + 1]``, and is shorter than it.
+    """
+    found: list[int] = [0]
+    matched = 0
+    index = 1
+    while index < len(sep):
+        while matched > 0 and sep[index] != sep[matched]:
+            matched = found[matched - 1]
+        if sep[index] == sep[matched]:
+            matched = matched + 1
+        found.append(matched)
+        index = index + 1
+    return found
 
 
 class _ReadUntilTask(Runnable):
@@ -988,17 +1139,29 @@ class _ReadUntilTask(Runnable):
         try:
             if len(self.sep) == 0:
                 raise ValueError("Separator should be at least one-byte string")
+            size = len(self.sep)
+            restarts = _restarts(self.sep)
+            matched = 0
             out = ByteArrayOutputStream()
-            while True:
+            # The bytes stay in the stream when the limit ends the search.
+            self.stream.mark(_LIMIT + size + 1)
+            while matched < size:
                 octet = self.stream.read()
                 if octet < 0:
                     raise IncompleteReadError(out.toByteArray(), None)
                 out.write(octet)
-                if out.size() >= len(self.sep):
-                    cur = out.toByteArray()
-                    if _ends_with_bytes(cur, self.sep):
-                        self.target.try_complete(cur)
-                        return
+                while matched > 0 and octet != self.sep[matched]:
+                    matched = restarts[matched - 1]
+                if octet == self.sep[matched]:
+                    matched = matched + 1
+                consumed = out.size() + 1 - size
+                if matched < size and consumed > _LIMIT:
+                    self.stream.reset()
+                    raise LimitOverrunError(
+                        "Separator is not found, and chunk exceed the limit",
+                        consumed,
+                    )
+            self.target.try_complete(out.toByteArray())
         except Throwable as exc:
             self.target.try_fail(exc)
 
@@ -1015,21 +1178,21 @@ class StreamReader:
         """Read all until the end, or wait for 1 to ``n`` bytes."""
         target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
         if self.raw is not None:
-            target.set_cancel_hook(_CloseSocket(self.raw))
+            target.set_cancel_hook(_CancelSocket(self.raw))
         submit_io(_ReadTask(self.stream, n, target))
         return await target  # ty: ignore[invalid-await]
 
     async def readline(self) -> bytes:
         target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
         if self.raw is not None:
-            target.set_cancel_hook(_CloseSocket(self.raw))
+            target.set_cancel_hook(_CancelSocket(self.raw))
         submit_io(_ReadlineTask(self.stream, target))
         return await target  # ty: ignore[invalid-await]
 
     async def readexactly(self, n: int) -> bytes:
         target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
         if self.raw is not None:
-            target.set_cancel_hook(_CloseSocket(self.raw))
+            target.set_cancel_hook(_CancelSocket(self.raw))
         submit_io(_ReadExactlyTask(self.stream, n, target))
         return await target  # ty: ignore[invalid-await]
 
@@ -1037,7 +1200,7 @@ class StreamReader:
         sep = b"\n" if separator is None else separator
         target: Promise[bytes] = Promise()  # ty: ignore[invalid-type-form]
         if self.raw is not None:
-            target.set_cancel_hook(_CloseSocket(self.raw))
+            target.set_cancel_hook(_CancelSocket(self.raw))
         submit_io(_ReadUntilTask(self.stream, sep, target))
         return await target  # ty: ignore[invalid-await]
 
@@ -1062,10 +1225,13 @@ class _WriteTask(Runnable):
 
 
 class _CloseWriterTask(Runnable):
+    """Send the last bytes on the write pool, then close on the close pool."""
+
     raw: Socket
     stream: OutputStream
     data: bytes
     target: Promise
+    error: Throwable
 
     def __init__(
         self, raw: Socket, stream: OutputStream, data: bytes, target: Promise
@@ -1074,18 +1240,36 @@ class _CloseWriterTask(Runnable):
         self.stream = stream
         self.data = data
         self.target = target
+        self.error = cast(Throwable, None)
+
+    def start(self) -> None:
+        if len(self.data) > 0:
+            submit_io_write(self)
+        else:
+            submit_io_close(self)
 
     def run(self) -> None:
+        if len(self.data) > 0:
+            self._send()
+            submit_io_close(self)
+            return
         try:
-            try:
-                if len(self.data) > 0:
-                    self.stream.write(self.data, 0, len(self.data))
-                    self.stream.flush()
-            finally:
-                self.raw.close()
-            self.target.try_complete(cast(Object, None))
+            self.raw.close()
         except Throwable as exc:
-            self.target.try_fail(exc)
+            if self.error is None:
+                self.error = exc
+        if self.error is not None:
+            self.target.try_fail(self.error)
+        else:
+            self.target.try_complete(cast(Object, None))
+
+    def _send(self) -> None:
+        try:
+            self.stream.write(self.data, 0, len(self.data))
+            self.stream.flush()
+        except Throwable as exc:
+            self.error = exc
+        self.data = b""
 
 
 class StreamWriter:
@@ -1108,21 +1292,21 @@ class StreamWriter:
         data = self.waiting.toByteArray()
         self.waiting.reset()
         target: Promise[None] = Promise()  # ty: ignore[invalid-type-form]
-        target.set_cancel_hook(_CloseSocket(self.raw))
-        submit_io(_WriteTask(self.stream, data, target))
+        target.set_cancel_hook(_CancelSocket(self.raw))
+        submit_io_write(_WriteTask(self.stream, data, target))
         await target  # ty: ignore[invalid-await]
 
     def is_closing(self) -> bool:
         return self.closing is not None
 
     def close(self) -> None:
-        """Send what is left, then close the socket, on the I/O pool."""
+        """Send what is left, then close the socket, on the I/O pools."""
         if self.closing is None:
             data = self.waiting.toByteArray()
             self.waiting.reset()
             target: Promise[None] = Promise()  # ty: ignore[invalid-type-form]
             self.closing = target
-            submit_io(_CloseWriterTask(self.raw, self.stream, data, target))
+            _CloseWriterTask(self.raw, self.stream, data, target).start()
 
     async def wait_closed(self) -> None:
         if self.closing is not None:
@@ -1159,10 +1343,7 @@ class _ConnectTask(Runnable):
             reader = StreamReader(BufferedInputStream(sock.getInputStream()), sock)
             self.target.try_complete((reader, StreamWriter(sock)))
         except Throwable as exc:
-            try:  # noqa: SIM105
-                sock.close()
-            except Throwable:
-                pass
+            submit_io_close(_CloseSocket(sock))
             self.target.try_fail(exc)
 
 
@@ -1171,6 +1352,6 @@ async def open_connection(
 ) -> tuple[StreamReader, StreamWriter]:
     raw = Socket()
     target: Promise[tuple[StreamReader, StreamWriter]] = Promise()  # ty: ignore[invalid-type-form]
-    target.set_cancel_hook(_CloseSocket(raw))
-    submit_io(_ConnectTask(raw, host, port, ssl, target))
+    target.set_cancel_hook(_CancelSocket(raw))
+    submit_io_write(_ConnectTask(raw, host, port, ssl, target))
     return await target  # ty: ignore[invalid-await]

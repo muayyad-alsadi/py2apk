@@ -33,7 +33,16 @@ from java.net import (
 from java.util import ArrayList, Collection, HashMap, List, Map
 from java.util.concurrent import Semaphore as _JavaSemaphore
 from javax.net.ssl import SSLException
-from py2apk import as_array, bare, is_array, is_list, is_tuple, text
+from py2apk import (
+    CancelledError,
+    as_array,
+    bare,
+    is_array,
+    is_list,
+    is_tuple,
+    submit_io_close,
+    text,
+)
 from requests.exceptions import (
     ConnectionError as ConnectionError,  # noqa: A004
 )
@@ -810,7 +819,22 @@ def _read_body_or_raise(
         raise
 
 
+class _Disconnect(Runnable):
+    conn: HttpURLConnection
+
+    def __init__(self, conn: HttpURLConnection) -> None:
+        self.conn = conn
+
+    def run(self) -> None:
+        try:  # noqa: SIM105
+            self.conn.disconnect()
+        except Throwable:
+            pass
+
+
 class _ConnectionCancel(Runnable):
+    """Cancel one exchange. ``run`` is a cancel hook, so it does not block."""
+
     guard: _JavaSemaphore
     conn: HttpURLConnection | None
     cancelled: bool
@@ -820,20 +844,26 @@ class _ConnectionCancel(Runnable):
         self.conn = None
         self.cancelled = False
 
+    def is_cancelled(self) -> bool:
+        stopped = False
+        self.guard.acquireUninterruptibly()
+        try:
+            stopped = self.cancelled
+        finally:
+            self.guard.release()
+        return stopped
+
     def attach(self, conn: HttpURLConnection) -> None:
-        should_close = False
+        """Keep ``conn`` to close it on cancel. Raise if already cancelled."""
+        stopped = False
         self.guard.acquireUninterruptibly()
         try:
             self.conn = conn
-            if self.cancelled:
-                should_close = True
+            stopped = self.cancelled
         finally:
             self.guard.release()
-        if should_close:
-            try:  # noqa: SIM105
-                conn.disconnect()
-            except Throwable:
-                pass
+        if stopped:
+            raise CancelledError()
 
     def run(self) -> None:
         target = cast(HttpURLConnection, None)
@@ -841,13 +871,16 @@ class _ConnectionCancel(Runnable):
         try:
             self.cancelled = True
             target = self.conn
+            self.conn = None
         finally:
             self.guard.release()
         if target is not None:
-            try:  # noqa: SIM105
-                target.disconnect()
-            except Throwable:
-                pass
+            submit_io_close(_Disconnect(target))
+
+
+def _stop_if_cancelled(canceller: _ConnectionCancel | None) -> None:
+    if canceller is not None and canceller.is_cancelled():
+        raise CancelledError()
 
 
 def _send_raw(
@@ -865,6 +898,7 @@ def _send_raw(
     skip_ip_cookies: bool = False,
     canceller: _ConnectionCancel | None = None,
 ) -> _RawReply:
+    _stop_if_cancelled(canceller)
     eff_connect = _effective_ms(connect_timeout_ms, has_deadline, deadline_ms)
     eff_read = _effective_ms(read_timeout_ms, has_deadline, deadline_ms)
     send_headers = headers.copy()
@@ -880,18 +914,27 @@ def _send_raw(
     connection = _open_connection(
         method, url, send_headers, payload, eff_connect, eff_read, proxy_url
     )
-    if canceller is not None:
-        canceller.attach(connection)
-    _connect_or_raise(connection, has_deadline, deadline_ms)
-    status, reason, header_pairs, stream = _read_head_or_raise(
-        connection, payload, has_deadline, deadline_ms
-    )
-    raw_body = _read_body_or_raise(
-        stream, connection, read_timeout_ms, has_deadline, deadline_ms
-    )
-    _check_content_length(method, status, header_pairs, raw_body)
-    _store_cookies(cookie_manager, url, header_pairs, skip_ip_cookies)
-    return _RawReply(status, reason, list(header_pairs), raw_body)
+    try:
+        if canceller is not None:
+            canceller.attach(connection)
+        _connect_or_raise(connection, has_deadline, deadline_ms)
+        # The head and the body are not sent yet. The next call sends them.
+        _stop_if_cancelled(canceller)
+        status, reason, header_pairs, stream = _read_head_or_raise(
+            connection, payload, has_deadline, deadline_ms
+        )
+        raw_body = _read_body_or_raise(
+            stream, connection, read_timeout_ms, has_deadline, deadline_ms
+        )
+        _check_content_length(method, status, header_pairs, raw_body)
+        _store_cookies(cookie_manager, url, header_pairs, skip_ip_cookies)
+        return _RawReply(status, reason, list(header_pairs), raw_body)
+    except Throwable:
+        # A cancel closes the connection, so report it, not the I/O error.
+        if canceller is not None and canceller.is_cancelled():
+            connection.disconnect()
+            raise CancelledError()  # noqa: B904
+        raise
 
 
 def _send_once(
