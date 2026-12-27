@@ -1670,6 +1670,68 @@ class SocketLoweringTests(unittest.TestCase):
             run = _run_verified_class(java_bin, classes, "Driver")
             self.assertEqual(run.stdout.strip(), "JVM_SOCKET_OK")
 
+    def test_jvm_round_trip_parse_float_errors(self) -> None:
+        import subprocess
+
+        from _compile_helpers import _compile_and_assemble, _run_verified_class
+
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin, javac, or java not available")
+        jasmin_jar, javac_bin, java_bin = tools
+        bad_inputs = ("", ".", "1__0", "1e", "1e+", "1_", "1.2_", "_1", "1e_2", "abc")
+        source = (
+            "def try_parse(raw: str) -> str:\n"
+            "    try:\n"
+            "        return str(float(raw))\n"
+            "    except ValueError as err:\n"
+            '        return "ERR:" + str(err)\n'
+        )
+        driver_lines = [
+            "public class Driver {",
+            "    public static void main(String[] args) {",
+        ]
+        for idx, raw in enumerate(bad_inputs):
+            escaped = raw.replace("\\", "\\\\").replace('"', '\\"')
+            driver_lines.append(
+                f'        System.out.println("{idx}=" + parse_case.try_parse("{escaped}"));'
+            )
+        driver_lines.extend(
+            [
+                "        boolean nullBad = false;",
+                "        try {",
+                "            py2apk.parse_float(null);",
+                "        } catch (ClassCastException exc) {",
+                "            nullBad = true;",
+                "        }",
+                '        System.out.println("null=" + nullBad);',
+                "    }",
+                "}",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            classes = _compile_and_assemble(
+                root, {"parse_case.py": source}, jasmin_jar, java_bin
+            )
+            driver = root / "Driver.java"
+            _ = driver.write_text("\n".join(driver_lines) + "\n", encoding="utf-8")
+            _ = subprocess.run(  # noqa: S603
+                [javac_bin, "-cp", str(classes), str(driver), "-d", str(classes)],
+                check=True,
+            )
+            run = _run_verified_class(java_bin, classes, "Driver")
+            lines = dict(
+                line.split("=", 1) for line in run.stdout.strip().splitlines()
+            )
+            for idx, raw in enumerate(bad_inputs):
+                self.assertEqual(
+                    lines[str(idx)],
+                    f"ERR:could not convert string to float: {raw!r}",
+                    f"raw={raw!r}",
+                )
+            self.assertEqual(lines["null"], "true")
+
 
 class TypeNameResolutionTests(unittest.TestCase):
     def test_dotted_module_exception_and_nested_java_class(self) -> None:
