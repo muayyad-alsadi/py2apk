@@ -1,5 +1,6 @@
 # Docs
 
+* [Android app snippets](snippets.md)
 * [Python that compiles](covered.md)
 * [Python that does not compile](not-covered.md)
 * [Build layout](interals.md)

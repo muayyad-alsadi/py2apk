@@ -1,8 +1,13 @@
 # Python that compiles
 
-Write normal Python. The compiler finds the type of each value, and it stops
-only when a type is not clear. Each program in `tests/idioms` runs on the JVM,
-and it must print what CPython prints.
+New to Py2APK? Start with [Android app snippets](snippets.md) for copy-paste
+examples of UI events, `aiohttp`, remote images, files, permissions, GPS, and
+third-party packages.
+
+This page is the full reference of Python features and standard library
+modules that compile. For current limits, see [not-covered.md](not-covered.md).
+Write normal Python: the compiler finds the type of each value and stops only
+when a type is not clear.
 
 ## Types that you do not write
 
@@ -728,7 +733,7 @@ functions.
 ## Libraries
 
 A library outside that SDK is one line in `deps.txt` at the project
-root. `examples/myweather/deps.txt` names OkHttp and Gson:
+root. `templates/weather_okhttp_gson/deps.txt` names OkHttp and Gson:
 
 ```text
 com.squareup.okhttp3:okhttp:4.12.0
@@ -878,7 +883,7 @@ header limits, body length, chunk size) are in the private module
   `ServerTimeoutError`, `ConnectionTimeoutError`, and `SocketTimeoutError`.
   `asyncio.TimeoutError` and `StopAsyncIteration` also compile.
 
-## Imports
+## Relative imports and TYPE_CHECKING
 
 ```python
 from __future__ import annotations
