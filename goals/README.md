@@ -27,11 +27,12 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 31
-- 🟡 **Ready to Execute (Pending)**: 1 (0 independent ⚡, 1 unblocked 🔗)
-- 🟢 **Implemented**: 30 (1 verified 📜, 29 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 2 immediate (Tier 1), 28 roadmap (Tier 2), 1 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 592/613 completed (96%)
+- **Total Goals**: 33
+- 🟡 **Ready to Execute (Pending)**: 2 (1 independent ⚡, 1 unblocked 🔗)
+- ⛔ **Blocked on Prerequisites**: 1
+- 🟢 **Implemented**: 30 (0 verified 📜, 30 stale ⚠️, 0 unverified)
+- 🎯 **By Tier**: 2 immediate (Tier 1), 31 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 592/651 completed (90%)
 
 ---
 
@@ -39,7 +40,9 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`async-nio`](async-nio/goal.md) | `✨ Nice-to-Have` | `🚢 SHIP 🔗 Ready (#26)` | Deps met: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One thread waits for all socke... | `/goal goals/async-nio/goal.md` |
+| [`refactor-zero-cycles`](refactor-zero-cycles/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#27)` | - | Eliminate dependency cycles in compiler passes and test helpers — Stabilize nondeterministic Jasmin output on HEAD, break the 8-file `TYPE_CHECKIN... | `/goal goals/refactor-zero-cycles/goal.md` |
+| [`async-nio`](async-nio/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#26)` | Deps met: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One daemon `select` thread wai... | `/goal goals/async-nio/goal.md` |
+| [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#28)` | Prereqs: refactor-zero-cycles | Deepen compiler and stdlib hotspots and extract list promotion — Split peak complexity functions in `calls.py`, `module.py`, and `stdlib/py2apk.p... | `/goal goals/refactor-compiler-hotspots/goal.md` |
 
 ---
 
@@ -76,4 +79,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`const-format-templates`](const-format-templates/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `370ce6f` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `737a96c` |
-| [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `d1a9472` |
+| [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `0ac31a1` |
