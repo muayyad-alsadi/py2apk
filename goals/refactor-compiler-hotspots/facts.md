@@ -58,6 +58,5 @@ complexity files in the repository:
   hotspot files of Cards 2–4.
 
 ## Git Pin Points
-
 - goal created: `ee0452b`
-- goal plan refined: `0ac31a1`
+- goal claimed: `c40e7b1`

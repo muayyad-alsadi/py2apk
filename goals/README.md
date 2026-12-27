@@ -28,18 +28,19 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 33
-- 🟡 **Ready to Execute (Pending)**: 1 (0 independent ⚡, 1 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
+- 🔵 **In Progress (Claimed)**: 1
 - 🟢 **Implemented**: 32 (1 verified 📜, 31 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 31 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
 - 📋 **Execution Tasks Progress**: 634/651 completed (97%)
 
 ---
 
-## 🟡 Ready to Execute (Pending Goals)
+## 🔵 In Progress (Claimed Goals)
 
-| Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
+| Goal Package | Tier | Mode | Agent | Status & Note | Started |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#28)` | Deps met: refactor-zero-cycles | Deepen compiler and stdlib hotspots and extract list promotion — Split peak complexity functions in `calls.py`, `module.py`, and `stdlib/py2apk.p... | `/goal goals/refactor-compiler-hotspots/goal.md` |
+| [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@agent` | in progress | 2026-12-27 11:59Z |
 
 ---
 
@@ -78,4 +79,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `370ce6f` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `737a96c` |
 | [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `0ac31a1` |
-| [`async-nio`](async-nio/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `837153f` |
+| [`async-nio`](async-nio/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `c40e7b1` |

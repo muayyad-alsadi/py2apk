@@ -370,6 +370,7 @@ flowchart LR
 
 - **Problem**: `calls.py` (score `43,830`, churn `45`) and `module.py` (score `32,550`, churn `50`) are the two hottest production files, and their peak functions mix argument validation, AST inspection, and Jasmin emission.
 - **Solution**: Split `_emit_print_call` (1 caller) and `_compile_class` (2 callers) into small pure planning helpers plus thin bytecode emitters while keeping their mixin interfaces unchanged.
+- **Status**: **Done** (`goals/refactor-compiler-hotspots/goal.md`). Split `_emit_print_call` (`ccx` `55` -> `3`), `_hold_source_arguments` (`ccx` `30` -> `13`), `_compile_class` (`ccx` `44` -> `5`), and `_build_callable_signature` (`ccx` `27` -> `3`) with `0` Jasmin diffs.
 - **Wins**:
   - Small caller closure (1–2 internal callers) makes this a safe, low-risk quick win.
   - Increases module depth by separating decision logic from raw Jasmin instruction emission.
@@ -407,6 +408,7 @@ flowchart LR
 
 - **Problem**: `infer.py` carries the highest total cognitive complexity in the repository (`ccx=1114`, `21` functions >= 15), combining expression type inference with whole-project list-promotion fixed-point analysis.
 - **Solution**: Move `compute_promoted_list_params`, `_scan_grown_scope`, and their private helpers into a dedicated `Py2APK/compiler_j/list_promotion.py` module behind a single pure-function interface.
+- **Status**: **Done** (`goals/refactor-compiler-hotspots/goal.md`). Extracted `Py2APK/compiler_j/ast_util.py` and `Py2APK/compiler_j/list_promotion.py` (zero imports from `infer.py`), and split `_scan_grown_scope` (`ccx` `53` -> `2`), `compute_promoted_list_params` (`ccx` `46` -> `5`), `_scan_list_item` (`ccx` `43` -> `13`), and `_resolve_call_targets` (`ccx` `36` -> `2`) with `0` Jasmin diffs and `0` dependency cycles.
 - **Wins**:
   - High leverage: isolates 11+ coupled promotion helpers from core expression type inference.
   - Clean seam for `indexer.py`, `infer.py`, and `module.py` (3 direct callers, staged verification across project indexing and emission).
@@ -443,6 +445,7 @@ flowchart LR
 
 - **Problem**: `Py2APK/stdlib/py2apk.py` is the largest function file in the repository (`2,927` fn LOC, `ccx=997`, hotspot #3 with score `24,925`), with `_fmt_float_core` (`ccx=53`, 2 callers) and `parse_float` (`ccx=31`) packing sign handling, exponent formatting, and rounding into single functions.
 - **Solution**: Split `_fmt_float_core` and `parse_float` into small, focused private helpers while keeping every public runtime helper signature compiled by `stdlib_cache.py` unchanged.
+- **Status**: **Done** (`goals/refactor-compiler-hotspots/goal.md`). Added shared sign and alignment helpers in `Py2APK/stdlib/py2apk.py` and split `_fmt_float_core` (`ccx` `53` -> `7`), `parse_float` (`ccx` `31` -> `10`), `fmt_int` (`ccx` `18` -> `11`), and `_fmt_long` (`ccx` `17` -> `10`) with JVM-vs-CPython parity tests.
 - **Wins**:
   - Small internal caller closure (2 callers for `_fmt_float_core`) keeps refactor risk low.
   - Improves readability and locality in the most heavily reused runtime module.
