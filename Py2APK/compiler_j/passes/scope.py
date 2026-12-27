@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from Py2APK.compiler_j.scopes import (
     Comprehension,
     FunctionNode,
+    ScopeNames,
     arg_names,
     function_names,
     own_nodes,
@@ -84,7 +85,9 @@ def _function_answer(func: FunctionNode, name: str, module: str | None) -> bool 
     names = function_names(func)
     if name in names.globals:
         return False
-    return name in names.params or _binds(func.body, name, module) or None
+    if name in names.params:
+        return True
+    return _has_binding(names, func.body, name, module) or None
 
 
 def _comprehension_binds(
@@ -110,7 +113,12 @@ def _comprehension_binds(
 def _binds(roots: Iterable[ast.AST], name: str, module: str | None = None) -> bool:
     """Return whether the scope that owns ``roots`` binds ``name`` in them."""
     roots = list(roots)
-    names = scope_names(roots)
+    return _has_binding(scope_names(roots), roots, name, module)
+
+
+def _has_binding(
+    names: ScopeNames, roots: Iterable[ast.AST], name: str, module: str | None
+) -> bool:
     if name in names.imported and name not in names.stored | names.defined:
         return module is None or not _only_imports(roots, name, module)
     return name in names.bound

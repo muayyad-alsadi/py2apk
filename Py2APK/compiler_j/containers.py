@@ -30,7 +30,7 @@ from Py2APK.compiler_j.generic import (
     _tuple_type,
     _Typed,
 )
-from Py2APK.compiler_j.passes.facts import GROW_METHODS
+from Py2APK.compiler_j.list_changes import GROW_METHODS
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,
     _BOX_METHODS,

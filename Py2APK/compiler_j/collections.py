@@ -1338,7 +1338,7 @@ class _CollectionsMixin(_CompilerBase):
         literals: dict[str, ast.List],
     ) -> None:
         """Reject named real Java arrays passed to promoted ``$grown[T]`` params."""
-        for pcall in facts.param_facts.passed:
+        for pcall in facts.param_passes:
             if pcall.starred:
                 continue
             local_entry = self.locals.get(pcall.param)

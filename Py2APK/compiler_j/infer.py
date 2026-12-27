@@ -22,6 +22,7 @@ from Py2APK.compiler_j.generic import (
     _is_empty_container,
     is_constant_value,
 )
+from Py2APK.compiler_j.list_changes import added_items
 from Py2APK.compiler_j.scopes import function_names, own_nodes, scope_names
 from Py2APK.compiler_j.types import ORDER_METHODS, _fits_int, _NodeError
 
@@ -766,10 +767,10 @@ def _entered_type(
     return methods.get("__aenter__" if is_async else "__enter__")
 
 
-def _local_types(
+def _function_reader(
     node: _Function, known: _Known, outer: _Types | None = None
-) -> _Types:
-    """Return the types of the names that have one clear type."""
+) -> _Reader:
+    """Return a reader for the body of ``node``. It knows the clear local types."""
     types: _Types = dict(outer) if outer else {}
     types.update(_parameters(node, known))
     known = known.inside(node)
@@ -809,14 +810,7 @@ def _local_types(
         if isinstance(item, ast.ExceptHandler) and item.name:
             exc_type = item.type if isinstance(item.type, ast.Name) else None
             _bind_name(item.name, exc_type, types, unclear)
-    return types
-
-
-def _function_reader(
-    node: _Function, known: _Known, outer: _Types | None = None
-) -> _Reader:
-    """Return a reader for the expressions in the body of ``node``."""
-    return _Reader(known.inside(node), _local_types(node, known, outer))
+    return _Reader(known, types)
 
 
 def _write_return(node: _Function, known: _Known) -> None:
@@ -941,12 +935,11 @@ def _filled_type(
                     method_places.add(ident)
         reader = _function_reader(method, known)
         for item in nodes:
-            if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
-                if Py2APK.compiler_j.ast_util._text(item.func.value) not in method_places or not item.args:
-                    continue
-                if item.func.attr in {"append", "insert", "add"}:
-                    items.append(reader.type_of(item.args[-1]))
-                    kind = "set" if item.func.attr == "add" else kind
+            added = added_items(item)
+            if added is not None and Py2APK.compiler_j.ast_util._text(added.place) in method_places:
+                read = reader.iter_element_type if added.spreads else reader.type_of
+                items.append(read(added.value))
+                kind = "set" if added.container == "set" else kind
             if not isinstance(item, ast.Assign):
                 continue
             for target in item.targets:
@@ -1447,7 +1440,7 @@ def local_types_of(
     node: _Function, known: _Known, outer: _Types | None = None
 ) -> _Types:
     """Return inferred local types for ``node`` given ``known`` and ``outer``."""
-    return _local_types(node, known, outer)
+    return _function_reader(node, known, outer).local
 
 
 def expr_type_of(

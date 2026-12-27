@@ -17,6 +17,7 @@ from Py2APK.compiler_j.generic import (
     _set_type,
     _tuple_items,
 )
+from Py2APK.compiler_j.list_changes import added_items
 from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.types import (
     _STRING,
@@ -410,31 +411,17 @@ class _HintsMixin(_CompilerBase):
         empty_names: set[str],
     ) -> None:
         """Read the item type from ``items.append(value)`` and its relatives."""
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        added = added_items(node)
+        if added is None or not isinstance(added.place, ast.Name):
             return
-        owner = node.func.value
-        if not isinstance(owner, ast.Name) or not node.args:
-            return
+        owner = added.place
         if owner.id in fixed or (
             found.get(owner.id) != _EMPTY and owner.id not in empty_names
         ):
             return
-        name = node.func.attr
-        if name == "extend":
-            element = self._iter_element(node.args[-1])
-            if element is not None:
-                self._note_type(
-                    owner.id, _grown_list(element), found, fixed, empty_names, node
-                )
-            return
-        kind = self._read_type(node.args[-1])
+        read = self._iter_element if added.spreads else self._read_type
+        kind = read(added.value)
         if not kind or kind == "null":
             return
-        if name in {"append", "insert"}:
-            self._note_type(
-                owner.id, _grown_list(kind), found, fixed, empty_names, node
-            )
-        elif name == "add":
-            self._note_type(
-                owner.id, _set_type(kind), found, fixed, empty_names, node
-            )
+        wrap = _set_type if added.container == "set" else _grown_list
+        self._note_type(owner.id, wrap(kind), found, fixed, empty_names, node)

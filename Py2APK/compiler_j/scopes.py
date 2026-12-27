@@ -7,11 +7,21 @@ its ``yield``, or its nested functions.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 Comprehension = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+
+_SCOPED = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.Lambda,
+    ast.ClassDef,
+    ast.comprehension,
+)
+_LEAVES = (ast.Name, ast.Constant, ast.expr_context, ast.operator, ast.cmpop)
+"""Nodes with no child that matters. They are most of a tree."""
 
 
 @dataclass
@@ -51,13 +61,14 @@ def own_nodes(roots: Iterable[ast.AST]) -> Iterator[ast.AST]:
     while pending:
         node = pending.pop()
         yield node
-        children = list(_same_scope_children(node))
-        children.reverse()
-        pending.extend(children)
+        if not isinstance(node, _LEAVES):
+            pending.extend(reversed(_same_scope_children(node)))
 
 
-def _same_scope_children(node: ast.AST) -> Iterable[ast.AST]:
+def _same_scope_children(node: ast.AST) -> Sequence[ast.AST]:
     """Return the children that run in the scope of ``node`` itself."""
+    if not isinstance(node, _SCOPED):
+        return list(ast.iter_child_nodes(node))
     if isinstance(node, FunctionNode):
         return [*node.decorator_list, *_defaults(node.args)]
     if isinstance(node, ast.Lambda):
@@ -67,7 +78,7 @@ def _same_scope_children(node: ast.AST) -> Iterable[ast.AST]:
     if isinstance(node, ast.comprehension):
         # The target belongs to the comprehension. A walrus does not.
         return [node.iter, *node.ifs]
-    return ast.iter_child_nodes(node)
+    return []
 
 
 def _defaults(args: ast.arguments) -> list[ast.expr]:

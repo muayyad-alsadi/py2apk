@@ -10,14 +10,12 @@ from typing import Any, TypeVar
 import Py2APK.compiler_j.ast_util
 from Py2APK.compiler_j.ast_util import _ERRORS, _Function
 from Py2APK.compiler_j.generic import GROWN_LIST, _is_empty_container
+from Py2APK.compiler_j.list_changes import changed_lists, changed_names
 from Py2APK.compiler_j.scopes import arg_names, has_own_yield, own_nodes
 
 _T = TypeVar("_T")
 
 
-_GROW_CALLS = frozenset(
-    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
-)
 _PROMOTED_LIST_PARAMS_ATTR = "_py2apk_promoted_list_params"
 _PROMOTED_LIST_RETURN_ATTR = "_py2apk_promoted_list_return"
 
@@ -113,13 +111,6 @@ def _scan_list_call(
     direct: set[str],
     call_edges: list[tuple[str, ast.expr, int | str]],
 ) -> None:
-    if (
-        isinstance(item.func, ast.Attribute)
-        and item.func.attr in _GROW_CALLS
-        and isinstance(item.func.value, ast.Name)
-        and item.func.value.id in list_params
-    ):
-        direct.add(item.func.value.id)
     if not list_params:
         return
     is_callable_var = (
@@ -172,12 +163,6 @@ def _scan_list_assign(
             and isinstance(item.value.func, ast.Name)
         ):
             local_types.setdefault(target.id, item.value.func.id)
-        if (
-            isinstance(target, ast.Subscript)
-            and isinstance(target.value, ast.Name)
-            and target.value.id in list_params
-        ):
-            direct.add(target.value.id)
     if list_params:
         _check_assign_list_param(
             item.targets, item.value, list_params, direct, stored_fields
@@ -202,32 +187,6 @@ def _scan_list_ann_assign(
         _check_assign_list_param(
             [item.target], item.value, list_params, direct, stored_fields
         )
-
-
-def _scan_list_aug_assign(
-    item: ast.AugAssign, list_params: dict[str, int], direct: set[str]
-) -> None:
-    if isinstance(item.target, ast.Name) and item.target.id in list_params:
-        direct.add(item.target.id)
-        return
-    if (
-        isinstance(item.target, ast.Subscript)
-        and isinstance(item.target.value, ast.Name)
-        and item.target.value.id in list_params
-    ):
-        direct.add(item.target.value.id)
-
-
-def _scan_list_delete(
-    item: ast.Delete, list_params: dict[str, int], direct: set[str]
-) -> None:
-    for target in item.targets:
-        if (
-            isinstance(target, ast.Subscript)
-            and isinstance(target.value, ast.Name)
-            and target.value.id in list_params
-        ):
-            direct.add(target.value.id)
 
 
 def _scan_list_return(
@@ -260,6 +219,7 @@ def _scan_list_item(
     return_calls: list[ast.expr],
     has_list_return: bool,
 ) -> bool:
+    direct.update(changed_names(item, items=True) & list_params.keys())
     if isinstance(item, ast.AnnAssign):
         _scan_list_ann_assign(
             item, list_params, callable_vars, local_types, direct, stored_fields
@@ -272,12 +232,6 @@ def _scan_list_item(
         _check_assign_list_param(
             [item.target], item.value, list_params, direct, stored_fields
         )
-        return False
-    if isinstance(item, ast.AugAssign) and list_params:
-        _scan_list_aug_assign(item, list_params, direct)
-        return False
-    if isinstance(item, ast.Delete) and list_params:
-        _scan_list_delete(item, list_params, direct)
         return False
     if isinstance(item, ast.Compare) and list_params:
         _scan_list_compare(item, list_params, direct)
@@ -1136,12 +1090,6 @@ def _scan_grown_assign(
     graph: dict[_AliasKey, set[_AliasKey]],
     found: set[str],
 ) -> None:
-    if isinstance(item, ast.Assign):
-        for target in item.targets:
-            if isinstance(target, ast.Subscript) and isinstance(
-                target.slice, ast.Slice
-            ):
-                _record_grown(target.value, graph, found)
     if item.value is None or not _is_empty_container(item.value):
         return
     targets = item.targets if isinstance(item, ast.Assign) else [item.target]
@@ -1155,18 +1103,8 @@ def _scan_grown_item(
     graph: dict[_AliasKey, set[_AliasKey]],
     found: set[str],
 ) -> None:
-    if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
-        if item.func.attr in _GROW_CALLS:
-            _record_grown(item.func.value, graph, found)
-        return
-    if isinstance(item, ast.AugAssign):
-        _record_grown(item.target, graph, found)
-        return
-    if isinstance(item, ast.Delete):
-        for target in item.targets:
-            if isinstance(target, ast.Subscript):
-                _record_grown(target.value, graph, found)
-        return
+    for place in changed_lists(item):
+        _record_grown(place, graph, found)
     if isinstance(item, ast.Assign | ast.AnnAssign):
         _scan_grown_assign(item, graph, found)
 

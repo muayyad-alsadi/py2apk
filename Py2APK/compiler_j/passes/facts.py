@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from Py2APK.compiler_j.generic import _is_empty_container
+from Py2APK.compiler_j.list_changes import changed_names
 from Py2APK.compiler_j.scopes import (
     arg_names,
     function_names,
     has_own_yield,
+    own_nodes,
     scope_names,
     store_names,
 )
@@ -23,12 +26,6 @@ _FACTS_ATTR = "_py2apk_function_facts"
 _FIELD_LIST_ATTR = "_py2apk_field_list"
 _EAGER_CALL_ATTR = "_py2apk_eager"
 
-GROW_METHODS = frozenset(
-    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
-)
-"""The list methods that a Java array cannot have."""
-
-
 @dataclass(frozen=True)
 class ParamCallPass:
     """One call site where a function parameter is forwarded as an argument."""
@@ -38,33 +35,6 @@ class ParamCallPass:
     arg_index: int | None = None
     keyword: str | None = None
     starred: bool = False
-
-
-@dataclass(frozen=True)
-class ParamListFacts:
-    """Per-parameter list usage facts for Pass-1 ``$grown[T]`` promotion."""
-
-    mutated: frozenset[str] = frozenset()
-    aliased: frozenset[str] = frozenset()
-    stored: frozenset[str] = frozenset()
-    returned: frozenset[str] = frozenset()
-    captured: frozenset[str] = frozenset()
-    yielded: frozenset[str] = frozenset()
-    is_compared: frozenset[str] = frozenset()
-    passed: tuple[ParamCallPass, ...] = ()
-
-    @property
-    def direct_promoted(self) -> frozenset[str]:
-        """Parameters that must be promoted based on this function's own body."""
-        return (
-            self.mutated
-            | self.aliased
-            | self.stored
-            | self.returned
-            | self.captured
-            | self.yielded
-            | self.is_compared
-        )
 
 
 @dataclass(frozen=True)
@@ -81,7 +51,7 @@ class FunctionFacts:
     maybe_unassigned: tuple[tuple[str, int], ...] = ()
     mutated_field_aliases: frozenset[str] = frozenset()
     list_subscript_stores: tuple[tuple[ast.Subscript, str], ...] = ()
-    param_facts: ParamListFacts = ParamListFacts()
+    param_passes: tuple[ParamCallPass, ...] = ()
 
 
 def get_function_facts(
@@ -146,234 +116,28 @@ def collect_function_facts(node: ast.AST, _ctx: Ctx) -> ast.AST:
         maybe_unassigned=find_maybe_unassigned(node),
         mutated_field_aliases=frozenset(mutated_fields),
         list_subscript_stores=tuple(subscript_stores),
-        param_facts=collect_param_list_facts(node),
+        param_passes=tuple(_param_passes(node)),
     )
     setattr(node, _FACTS_ATTR, facts)
     return node
 
 
-def _expr_direct_names(expr: ast.expr) -> set[str]:
-    """Return names that *expr* evaluates to or directly embeds."""
-    if isinstance(expr, ast.Name):
-        return {expr.id}
-    if isinstance(expr, ast.NamedExpr):
-        return {expr.target.id} | _expr_direct_names(expr.value)
-    if isinstance(expr, ast.IfExp):
-        return _expr_direct_names(expr.body) | _expr_direct_names(expr.orelse)
-    if isinstance(expr, ast.BoolOp):
-        names: set[str] = set()
-        for value in expr.values:
-            names.update(_expr_direct_names(value))
-        return names
-    if isinstance(expr, ast.Tuple | ast.List | ast.Set):
-        names = set()
-        for elt in expr.elts:
-            names.update(_expr_direct_names(elt))
-        return names
-    if isinstance(expr, ast.Dict):
-        names = set()
-        for value in expr.values:
-            names.update(_expr_direct_names(value))
-        return names
-    return set()
-
-
-def _nested_captured_params(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-    params: set[str],
-) -> set[str]:
-    """Return outer *params* read inside a nested function or lambda."""
-    visible = params - set(arg_names(node.args))
-    if not visible:
-        return set()
-    body_nodes: list[ast.AST] = (
-        [node.body] if isinstance(node, ast.Lambda) else list(node.body)
-    )
-    found: set[str] = set()
-    stack: list[ast.AST] = list(body_nodes)
-    while stack:
-        current = stack.pop()
-        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            found.update(_nested_captured_params(current, visible))
-            continue
-        if isinstance(current, ast.ClassDef):
-            continue
-        if (
-            isinstance(current, ast.Name)
-            and isinstance(current.ctx, ast.Load)
-            and current.id in visible
-        ):
-            found.add(current.id)
-        stack.extend(ast.iter_child_nodes(current))
-    return found
-
-
-def _note_param_compare(
-    node: ast.Compare, params: set[str], is_compared: set[str]
-) -> None:
-    terms = [node.left, *node.comparators]
-    for lhs, op, rhs in zip(terms, node.ops, terms[1:], strict=False):
-        if not isinstance(op, ast.Is | ast.IsNot):
-            continue
-        if (isinstance(lhs, ast.Constant) and lhs.value is None) or (
-            isinstance(rhs, ast.Constant) and rhs.value is None
-        ):
-            continue
-        if isinstance(lhs, ast.Name) and lhs.id in params:
-            is_compared.add(lhs.id)
-        if isinstance(rhs, ast.Name) and rhs.id in params:
-            is_compared.add(rhs.id)
-
-
-def _note_param_call(
-    node: ast.Call,
-    params: set[str],
-    mutated: set[str],
-    passed: list[ParamCallPass],
-) -> None:
-    if (
-        isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id in params
-        and node.func.attr in GROW_METHODS
-    ):
-        mutated.add(node.func.value.id)
-    for idx, arg in enumerate(node.args):
-        if isinstance(arg, ast.Name) and arg.id in params:
-            passed.append(ParamCallPass(param=arg.id, call=node, arg_index=idx))
-        elif (
-            isinstance(arg, ast.Starred)
-            and isinstance(arg.value, ast.Name)
-            and arg.value.id in params
-        ):
-            passed.append(
-                ParamCallPass(
-                    param=arg.value.id, call=node, arg_index=idx, starred=True
-                )
-            )
-    passed.extend(
-        ParamCallPass(param=kw.value.id, call=node, keyword=kw.arg)
-        for kw in node.keywords
-        if isinstance(kw.value, ast.Name) and kw.value.id in params
-    )
-
-
-def _note_param_assign(
-    node: ast.Assign,
-    params: set[str],
-    mutated: set[str],
-    aliased: set[str],
-    stored: set[str],
-) -> None:
-    rhs_names = _expr_direct_names(node.value) & params
-    for target in node.targets:
-        if (
-            isinstance(target, ast.Subscript)
-            and isinstance(target.value, ast.Name)
-            and target.value.id in params
-        ):
-            mutated.add(target.value.id)
-        if isinstance(target, ast.Attribute | ast.Subscript):
-            stored.update(rhs_names)
-        elif isinstance(target, ast.Name):
-            aliased.update(rhs_names - {target.id})
-        elif isinstance(target, ast.Tuple | ast.List):
-            aliased.update(rhs_names)
-
-
-def _visit_param_node(
-    node: ast.AST,
-    params: set[str],
-    mutated: set[str],
-    aliased: set[str],
-    stored: set[str],
-    returned: set[str],
-    is_compared: set[str],
-    passed: list[ParamCallPass],
-) -> None:
-    if isinstance(node, ast.Assign):
-        _note_param_assign(node, params, mutated, aliased, stored)
-    elif isinstance(node, ast.AnnAssign) and node.value is not None:
-        rhs_names = _expr_direct_names(node.value) & params
-        if isinstance(node.target, ast.Attribute | ast.Subscript):
-            stored.update(rhs_names)
-        elif isinstance(node.target, ast.Name):
-            aliased.update(rhs_names - {node.target.id})
-    elif isinstance(node, ast.NamedExpr):
-        aliased.update((_expr_direct_names(node.value) & params) - {node.target.id})
-    elif isinstance(node, ast.AugAssign):
-        if isinstance(node.target, ast.Name) and node.target.id in params:
-            mutated.add(node.target.id)
-        elif (
-            isinstance(node.target, ast.Subscript)
-            and isinstance(node.target.value, ast.Name)
-            and node.target.value.id in params
-        ):
-            mutated.add(node.target.value.id)
-    elif isinstance(node, ast.Delete):
-        for target in node.targets:
-            if (
-                isinstance(target, ast.Subscript)
-                and isinstance(target.value, ast.Name)
-                and target.value.id in params
-            ):
-                mutated.add(target.value.id)
-    elif isinstance(node, ast.Return) and node.value is not None:
-        returned.update(_expr_direct_names(node.value) & params)
-    elif isinstance(node, ast.Compare):
-        _note_param_compare(node, params, is_compared)
-    elif isinstance(node, ast.List | ast.Set):
-        stored.update(e.id for e in node.elts if isinstance(e, ast.Name) and e.id in params)
-    elif isinstance(node, ast.Dict):
-        stored.update(v.id for v in node.values if isinstance(v, ast.Name) and v.id in params)
-    elif isinstance(node, ast.Call):
-        _note_param_call(node, params, mutated, passed)
-
-
-def collect_param_list_facts(
+def _param_passes(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> ParamListFacts:
-    """Collect per-parameter list usage facts for Pass-1 ``$grown[T]`` promotion."""
-    params = {
-        a.arg
-        for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
-    } - {"self", "cls"}
-    if not params:
-        return ParamListFacts()
-    mutated: set[str] = set()
-    aliased: set[str] = set()
-    stored: set[str] = set()
-    returned: set[str] = set()
-    captured: set[str] = set()
-    yielded: set[str] = set()
-    is_compared: set[str] = set()
-    passed: list[ParamCallPass] = []
-    if isinstance(fn, ast.AsyncFunctionDef) or has_own_yield(fn.body):
-        yielded.update(params)
-
-    stack: list[ast.AST] = list(fn.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            captured.update(_nested_captured_params(node, params))
+) -> Iterator[ParamCallPass]:
+    """Yield each call in ``fn`` that gets one of its parameters as an argument."""
+    params = set(arg_names(fn.args)) - {"self", "cls"}
+    for node in own_nodes(fn.body):
+        if not isinstance(node, ast.Call):
             continue
-        if isinstance(node, ast.ClassDef):
-            continue
-        _visit_param_node(
-            node, params, mutated, aliased, stored, returned, is_compared, passed
-        )
-        stack.extend(ast.iter_child_nodes(node))
-
-    return ParamListFacts(
-        mutated=frozenset(mutated),
-        aliased=frozenset(aliased),
-        stored=frozenset(stored),
-        returned=frozenset(returned),
-        captured=frozenset(captured),
-        yielded=frozenset(yielded),
-        is_compared=frozenset(is_compared),
-        passed=tuple(passed),
-    )
+        for index, arg in enumerate(node.args):
+            starred = isinstance(arg, ast.Starred)
+            value = arg.value if isinstance(arg, ast.Starred) else arg
+            if isinstance(value, ast.Name) and value.id in params:
+                yield ParamCallPass(value.id, node, index, starred=starred)
+        for kw in node.keywords:
+            if isinstance(kw.value, ast.Name) and kw.value.id in params:
+                yield ParamCallPass(kw.value.id, node, keyword=kw.arg)
 
 
 def _unclear_names(statements: list[ast.stmt]) -> set[str]:
@@ -575,15 +339,9 @@ def _note_list_uses(
     for node in ast.walk(ast.Module(body=statements, type_ignores=[])):
         if isinstance(node, ast.Lambda):
             captured.update(_captured_names(node))
-        appends.update(_changed_names(node))
-        if not isinstance(node, ast.Call):
-            continue
-        if (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.attr in GROW_METHODS
-        ):
-            appends.add(node.func.value.id)
+        changed = changed_names(node)
+        appends.update(changed)
+        if changed or not isinstance(node, ast.Call):
             continue
         for argument in node.args:
             if isinstance(argument, ast.Name) and argument.id in origins:
@@ -610,27 +368,6 @@ def _captured_names(node: ast.Lambda) -> set[str]:
         if isinstance(inner, ast.Name)
         and isinstance(inner.ctx, ast.Load)
         and inner.id not in bound
-    }
-
-
-def _changed_names(node: ast.AST) -> set[str]:
-    """Return the lists that ``xs += ...``, ``xs[i:j] = ...``, or ``del xs[i]`` changes."""
-    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-        return {node.target.id}
-    if isinstance(node, ast.Assign):
-        return {
-            target.value.id
-            for target in node.targets
-            if isinstance(target, ast.Subscript)
-            and isinstance(target.slice, ast.Slice)
-            and isinstance(target.value, ast.Name)
-        }
-    if not isinstance(node, ast.Delete):
-        return set()
-    return {
-        target.value.id
-        for target in node.targets
-        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)
     }
 
 

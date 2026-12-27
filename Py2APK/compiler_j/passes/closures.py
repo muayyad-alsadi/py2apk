@@ -16,6 +16,7 @@ from Py2APK.compiler_j.infer import (
     iter_elem_type_of,
     local_types_of,
 )
+from Py2APK.compiler_j.list_changes import changed_names
 from Py2APK.compiler_j.passes.facts import is_eager_call
 from Py2APK.compiler_j.passes.scope import is_builtin_call, is_builtin_shadowed
 from Py2APK.compiler_j.scopes import (
@@ -423,9 +424,6 @@ def lower_enumerate_value(node: ast.AST, ctx: Ctx) -> ast.AST:
     return ast.Call(ast.Name(fn_name, ast.Load()), [iterable, start_expr], [])
 
 
-_LIST_MUTATORS = frozenset(
-    {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
-)
 _FnNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
@@ -454,7 +452,12 @@ class _Scope:
         self.assigned_count: dict[str, int] = {}
         self.assigned_in_loop: set[str] = set()
         self.assigned_after_def: set[str] = set()
-        self.list_mutated: set[str] = set()
+        body = [node.body] if isinstance(node, ast.Lambda) else node.body
+        self.list_mutated: set[str] = {
+            name
+            for item in own_nodes(body)
+            for name in changed_names(item, items=True)
+        }
         self.reads: set[str] = set()
         self.writes: set[str] = set()
         self.nested_defs: dict[str, _Scope] = {}
@@ -507,9 +510,6 @@ def _record_target(
     if isinstance(target, ast.Tuple | ast.List):
         for elt in target.elts:
             _record_target(scope, elt, in_loop=in_loop, seen_def=seen_def)
-        return
-    if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-        scope.list_mutated.add(target.value.id)
 
 
 def _scan_expr(
@@ -555,14 +555,6 @@ def _scan_expr(
         )
         _record_assign(scope, expr.target.id, in_loop=in_loop, seen_def=seen_def)
         return
-    if (
-        isinstance(expr, ast.Call)
-        and isinstance(expr.func, ast.Attribute)
-        and isinstance(expr.func.value, ast.Name)
-        and expr.func.attr in _LIST_MUTATORS
-        and expr.func.value.id not in bound
-    ):
-        scope.list_mutated.add(expr.func.value.id)
     if isinstance(expr, Comprehension):
         inner = set(bound)
         for gen in expr.generators:
