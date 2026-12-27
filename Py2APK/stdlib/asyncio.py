@@ -16,6 +16,7 @@ from collections.abc import Callable
 from ssl import SSLContext, create_default_context
 from typing import cast
 
+from _http1 import _find_bytes
 from java.io import ByteArrayOutputStream, EOFException, IOException
 from java.lang import (
     LinkageError,
@@ -2136,20 +2137,6 @@ class _NioConn:
             self.write_guard.release()
         if done is not None:
             await done
-
-
-def _find_bytes(haystack: bytes, needle: bytes, start: int) -> int:
-    nlen = len(needle)
-    limit = len(haystack) - nlen
-    i = start
-    while i <= limit:
-        j = 0
-        while j < nlen and haystack[i + j] == needle[j]:
-            j = j + 1
-        if j == nlen:
-            return i
-        i = i + 1
-    return -1
 
 
 class StreamReader:

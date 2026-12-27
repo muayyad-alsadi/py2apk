@@ -824,9 +824,10 @@ On Android:
 ## aiohttp
 
 `import aiohttp` compiles and runs on the JVM and on Android. The module is
-packaged in `Py2APK/stdlib/aiohttp.py` and routes each HTTP hop through one
-private `_exchange` function backed by `requests` over
-`java.net.HttpURLConnection`.
+packaged in `Py2APK/stdlib/aiohttp.py`. It is an HTTP/1.1 client on the NIO
+streams of `Py2APK/stdlib/asyncio.py`. The HTTP/1.1 rules (status line,
+header limits, body length, chunk size) are in the private module
+`Py2APK/stdlib/_http1.py`, which does no I/O.
 
 - Module level: `request(...)` (returns an async context manager; `await
   aiohttp.request(...)` is a compile error, as in CPython). There are no

@@ -213,6 +213,15 @@ class _HintsMixin(_CompilerBase):
         for case in getattr(node, "cases", []):
             self._walk_types(case.body, found, fixed, empty_names)
 
+    def _grown_kind(self, name: str, kind: str) -> str:
+        """Return the growable list type when ``name`` is a list that changes."""
+        if name not in self.mutable_lists:
+            return kind
+        if kind == "[B" or _tuple_items(kind) is not None:
+            return kind
+        element = self._sequence_element(kind)
+        return kind if element is None else _grown_list(element)
+
     def _note_target(
         self,
         target: ast.expr,
@@ -222,63 +231,94 @@ class _HintsMixin(_CompilerBase):
         empty_names: set[str],
     ) -> None:
         if isinstance(target, ast.Name):
-            kind = self._read_type(value)
-            if kind is None and isinstance(value, ast.Name) and value.id in found:
-                kind = found[value.id]
-            if kind is not None and target.id in self.mutable_lists:
-                fixed_size = kind == "[B" or _tuple_items(kind) is not None
-                element = self._sequence_element(kind) if kind else None
-                if element is not None and not fixed_size:
-                    kind = _grown_list(element)
-            self._note_type(target.id, kind, found, fixed, empty_names, target)
+            self._note_name_target(target, value, found, fixed, empty_names)
+        elif isinstance(target, ast.Attribute):
+            self._note_field_target(target, value, found, fixed, empty_names)
+        elif isinstance(target, ast.Subscript):
+            self._note_item_target(target, value, found, fixed, empty_names)
+        elif isinstance(target, ast.Tuple | ast.List):
+            self._note_unpack_target(target, value, found, fixed, empty_names)
+
+    def _note_name_target(
+        self,
+        target: ast.Name,
+        value: ast.expr,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
+    ) -> None:
+        kind = self._read_type(value)
+        if kind is None and isinstance(value, ast.Name) and value.id in found:
+            kind = found[value.id]
+        if kind is not None:
+            kind = self._grown_kind(target.id, kind)
+        self._note_type(target.id, kind, found, fixed, empty_names, target)
+
+    def _note_field_target(
+        self,
+        target: ast.Attribute,
+        value: ast.expr,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
+    ) -> None:
+        """Give an empty container the type of the field that takes it."""
+        if not isinstance(value, ast.Name):
             return
-        if isinstance(target, ast.Attribute) and isinstance(value, ast.Name):
-            if value.id in empty_names or found.get(value.id) == _EMPTY:
-                field_type = self._read_type(target)
-                if field_type is not None and field_type not in {
-                    _EMPTY,
-                    _UNCLEAR,
-                    "null",
-                }:
-                    if value.id in self.mutable_lists:
-                        fixed_size = (
-                            field_type == "[B" or _tuple_items(field_type) is not None
-                        )
-                        element = (
-                            None
-                            if fixed_size
-                            else self._sequence_element(field_type)
-                        )
-                        if element is not None:
-                            field_type = _grown_list(element)
-                    self._note_type(
-                        value.id, field_type, found, fixed, empty_names, target
-                    )
+        if value.id not in empty_names and found.get(value.id) != _EMPTY:
             return
-        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
-            key, item = self._read_type(target.slice), self._read_type(value)
-            is_empty = (
-                found.get(target.value.id) == _EMPTY
-                or target.value.id in empty_names
+        kind = self._read_type(target)
+        if kind is None or kind in {_EMPTY, _UNCLEAR, "null"}:
+            return
+        kind = self._grown_kind(value.id, kind)
+        self._note_type(value.id, kind, found, fixed, empty_names, target)
+
+    def _note_item_target(
+        self,
+        target: ast.Subscript,
+        value: ast.expr,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
+    ) -> None:
+        """Read the map type from ``items[key] = value``."""
+        owner = target.value
+        if not isinstance(owner, ast.Name):
+            return
+        key, item = self._read_type(target.slice), self._read_type(value)
+        if found.get(owner.id) != _EMPTY and owner.id not in empty_names:
+            return
+        if key and item:
+            self._note_type(
+                owner.id, _map_type(key, item), found, fixed, empty_names, target
             )
-            if is_empty and key and item:
-                self._note_type(
-                    target.value.id,
-                    _map_type(key, item),
-                    found,
-                    fixed,
-                    empty_names,
-                    target,
-                )
-            return
-        if not isinstance(target, ast.Tuple | ast.List):
-            return
+
+    def _note_unpack_target(
+        self,
+        target: ast.Tuple | ast.List,
+        value: ast.expr,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
+    ) -> None:
         stars = any(isinstance(place, ast.Starred) for place in target.elts)
         same = isinstance(value, ast.Tuple) and len(value.elts) == len(target.elts)
         if isinstance(value, ast.Tuple) and same and not stars:
             for place, item in zip(target.elts, value.elts, strict=True):
                 self._note_target(place, item, found, fixed, empty_names)
             return
+        self._note_spread(target, value, found, fixed, empty_names)
+
+    def _note_spread(
+        self,
+        target: ast.Tuple | ast.List,
+        value: ast.expr,
+        found: dict[str, str],
+        fixed: set[str],
+        empty_names: set[str],
+    ) -> None:
+        """Give the unpacked names the item types of one value."""
+        stars = any(isinstance(place, ast.Starred) for place in target.elts)
         kind = self._read_type(value)
         if not kind:
             return
@@ -344,10 +384,7 @@ class _HintsMixin(_CompilerBase):
             kind = self._annotation(node.annotation)
         except JasminCompilerError:
             return
-        fixed_size = kind == "[B" or _tuple_items(kind) is not None
-        element = None if fixed_size else self._sequence_element(kind)
-        if element is not None and node.target.id in self.mutable_lists:
-            kind = _grown_list(element)
+        kind = self._grown_kind(node.target.id, kind)
         self._note_type(node.target.id, kind, found, fixed, empty_names, node)
 
     def _note_returned(
@@ -362,11 +399,7 @@ class _HintsMixin(_CompilerBase):
             found.get(value.id) != _EMPTY and value.id not in empty_names
         ):
             return
-        kind = self.method_result
-        fixed_size = kind == "[B" or _tuple_items(kind) is not None
-        element = None if fixed_size else self._sequence_element(kind)
-        if element is not None and value.id in self.mutable_lists:
-            kind = _grown_list(element)
+        kind = self._grown_kind(value.id, self.method_result)
         self._note_type(value.id, kind, found, fixed, empty_names, node)
 
     def _note_growth(

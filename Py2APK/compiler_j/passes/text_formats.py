@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.passes.scope import is_bound_locally, is_builtin_shadowed
 from Py2APK.compiler_j.types import (
     _STRING,
     PercentPart,
@@ -113,147 +114,7 @@ def _call1(name: str, arg: ast.expr) -> ast.Call:
     return ast.Call(func=ast.Name(name, ast.Load()), args=[arg], keywords=[])
 
 
-# --- Scope shadowing check for builtin format() ---
-
-
-def _target_binds(target: ast.AST, name: str) -> bool:
-    if isinstance(target, ast.Name):
-        return target.id == name
-    if isinstance(target, (ast.Tuple, ast.List)):
-        return any(_target_binds(elt, name) for elt in target.elts)
-    if isinstance(target, ast.Starred):
-        return _target_binds(target.value, name)
-    return False
-
-
-def _stmt_binds_direct(stmt: ast.stmt, name: str) -> bool:
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return stmt.name == name
-    if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-        return any(
-            (alias.asname if alias.asname is not None else alias.name.split(".")[0])
-            == name
-            for alias in stmt.names
-        )
-    if isinstance(stmt, ast.Assign):
-        return any(_target_binds(t, name) for t in stmt.targets)
-    if isinstance(stmt, ast.AnnAssign):
-        return _target_binds(stmt.target, name)
-    if isinstance(stmt, (ast.For, ast.AsyncFor)):
-        return _target_binds(stmt.target, name)
-    if isinstance(stmt, (ast.With, ast.AsyncWith)):
-        return any(
-            item.optional_vars is not None and _target_binds(item.optional_vars, name)
-            for item in stmt.items
-        )
-    return False
-
-
-def _iter_scope_stmts(stmts: list[ast.stmt]) -> Iterator[ast.stmt]:
-    for stmt in stmts:
-        yield stmt
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.If, ast.While)):
-            yield from _iter_scope_stmts(stmt.body)
-            yield from _iter_scope_stmts(stmt.orelse)
-        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-            yield from _iter_scope_stmts(stmt.body)
-        elif isinstance(stmt, ast.Try):
-            yield from _iter_scope_stmts(stmt.body)
-            yield from _iter_scope_stmts(stmt.orelse)
-            yield from _iter_scope_stmts(stmt.finalbody)
-            for handler in stmt.handlers:
-                yield from _iter_scope_stmts(handler.body)
-
-
-def _stmts_bind(stmts: list[ast.stmt], name: str) -> bool:
-    for stmt in _iter_scope_stmts(stmts):
-        if _stmt_binds_direct(stmt, name):
-            return True
-        if isinstance(stmt, ast.Try) and any(h.name == name for h in stmt.handlers):
-            return True
-    return False
-
-
-def _args_bind(args: ast.arguments, name: str) -> bool:
-    for param in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-        if param.arg == name:
-            return True
-    if args.vararg is not None and args.vararg.arg == name:
-        return True
-    return args.kwarg is not None and args.kwarg.arg == name
-
-
-def _func_binds(func: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
-    return _args_bind(func.args, name) or _stmts_bind(func.body, name)
-
-
-def _is_shadowed(name: str, ctx: Ctx) -> bool:
-    if ctx.module is not None and _stmts_bind(ctx.module.body, name):
-        return True
-    return any(_func_binds(func, name) for func in ctx.func_stack)
-
-
 # --- Module-constant format template and spec resolution ---
-
-_COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-
-
-def _stmts_declare_global(stmts: list[ast.stmt], name: str) -> bool:
-    return any(
-        isinstance(stmt, ast.Global) and name in stmt.names
-        for stmt in _iter_scope_stmts(stmts)
-    )
-
-
-def _comp_binds(
-    comp: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
-    field_name: str,
-    child_entry: tuple[ast.AST, str] | None,
-    name: str,
-) -> bool:
-    if field_name != "generators":
-        return any(_target_binds(gen.target, name) for gen in comp.generators)
-    if child_entry is None or not isinstance(child_entry[0], ast.comprehension):
-        return False
-    cur_gen, gen_field = child_entry
-    for gen in comp.generators:
-        if gen is cur_gen:
-            if gen_field in {"iter", "target"}:
-                return False
-            return _target_binds(gen.target, name)
-        if _target_binds(gen.target, name):
-            return True
-    return False
-
-
-def _is_const_shadowed(name: str, ctx: Ctx) -> bool:
-    parents = ctx.parents
-    if not parents:
-        for func in reversed(ctx.func_stack):
-            if _stmts_declare_global(func.body, name):
-                return False
-            if _func_binds(func, name):
-                return True
-        return False
-    for idx in range(len(parents) - 1, -1, -1):
-        owner, field_name = parents[idx]
-        if isinstance(owner, ast.Lambda):
-            if field_name == "body" and _args_bind(owner.args, name):
-                return True
-        elif isinstance(owner, _COMP_NODES):
-            child = parents[idx + 1] if idx + 1 < len(parents) else None
-            if _comp_binds(owner, field_name, child, name):
-                return True
-        elif isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if field_name != "body":
-                continue
-            if _stmts_declare_global(owner.body, name):
-                return False
-            if _func_binds(owner, name):
-                return True
-    return False
 
 
 def _is_mutable_str_global(name: str, ctx: Ctx) -> bool:
@@ -286,7 +147,7 @@ def _resolve_const_str(node: ast.expr, ctx: Ctx) -> str | None:
         return None
     if node.id not in ctx.str_constants:
         return None
-    if _is_const_shadowed(node.id, ctx):
+    if is_bound_locally(node.id, ctx):
         return None
     return ctx.str_constants[node.id]
 
@@ -296,7 +157,7 @@ def _is_mutable_str_global_ref(node: ast.expr, ctx: Ctx) -> bool:
         return False
     if not _is_mutable_str_global(node.id, ctx):
         return False
-    return not _is_const_shadowed(node.id, ctx)
+    return not is_bound_locally(node.id, ctx)
 
 
 def _const_at(value: str, origin: ast.AST) -> ast.Constant:
@@ -317,7 +178,7 @@ def _template_name_expr(node: ast.AST, ctx: Ctx) -> ast.Name | None:
             and len(node.args) == 2
             and not node.keywords
             and isinstance(node.args[1], ast.Name)
-            and not _is_shadowed("format", ctx)
+            and not is_builtin_shadowed("format", ctx)
         ):
             return node.args[1]
         return None
@@ -443,7 +304,7 @@ def is_format_builtin(node: ast.AST, ctx: Ctx) -> bool:
         return False
     if not (isinstance(node.func, ast.Name) and node.func.id == "format"):
         return False
-    return not _is_shadowed("format", ctx)
+    return not is_builtin_shadowed("format", ctx)
 
 
 def lower_format_builtin(node: ast.AST, ctx: Ctx) -> ast.AST:

@@ -17,6 +17,7 @@ from Py2APK.compiler_j.passes.closures import (
     is_type_of,
 )
 from Py2APK.compiler_j.passes.facts import eager_call_lambda
+from Py2APK.compiler_j.passes.scope import is_bound_locally, is_builtin_shadowed
 
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes.registry import Ctx
@@ -107,54 +108,6 @@ def lower_yield_from(node: ast.AST, ctx: Ctx) -> ast.AST:
     return loop
 
 
-def _is_bound_in_func(name: str, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    args = fn.args
-    for param in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-        if param.arg == name:
-            return True
-    if args.vararg is not None and args.vararg.arg == name:
-        return True
-    if args.kwarg is not None and args.kwarg.arg == name:
-        return True
-    for stmt in fn.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if stmt.name == name:
-                return True
-            continue
-        for child in ast.walk(stmt):
-            if (
-                isinstance(child, ast.Name)
-                and isinstance(child.ctx, ast.Store)
-                and child.id == name
-            ):
-                return True
-    return False
-
-
-def _is_shadowed_in_ctx(name: str, ctx: Ctx) -> bool:
-    for fn in ctx.func_stack:
-        if _is_bound_in_func(name, fn):
-            return True
-    if ctx.module is None:
-        return False
-    for stmt in ctx.module.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if stmt.name == name:
-                return True
-        elif isinstance(stmt, ast.Assign):
-            for target in stmt.targets:
-                if isinstance(target, ast.Name) and target.id == name:
-                    return True
-        elif isinstance(stmt, ast.AnnAssign):
-            if isinstance(stmt.target, ast.Name) and stmt.target.id == name:
-                return True
-        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            for alias in stmt.names:
-                if (alias.asname or alias.name) == name:
-                    return True
-    return False
-
-
 def _math_aliases(ctx: Ctx) -> set[str]:
     aliases = {"math"}
     if ctx.module is None:
@@ -178,7 +131,7 @@ def is_math_constant(node: ast.AST, ctx: Ctx) -> bool:
     target = node.value.id
     if target not in _math_aliases(ctx):
         return False
-    return not any(_is_bound_in_func(target, fn) for fn in ctx.func_stack)
+    return not is_bound_locally(target, ctx, module="math")
 
 
 def lower_math_constant(node: ast.AST, ctx: Ctx) -> ast.AST:
@@ -355,7 +308,7 @@ def is_empty_test(node: ast.AST, ctx: Ctx) -> bool:
     """Match ``len({})``, and ``x in {}`` when ``x`` does no work."""
     if isinstance(node, ast.Call):
         is_len = _is_call_to(node, {"len"}) and len(node.args) == 1
-        if not is_len or node.keywords or _is_shadowed_in_ctx("len", ctx):
+        if not is_len or node.keywords or is_builtin_shadowed("len", ctx):
             return False
         item = node.args[0]
         no_items = isinstance(item, ast.Tuple) and not item.elts
@@ -385,7 +338,7 @@ def is_from_keys(node: ast.AST, ctx: Ctx) -> bool:
         and 1 <= len(node.args) <= 2
         and not node.keywords
         and not any(isinstance(item, ast.Starred) for item in node.args)
-        and not _is_shadowed_in_ctx("dict", ctx)
+        and not is_builtin_shadowed("dict", ctx)
     )
 
 
@@ -436,7 +389,7 @@ def is_pow_call(node: ast.AST, ctx: Ctx) -> bool:
         and len(node.args) == 2
         and not node.keywords
         and not any(isinstance(item, ast.Starred) for item in node.args)
-        and not _is_shadowed_in_ctx("pow", ctx)
+        and not is_builtin_shadowed("pow", ctx)
     )
 
 
@@ -579,7 +532,7 @@ def is_iter_builtin(node: ast.AST, ctx: Ctx) -> bool:
         or node.func.id != "iter"
     ):
         return False
-    return not _is_shadowed_in_ctx("iter", ctx)
+    return not is_builtin_shadowed("iter", ctx)
 
 
 def _callable_return_type(kind: ast.expr | None) -> ast.expr | None:

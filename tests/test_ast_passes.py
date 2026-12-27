@@ -22,6 +22,7 @@ from Py2APK.compiler_j.passes import (
     register_processor,
     run_pass2,
 )
+from Py2APK.compiler_j.passes.scope import is_bound_locally, is_builtin_shadowed
 from Py2APK.compiler_j.types import _ExcArg, _ExitTrue
 
 _IDIOMS = Path(__file__).parent / "idioms"
@@ -726,6 +727,98 @@ class RegistryAndDeterminismTests(unittest.TestCase):
             dumps.append(done.stdout)
         for dump in dumps[1:]:
             self.assertEqual(dumps[0], dump)
+
+    def test_one_scope_query_knows_every_binding_form(self) -> None:
+        module_forms = (
+            "def name(): pass",
+            "class name: pass",
+            "import a as name",
+            "import name.b",
+            "from a import b as name",
+            "name = f",
+            "name: int",
+            "name, y = f",
+            "[y, *name] = f",
+            "for name in f: pass",
+            "with f as name: pass",
+            "if f:\n    name = 1",
+            "try: pass\nexcept E as name: pass",
+        )
+        for source in module_forms:
+            ctx = Ctx(None, ast.parse(source))
+            with self.subTest(source=source):
+                self.assertTrue(is_builtin_shadowed("name", ctx))
+                self.assertFalse(is_bound_locally("name", ctx))
+                self.assertFalse(is_builtin_shadowed("other", ctx))
+        bound = (
+            *(form for form in module_forms if form != "name: int"),
+            "try: pass\nexcept E:\n    name = 1",
+            "name += 1",
+            "del name",
+            "if (name := x): pass",
+            "ys = [(name := y) for y in x]",
+            "match x:\n    case 1:\n        name = 2",
+            "match x:\n    case [name, *_]: pass",
+            "match x:\n    case [*name]: pass",
+            "match x:\n    case {**name}: pass",
+            "match x:\n    case int() as name: pass",
+        )
+        unbound = (
+            "print(name)",
+            "ys = [name for name in x]",
+            "def h():\n    name = 1",
+            "f = lambda name: name",
+            "class C:\n    name = 1",
+            "global name\nname = 1",
+        )
+        for expected, forms in ((True, bound), (False, unbound)):
+            for body in forms:
+                text = "def g(x):\n" + "\n".join(
+                    f"    {line}" for line in body.splitlines()
+                )
+                tree = ast.parse(text)
+                func = tree.body[0]
+                assert isinstance(func, ast.FunctionDef)
+                by_stack = Ctx(None, tree, func_stack=[func])
+                by_parents = Ctx(None, tree, parents=[(tree, "body"), (func, "body")])
+                with self.subTest(body=body):
+                    self.assertIs(is_bound_locally("name", by_stack), expected)
+                    self.assertIs(is_bound_locally("name", by_parents), expected)
+
+    def test_scope_query_sees_only_the_enclosing_comprehension(self) -> None:
+        source = (
+            'T: str = "%d"\n'
+            "def g(ts: list[str], n: int) -> str:\n"
+            "    ys = [T for T in ts]\n"
+            "    return T % n\n"
+        )
+        text = ast.unparse(lower(ast.parse(source)))
+        self.assertIn("[T for T in ts]", text)
+        self.assertNotIn("T % n", text)
+        self.assertNotIn("**", self._lowered("    ys = [pow(2, 3) for pow in fs]"))
+        self.assertIn(
+            "2 ** 3", self._lowered("    ys = [pow for pow in fs]\n    y = pow(2, 3)")
+        )
+
+    def _lowered(self, body: str) -> str:
+        return ast.unparse(lower(ast.parse(f"def g(fs: list[int]) -> None:\n{body}\n")))
+
+    def test_renamed_print_gets_every_item(self) -> None:
+        call = "print(*xs)"
+        define = f"def g(xs: list[str]) -> None:\n    {call}\n"
+        local = (
+            "def g(xs: list[str]) -> None:\n"
+            f"    from m import show as print\n    {call}\n"
+        )
+        for source in (f"from m import show as print\n{define}", f"print = show\n{define}", local):
+            with self.subTest(source=source):
+                self.assertIn(call, ast.unparse(lower(ast.parse(source))))
+        self.assertNotIn(call, ast.unparse(lower(ast.parse(define))))
+
+    def test_math_constant_with_local_import_and_parameter(self) -> None:
+        self.assertIn("3.14159", self._lowered("    import math\n    y = math.pi"))
+        source = "import math\ndef g(math: Box) -> float:\n    return math.pi\n"
+        self.assertIn("math.pi", ast.unparse(lower(ast.parse(source))))
 
     def test_registry_leaf_reexports_and_has_no_sibling_imports(self) -> None:
         from Py2APK.compiler_j import passes

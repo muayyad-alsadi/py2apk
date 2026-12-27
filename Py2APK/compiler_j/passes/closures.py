@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 from Py2APK.compiler_j.generic import GROWN_LIST
@@ -18,8 +19,6 @@ from Py2APK.compiler_j.infer import (
 from Py2APK.compiler_j.passes.facts import is_eager_call
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from Py2APK.compiler_j.passes.registry import Ctx
 
 _FUSED_GENEXPR_FUNCS = frozenset({"sorted", "sum", "any", "all", "min", "max"})
@@ -1008,49 +1007,204 @@ def _box_attr(box_name: str, mode: ast.expr_context) -> ast.Attribute:
     return ast.Attribute(ast.Name(box_name, ast.Load()), "v", mode)
 
 
-def _rewrite_store_target(
-    target: ast.expr, rewrite_expr: Callable[[ast.expr], ast.expr]
-) -> ast.expr:
-    if isinstance(target, ast.Subscript):
-        target.value = rewrite_expr(target.value)
-        target.slice = rewrite_expr(target.slice)
-        return target
-    if isinstance(target, ast.Attribute):
-        target.value = rewrite_expr(target.value)
-        return target
-    return target
+class _ScopedWalker(ABC):
+    """Walk one function body and replace the names that live in a box.
 
+    A subclass is the policy. It says which names have a box, and it handles
+    the few calls and statements that differ.
+    """
 
-def _rewrite_target_with_held(
-    target: ast.expr,
-    boxed_map: dict[str, str],
-    ctx: Ctx,
-) -> tuple[ast.expr, list[ast.stmt]]:
-    """Replace boxed names in a non-attribute target with ``$held`` temporaries."""
-    extra: list[ast.stmt] = []
+    def __init__(self, ctx: Ctx) -> None:
+        self.ctx = ctx
 
-    def _walk(node: ast.expr) -> ast.expr:
-        if isinstance(node, ast.Name) and node.id in boxed_map:
-            held = ctx.new_name("held")
-            box_name = boxed_map[node.id]
-            extra.append(
-                ast.Assign(
-                    targets=[_box_attr(box_name, ast.Store())],
-                    value=ast.Name(held, ast.Load()),
-                )
-            )
-            return ast.Name(held, ast.Store())
-        if isinstance(node, ast.Tuple):
-            return ast.Tuple([_walk(elt) for elt in node.elts], ast.Store())
-        if isinstance(node, ast.List):
-            return ast.List([_walk(elt) for elt in node.elts], ast.Store())
+    @abstractmethod
+    def box_slot(self, name: str, mode: ast.expr_context) -> ast.expr | None:
+        """Return the box slot of ``name``, or ``None`` when it has no box."""
+
+    def load_name(self, node: ast.Name) -> ast.expr:
+        """Return the value of a name that no inner scope binds."""
+        return self.box_slot(node.id, ast.Load()) or node
+
+    def rewrite_call(self, node: ast.Call, bound: frozenset[str]) -> ast.expr:
+        """Rewrite one call. An ``ast.keyword`` is not an expression itself."""
+        self._rewrite_fields(node, bound)
+        for kw in node.keywords:
+            kw.value = self.rewrite_expr(kw.value, bound)
         return node
 
-    return _walk(target), extra
+    def rewrite_own_stmt(self, stmt: ast.stmt) -> list[ast.stmt] | None:
+        """Return the policy's own form of ``stmt``, or ``None`` for the shared one."""
+        _ = stmt
+        return None
+
+    def rewrite_expr(
+        self, expr: ast.expr, bound: frozenset[str] = frozenset()
+    ) -> ast.expr:
+        """Rewrite ``expr``. Inner scopes bind the names in ``bound``."""
+        if isinstance(expr, ast.Name):
+            if expr.id in bound or not isinstance(expr.ctx, ast.Load):
+                return expr
+            return self.load_name(expr)
+        if isinstance(expr, ast.Call):
+            return self.rewrite_call(expr, bound)
+        if isinstance(expr, ast.Lambda):
+            expr.body = self.rewrite_expr(
+                expr.body, bound.union(_arg_names(expr.args))
+            )
+            return expr
+        if isinstance(expr, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+            self._rewrite_comprehension(expr, bound)
+            return expr
+        self._rewrite_fields(expr, bound)
+        return expr
+
+    def rewrite_stmts(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
+        """Rewrite one block. An empty result becomes ``pass``."""
+        out: list[ast.stmt] = []
+        for stmt in stmts:
+            out.extend(self._rewrite_stmt(stmt))
+        return out or [ast.Pass()]
+
+    def _rewrite_fields(
+        self, node: ast.expr | ast.stmt, bound: frozenset[str] = frozenset()
+    ) -> None:
+        """Rewrite the direct child expressions of ``node`` in place."""
+        for field_name, val in ast.iter_fields(node):
+            if isinstance(val, ast.expr):
+                setattr(node, field_name, self.rewrite_expr(val, bound))
+            elif isinstance(val, list):
+                items = [
+                    self.rewrite_expr(v, bound) if isinstance(v, ast.expr) else v
+                    for v in val
+                ]
+                setattr(node, field_name, items)
+
+    def _rewrite_comprehension(
+        self,
+        expr: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+        bound: frozenset[str],
+    ) -> None:
+        for gen in expr.generators:
+            gen.iter = self.rewrite_expr(gen.iter, bound)
+            bound = bound.union(_store_names_in(gen.target))
+            gen.ifs = [self.rewrite_expr(test, bound) for test in gen.ifs]
+        # Only the result fields are expressions here. The clauses are done.
+        for field_name, val in ast.iter_fields(expr):
+            if isinstance(val, ast.expr):
+                setattr(expr, field_name, self.rewrite_expr(val, bound))
+
+    def _rewrite_store_target(self, target: ast.expr) -> ast.expr:
+        if isinstance(target, ast.Name):
+            return self.box_slot(target.id, ast.Store()) or target
+        if isinstance(target, ast.Subscript):
+            target.value = self.rewrite_expr(target.value)
+            target.slice = self.rewrite_expr(target.slice)
+        elif isinstance(target, ast.Attribute):
+            target.value = self.rewrite_expr(target.value)
+        return target
+
+    def _hold_target(self, target: ast.expr) -> tuple[ast.expr, list[ast.stmt]]:
+        """Replace boxed names with ``$held`` names, and return the box stores."""
+        stores: list[ast.stmt] = []
+        return self._held(target, stores), stores
+
+    def _held(self, node: ast.expr, stores: list[ast.stmt]) -> ast.expr:
+        if isinstance(node, ast.Name):
+            held = self._hold_name(node.id, stores)
+            return node if held is None else ast.Name(held, ast.Store())
+        if isinstance(node, ast.Tuple):
+            return ast.Tuple([self._held(elt, stores) for elt in node.elts], ast.Store())
+        if isinstance(node, ast.List):
+            return ast.List([self._held(elt, stores) for elt in node.elts], ast.Store())
+        return node
+
+    def _hold_name(self, name: str, stores: list[ast.stmt]) -> str | None:
+        """Queue ``box = $held`` for a boxed name, and return the held name."""
+        slot = self.box_slot(name, ast.Store())
+        if slot is None:
+            return None
+        held = self.ctx.new_name("held")
+        stores.append(ast.Assign([slot], ast.Name(held, ast.Load())))
+        return held
+
+    def _rewrite_stmt(self, stmt: ast.stmt) -> list[ast.stmt]:
+        own = self.rewrite_own_stmt(stmt)
+        if own is not None:
+            return own
+        if isinstance(stmt, ast.Assign):
+            return self._rewrite_assign(stmt)
+        if isinstance(stmt, ast.AugAssign):
+            return [self._rewrite_aug_assign(stmt)]
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            self._rewrite_for(stmt)
+        elif isinstance(stmt, (ast.While, ast.If)):
+            stmt.test = self.rewrite_expr(stmt.test)
+            stmt.body = self.rewrite_stmts(stmt.body)
+            stmt.orelse = self._rewrite_optional(stmt.orelse)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            self._rewrite_with(stmt)
+        elif isinstance(stmt, ast.Try):
+            self._rewrite_try(stmt)
+        else:
+            self._rewrite_fields(stmt)
+        return [stmt]
+
+    def _rewrite_optional(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
+        return self.rewrite_stmts(stmts) if stmts else stmts
+
+    def _rewrite_assign(self, stmt: ast.Assign) -> list[ast.stmt]:
+        stmt.value = self.rewrite_expr(stmt.value)
+        extra: list[ast.stmt] = []
+        targets: list[ast.expr] = []
+        for target in stmt.targets:
+            if isinstance(target, ast.Tuple | ast.List):
+                held, stores = self._hold_target(target)
+                targets.append(held)
+                extra.extend(stores)
+            else:
+                targets.append(self._rewrite_store_target(target))
+        stmt.targets = targets
+        return [stmt, *extra]
+
+    def _rewrite_aug_assign(self, stmt: ast.AugAssign) -> ast.stmt:
+        rhs = self.rewrite_expr(stmt.value)
+        if isinstance(stmt.target, ast.Name):
+            slot = self.box_slot(stmt.target.id, ast.Store())
+            if isinstance(slot, (ast.Attribute, ast.Subscript)):
+                return ast.copy_location(ast.AugAssign(slot, stmt.op, rhs), stmt)
+        self._rewrite_store_target(stmt.target)
+        stmt.value = rhs
+        return stmt
+
+    def _rewrite_for(self, stmt: ast.For | ast.AsyncFor) -> None:
+        stmt.iter = self.rewrite_expr(stmt.iter)
+        stmt.target, stores = self._hold_target(stmt.target)
+        stmt.body = stores + self.rewrite_stmts(stmt.body)
+        stmt.orelse = self._rewrite_optional(stmt.orelse)
+
+    def _rewrite_with(self, stmt: ast.With | ast.AsyncWith) -> None:
+        extra: list[ast.stmt] = []
+        for item in stmt.items:
+            item.context_expr = self.rewrite_expr(item.context_expr)
+            if item.optional_vars is None:
+                continue
+            item.optional_vars, stores = self._hold_target(item.optional_vars)
+            extra.extend(stores)
+        stmt.body = extra + self.rewrite_stmts(stmt.body)
+
+    def _rewrite_try(self, stmt: ast.Try) -> None:
+        stmt.body = self.rewrite_stmts(stmt.body)
+        for handler in stmt.handlers:
+            stores: list[ast.stmt] = []
+            if handler.name is not None:
+                handler.name = self._hold_name(handler.name, stores) or handler.name
+            handler.body = stores + self.rewrite_stmts(handler.body)
+        stmt.orelse = self._rewrite_optional(stmt.orelse)
+        stmt.finalbody = self._rewrite_optional(stmt.finalbody)
 
 
-class _ClosureRewriter:
-    """Rewrite expressions and statements for one scope using resolved captures."""
+class _ClosureRewriter(_ScopedWalker):
+    """Use the resolved captures of one scope: boxes, renames, and hoisted defs."""
 
     def __init__(
         self,
@@ -1064,6 +1218,7 @@ class _ClosureRewriter:
         scope_param_names: dict[_Scope, dict[tuple[_Scope, str], str]],
         ctx: Ctx,
     ) -> None:
+        super().__init__(ctx)
         self.scope = scope
         self.boxed_names = boxed_names
         self.renames = renames
@@ -1071,7 +1226,11 @@ class _ClosureRewriter:
         self.cap_order = cap_order
         self.boxed_all = boxed_all
         self.scope_param_names = scope_param_names
-        self.ctx = ctx
+
+    def box_slot(self, name: str, mode: ast.expr_context) -> ast.expr | None:
+        """Return ``$box.v`` for a boxed capture."""
+        box_name = self.boxed_names.get(name)
+        return None if box_name is None else _box_attr(box_name, mode)
 
     def _capture_arg_expr(self, owner: _Scope, var: str) -> ast.expr:
         if (owner, var) in self.boxed_all:
@@ -1110,232 +1269,96 @@ class _ClosureRewriter:
         )
         return ast.Lambda(lam_args, call)
 
-    def rewrite_expr(self, expr: ast.expr, bound: set[str] | None = None) -> ast.expr:
-        bound_set = set() if bound is None else bound
-        if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load):
-            if expr.id in bound_set:
-                return expr
-            if expr.id in self.visible_defs:
-                return self._def_as_value(expr, self.visible_defs[expr.id])
-            if expr.id in self.boxed_names:
-                return _box_attr(self.boxed_names[expr.id], ast.Load())
-            if expr.id in self.renames:
-                return ast.Name(self.renames[expr.id], ast.Load())
-            return expr
-        if isinstance(expr, ast.Call):
-            if (
-                isinstance(expr.func, ast.Name)
-                and expr.func.id not in bound_set
-                and expr.func.id in self.visible_defs
-            ):
-                target_def = self.visible_defs[expr.func.id]
-                caps = self._capture_args_for(target_def)
-                new_args = [self.rewrite_expr(a, bound_set) for a in expr.args]
-                new_kws = [
-                    ast.keyword(kw.arg, self.rewrite_expr(kw.value, bound_set))
-                    for kw in expr.keywords
-                ]
-                return ast.Call(
-                    ast.Name(target_def.hoisted_name, ast.Load()),
-                    [*caps, *new_args],
-                    new_kws,
-                )
-            expr.func = self.rewrite_expr(expr.func, bound_set)
-            expr.args = [self.rewrite_expr(a, bound_set) for a in expr.args]
-            for kw in expr.keywords:
-                kw.value = self.rewrite_expr(kw.value, bound_set)
-            return expr
-        if isinstance(expr, ast.Lambda):
-            inner_bound = bound_set | set(_arg_names(expr.args))
-            expr.body = self.rewrite_expr(expr.body, inner_bound)
-            return expr
-        if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
-            inner = set(bound_set)
-            for gen in expr.generators:
-                gen.iter = self.rewrite_expr(gen.iter, inner)
-                inner |= _store_names_in(gen.target)
-                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
-            expr.elt = self.rewrite_expr(expr.elt, inner)
-            return expr
-        if isinstance(expr, ast.DictComp):
-            inner = set(bound_set)
-            for gen in expr.generators:
-                gen.iter = self.rewrite_expr(gen.iter, inner)
-                inner |= _store_names_in(gen.target)
-                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
-            expr.key = self.rewrite_expr(expr.key, inner)
-            expr.value = self.rewrite_expr(expr.value, inner)
-            return expr
-        for field_name, val in ast.iter_fields(expr):
-            if isinstance(val, ast.expr):
-                setattr(expr, field_name, self.rewrite_expr(val, bound_set))
-            elif isinstance(val, list):
-                setattr(
-                    expr,
-                    field_name,
-                    [
-                        self.rewrite_expr(v, bound_set) if isinstance(v, ast.expr) else v
-                        for v in val
-                    ],
-                )
-        return expr
+    def load_name(self, node: ast.Name) -> ast.expr:
+        """Return a nested def as a value, a box slot, or a renamed capture."""
+        if node.id in self.visible_defs:
+            return self._def_as_value(node, self.visible_defs[node.id])
+        slot = self.box_slot(node.id, ast.Load())
+        if slot is not None:
+            return slot
+        if node.id in self.renames:
+            return ast.Name(self.renames[node.id], ast.Load())
+        return node
 
-    def rewrite_stmts(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
-        out: list[ast.stmt] = []
-        for stmt in stmts:
-            out.extend(self._rewrite_stmt(stmt))
-        return out or [ast.Pass()]
-
-    def _rewrite_assign(self, stmt: ast.Assign) -> list[ast.stmt]:
+    def rewrite_call(self, node: ast.Call, bound: frozenset[str]) -> ast.expr:
+        """Pass the captures first when the call names a nested def."""
+        func = node.func
         if (
-            len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and stmt.targets[0].id not in self.boxed_names
-            and isinstance(stmt.value, ast.Name)
-            and stmt.value.id in self.visible_defs
+            not isinstance(func, ast.Name)
+            or func.id in bound
+            or func.id not in self.visible_defs
         ):
-            target_def = self.visible_defs[stmt.value.id]
-            fn = _fn_node(target_def)
-            if self.cap_order[target_def] or _has_plain_list_param(fn):
-                ann = _callable_type_for(fn, self.ctx)
-                lam = self._def_as_value(stmt.value, target_def)
-                return [ast.AnnAssign(stmt.targets[0], ann, lam, simple=1)]
-        stmt.value = self.rewrite_expr(stmt.value)
-        extra: list[ast.stmt] = []
-        new_targets: list[ast.expr] = []
-        for target in stmt.targets:
-            if isinstance(target, ast.Name) and target.id in self.boxed_names:
-                new_targets.append(_box_attr(self.boxed_names[target.id], ast.Store()))
-            elif isinstance(target, ast.Tuple | ast.List):
-                rewritten_t, added = _rewrite_target_with_held(
-                    target, self.boxed_names, self.ctx
-                )
-                new_targets.append(rewritten_t)
-                extra.extend(added)
-            else:
-                new_targets.append(_rewrite_store_target(target, self.rewrite_expr))
-        stmt.targets = new_targets
-        return [stmt, *extra]
+            return super().rewrite_call(node, bound)
+        target_def = self.visible_defs[func.id]
+        caps = self._capture_args_for(target_def)
+        args = [self.rewrite_expr(arg, bound) for arg in node.args]
+        keywords = [
+            ast.keyword(kw.arg, self.rewrite_expr(kw.value, bound))
+            for kw in node.keywords
+        ]
+        return ast.Call(
+            ast.Name(target_def.hoisted_name, ast.Load()), [*caps, *args], keywords
+        )
 
-    def _rewrite_compound(self, stmt: ast.stmt) -> list[ast.stmt] | None:
-        if isinstance(stmt, (ast.For, ast.AsyncFor)):
-            stmt.iter = self.rewrite_expr(stmt.iter)
-            stmt.target, extra = _rewrite_target_with_held(
-                stmt.target, self.boxed_names, self.ctx
-            )
-            stmt.body = extra + self.rewrite_stmts(stmt.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            return [stmt]
-        if isinstance(stmt, ast.While):
-            stmt.test = self.rewrite_expr(stmt.test)
-            stmt.body = self.rewrite_stmts(stmt.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            return [stmt]
-        if isinstance(stmt, ast.If):
-            stmt.test = self.rewrite_expr(stmt.test)
-            stmt.body = self.rewrite_stmts(stmt.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            return [stmt]
-        if isinstance(stmt, (ast.With, ast.AsyncWith)):
-            extra_with: list[ast.stmt] = []
-            for item in stmt.items:
-                item.context_expr = self.rewrite_expr(item.context_expr)
-                if item.optional_vars is not None:
-                    item.optional_vars, added = _rewrite_target_with_held(
-                        item.optional_vars, self.boxed_names, self.ctx
-                    )
-                    extra_with.extend(added)
-            stmt.body = extra_with + self.rewrite_stmts(stmt.body)
-            return [stmt]
-        if isinstance(stmt, ast.Try):
-            stmt.body = self.rewrite_stmts(stmt.body)
-            for handler in stmt.handlers:
-                extra_exc: list[ast.stmt] = []
-                if handler.name is not None and handler.name in self.boxed_names:
-                    box_name = self.boxed_names[handler.name]
-                    held = self.ctx.new_name("held")
-                    handler.name = held
-                    extra_exc.append(
-                        ast.Assign(
-                            [_box_attr(box_name, ast.Store())],
-                            ast.Name(held, ast.Load()),
-                        )
-                    )
-                handler.body = extra_exc + self.rewrite_stmts(handler.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            if stmt.finalbody:
-                stmt.finalbody = self.rewrite_stmts(stmt.finalbody)
-            return [stmt]
-        return None
-
-    def _rewrite_stmt(self, stmt: ast.stmt) -> list[ast.stmt]:
+    def rewrite_own_stmt(self, stmt: ast.stmt) -> list[ast.stmt] | None:
+        """Drop hoisted defs, and handle ``f = nested``, ``x: T``, and ``del``."""
         if isinstance(stmt, (ast.Nonlocal, ast.FunctionDef, ast.AsyncFunctionDef)):
             return []
-        compound = self._rewrite_compound(stmt)
-        if compound is not None:
-            return compound
-        if isinstance(stmt, ast.AnnAssign):
-            if isinstance(stmt.target, ast.Name) and stmt.target.id in self.boxed_names:
-                if stmt.value is None:
-                    return []
-                box_name = self.boxed_names[stmt.target.id]
-                return [
-                    ast.Assign(
-                        [_box_attr(box_name, ast.Store())],
-                        self.rewrite_expr(stmt.value),
-                    )
-                ]
-            if stmt.value is not None:
-                stmt.value = self.rewrite_expr(stmt.value)
-            return [stmt]
         if isinstance(stmt, ast.Assign):
-            return self._rewrite_assign(stmt)
-        if isinstance(stmt, ast.AugAssign):
-            rhs = self.rewrite_expr(stmt.value)
-            if isinstance(stmt.target, ast.Name) and stmt.target.id in self.boxed_names:
-                box_name = self.boxed_names[stmt.target.id]
-                return [
-                    ast.copy_location(
-                        ast.AugAssign(_box_attr(box_name, ast.Store()), stmt.op, rhs),
-                        stmt,
-                    )
-                ]
-            _rewrite_store_target(stmt.target, self.rewrite_expr)
-            stmt.value = rhs
-            return [stmt]
+            return self._assign_def_value(stmt)
+        if isinstance(stmt, ast.AnnAssign):
+            return self._rewrite_ann_assign(stmt)
         if isinstance(stmt, ast.Delete):
-            del_stmts: list[ast.stmt] = []
-            for target in stmt.targets:
-                if isinstance(target, ast.Name) and target.id in self.boxed_names:
-                    box_name = self.boxed_names[target.id]
-                    held = self.ctx.new_name("held")
-                    del_stmts.append(
-                        ast.Assign(
-                            [ast.Name(held, ast.Store())],
-                            _box_attr(box_name, ast.Load()),
-                        )
-                    )
-                    del_stmts.append(ast.Delete([ast.Name(held, ast.Del())]))
-                else:
-                    del_stmts.append(ast.Delete([target]))
-            return del_stmts
-        for field_name, val in ast.iter_fields(stmt):
-            if isinstance(val, ast.expr):
-                setattr(stmt, field_name, self.rewrite_expr(val))
-            elif isinstance(val, list):
-                setattr(
-                    stmt,
-                    field_name,
-                    [
-                        self.rewrite_expr(v) if isinstance(v, ast.expr) else v
-                        for v in val
-                    ],
-                )
-        return [stmt]
+            return self._rewrite_delete(stmt)
+        return None
+
+    def _assign_def_value(self, stmt: ast.Assign) -> list[ast.stmt] | None:
+        """Return ``f: Callable[...] = lambda ...`` for ``f = nested``."""
+        target = stmt.targets[0]
+        if (
+            len(stmt.targets) != 1
+            or not isinstance(target, ast.Name)
+            or target.id in self.boxed_names
+            or not isinstance(stmt.value, ast.Name)
+            or stmt.value.id not in self.visible_defs
+        ):
+            return None
+        target_def = self.visible_defs[stmt.value.id]
+        fn = _fn_node(target_def)
+        if not self.cap_order[target_def] and not _has_plain_list_param(fn):
+            return None
+        ann = _callable_type_for(fn, self.ctx)
+        lam = self._def_as_value(stmt.value, target_def)
+        return [ast.AnnAssign(target, ann, lam, simple=1)]
+
+    def _rewrite_ann_assign(self, stmt: ast.AnnAssign) -> list[ast.stmt]:
+        value = None if stmt.value is None else self.rewrite_expr(stmt.value)
+        slot = (
+            self.box_slot(stmt.target.id, ast.Store())
+            if isinstance(stmt.target, ast.Name)
+            else None
+        )
+        if slot is None:
+            stmt.value = value
+            return [stmt]
+        return [] if value is None else [ast.Assign([slot], value)]
+
+    def _rewrite_delete(self, stmt: ast.Delete) -> list[ast.stmt]:
+        """Read a boxed name into a ``$held`` name, and delete that name."""
+        out: list[ast.stmt] = []
+        for target in stmt.targets:
+            slot = (
+                self.box_slot(target.id, ast.Load())
+                if isinstance(target, ast.Name)
+                else None
+            )
+            if slot is None:
+                out.append(ast.Delete([target]))
+                continue
+            held = self.ctx.new_name("held")
+            out.append(ast.Assign([ast.Name(held, ast.Store())], slot))
+            out.append(ast.Delete([ast.Name(held, ast.Del())]))
+        return out
 
 
 def _visible_defs_for(scope: _Scope) -> dict[str, _Scope]:
@@ -1693,194 +1716,26 @@ def _own_local_names_for_globals(fn: _FnNode) -> tuple[set[str], set[str]]:
     return declared, own_locals
 
 
-def _rewrite_global_target_with_held(
-    target: ast.expr,
-    active_globals: dict[str, str],
-    ctx: Ctx,
-) -> tuple[ast.expr, list[ast.stmt]]:
-    extra: list[ast.stmt] = []
-
-    def _walk(node: ast.expr) -> ast.expr:
-        if isinstance(node, ast.Name) and node.id in active_globals:
-            held = ctx.new_name("held")
-            box_name = active_globals[node.id]
-            extra.append(
-                ast.Assign(
-                    targets=[_glob_sub(box_name, ast.Store())],
-                    value=ast.Name(held, ast.Load()),
-                )
-            )
-            return ast.Name(held, ast.Store())
-        if isinstance(node, ast.Tuple):
-            return ast.Tuple([_walk(elt) for elt in node.elts], ast.Store())
-        if isinstance(node, ast.List):
-            return ast.List([_walk(elt) for elt in node.elts], ast.Store())
-        return node
-
-    return _walk(target), extra
-
-
-class _GlobalRewriter:
+class _GlobalRewriter(_ScopedWalker):
     """Rewrite active mutable globals inside one function body to ``$glob[0]``."""
 
     def __init__(self, active_globals: dict[str, str], ctx: Ctx) -> None:
+        super().__init__(ctx)
         self.active = active_globals
-        self.ctx = ctx
 
-    def rewrite_expr(self, expr: ast.expr, bound: set[str] | None = None) -> ast.expr:
-        bound_set = set() if bound is None else bound
-        if isinstance(expr, ast.Name) and isinstance(expr.ctx, ast.Load):
-            if expr.id not in bound_set and expr.id in self.active:
-                return _glob_sub(self.active[expr.id], ast.Load())
-            return expr
-        if isinstance(expr, ast.Lambda):
-            inner = bound_set | set(_arg_names(expr.args))
-            expr.body = self.rewrite_expr(expr.body, inner)
-            return expr
-        if isinstance(expr, ast.ListComp | ast.SetComp | ast.GeneratorExp):
-            inner = set(bound_set)
-            for gen in expr.generators:
-                gen.iter = self.rewrite_expr(gen.iter, inner)
-                inner |= _store_names_in(gen.target)
-                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
-            expr.elt = self.rewrite_expr(expr.elt, inner)
-            return expr
-        if isinstance(expr, ast.DictComp):
-            inner = set(bound_set)
-            for gen in expr.generators:
-                gen.iter = self.rewrite_expr(gen.iter, inner)
-                inner |= _store_names_in(gen.target)
-                gen.ifs = [self.rewrite_expr(t, inner) for t in gen.ifs]
-            expr.key = self.rewrite_expr(expr.key, inner)
-            expr.value = self.rewrite_expr(expr.value, inner)
-            return expr
-        for field_name, val in ast.iter_fields(expr):
-            if isinstance(val, ast.expr):
-                setattr(expr, field_name, self.rewrite_expr(val, bound_set))
-            elif isinstance(val, list):
-                setattr(
-                    expr,
-                    field_name,
-                    [
-                        self.rewrite_expr(v, bound_set) if isinstance(v, ast.expr) else v
-                        for v in val
-                    ],
-                )
-        return expr
+    def box_slot(self, name: str, mode: ast.expr_context) -> ast.expr | None:
+        """Return ``$glob[0]`` for an active mutable global."""
+        box_name = self.active.get(name)
+        return None if box_name is None else _glob_sub(box_name, mode)
 
-    def rewrite_stmts(self, stmts: list[ast.stmt]) -> list[ast.stmt]:
-        out: list[ast.stmt] = []
-        for stmt in stmts:
-            out.extend(self._rewrite_stmt(stmt))
-        return out or [ast.Pass()]
-
-    def _rewrite_compound(self, stmt: ast.stmt) -> list[ast.stmt] | None:
-        if isinstance(stmt, (ast.For, ast.AsyncFor)):
-            stmt.iter = self.rewrite_expr(stmt.iter)
-            stmt.target, extra = _rewrite_global_target_with_held(
-                stmt.target, self.active, self.ctx
-            )
-            stmt.body = extra + self.rewrite_stmts(stmt.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            return [stmt]
-        if isinstance(stmt, ast.While):
-            stmt.test = self.rewrite_expr(stmt.test)
-            stmt.body = self.rewrite_stmts(stmt.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            return [stmt]
-        if isinstance(stmt, ast.If):
-            stmt.test = self.rewrite_expr(stmt.test)
-            stmt.body = self.rewrite_stmts(stmt.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            return [stmt]
-        if isinstance(stmt, (ast.With, ast.AsyncWith)):
-            extra_with: list[ast.stmt] = []
-            for item in stmt.items:
-                item.context_expr = self.rewrite_expr(item.context_expr)
-                if item.optional_vars is not None:
-                    item.optional_vars, added = _rewrite_global_target_with_held(
-                        item.optional_vars, self.active, self.ctx
-                    )
-                    extra_with.extend(added)
-            stmt.body = extra_with + self.rewrite_stmts(stmt.body)
-            return [stmt]
-        if isinstance(stmt, ast.Try):
-            stmt.body = self.rewrite_stmts(stmt.body)
-            for handler in stmt.handlers:
-                extra_exc: list[ast.stmt] = []
-                if handler.name is not None and handler.name in self.active:
-                    held = self.ctx.new_name("held")
-                    box_name = self.active[handler.name]
-                    handler.name = held
-                    extra_exc.append(
-                        ast.Assign(
-                            [_glob_sub(box_name, ast.Store())],
-                            ast.Name(held, ast.Load()),
-                        )
-                    )
-                handler.body = extra_exc + self.rewrite_stmts(handler.body)
-            if stmt.orelse:
-                stmt.orelse = self.rewrite_stmts(stmt.orelse)
-            if stmt.finalbody:
-                stmt.finalbody = self.rewrite_stmts(stmt.finalbody)
-            return [stmt]
-        return None
-
-    def _rewrite_stmt(self, stmt: ast.stmt) -> list[ast.stmt]:
+    def rewrite_own_stmt(self, stmt: ast.stmt) -> list[ast.stmt] | None:
+        """Keep nested defs, and strip boxed names from ``global``."""
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return [stmt]
         if isinstance(stmt, ast.Global):
-            remaining = [n for n in stmt.names if n not in self.active]
+            remaining = [name for name in stmt.names if name not in self.active]
             return [ast.Global(remaining)] if remaining else []
-        compound = self._rewrite_compound(stmt)
-        if compound is not None:
-            return compound
-        if isinstance(stmt, ast.Assign):
-            stmt.value = self.rewrite_expr(stmt.value)
-            extra: list[ast.stmt] = []
-            new_targets: list[ast.expr] = []
-            for target in stmt.targets:
-                if isinstance(target, ast.Name) and target.id in self.active:
-                    new_targets.append(_glob_sub(self.active[target.id], ast.Store()))
-                elif isinstance(target, ast.Tuple | ast.List):
-                    rewritten_t, added = _rewrite_global_target_with_held(
-                        target, self.active, self.ctx
-                    )
-                    new_targets.append(rewritten_t)
-                    extra.extend(added)
-                else:
-                    new_targets.append(_rewrite_store_target(target, self.rewrite_expr))
-            stmt.targets = new_targets
-            return [stmt, *extra]
-        if isinstance(stmt, ast.AugAssign):
-            rhs = self.rewrite_expr(stmt.value)
-            if isinstance(stmt.target, ast.Name) and stmt.target.id in self.active:
-                box_name = self.active[stmt.target.id]
-                return [
-                    ast.copy_location(
-                        ast.AugAssign(_glob_sub(box_name, ast.Store()), stmt.op, rhs),
-                        stmt,
-                    )
-                ]
-            _rewrite_store_target(stmt.target, self.rewrite_expr)
-            stmt.value = rhs
-            return [stmt]
-        for field_name, val in ast.iter_fields(stmt):
-            if isinstance(val, ast.expr):
-                setattr(stmt, field_name, self.rewrite_expr(val))
-            elif isinstance(val, list):
-                setattr(
-                    stmt,
-                    field_name,
-                    [
-                        self.rewrite_expr(v) if isinstance(v, ast.expr) else v
-                        for v in val
-                    ],
-                )
-        return [stmt]
+        return None
 
 
 def is_global_refs(node: ast.AST, ctx: Ctx) -> bool:

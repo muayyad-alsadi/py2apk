@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import chain
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, cast
 
 from Py2APK.classfile import parameter_descriptors
 from Py2APK.compiler_j.base import _CompilerBase, reject_newer_member
@@ -73,6 +73,34 @@ def _has_starred(node: ast.Call) -> bool:
 
 def _has_default(signature: _MethodSignature, name: str) -> bool:
     return name in signature.parameter_defaults or name in signature.default_fields
+
+
+_CallForm = Literal[
+    "static",
+    "predicate",
+    "constructor",
+    "nested",
+    "super",
+    "super_init",
+    "instance",
+    "builtin",
+]
+
+
+@dataclass(frozen=True)
+class _CallPlan:
+    """What a call means. Typing and code generation both read it.
+
+    ``nested`` is ``owner.name(...)`` when no static method fits: the name
+    can be a nested class. ``instance`` has no signature, because the plan
+    does not know the type of the receiver: see ``_instance_method``.
+    """
+
+    form: _CallForm
+    node: ast.Call
+    owner: str = ""
+    name: str = ""
+    signature: _MethodSignature | None = None
 
 
 @dataclass(frozen=True)
@@ -1737,62 +1765,148 @@ class _CallsMixin(_CompilerBase):
         return found[0]
 
     def _call(self, node: ast.Call) -> str:
+        lowered = self._lower_early(node, emit=True)
+        if isinstance(lowered, str):
+            return lowered
+        return self._emit_planned_call(self._plan_call(lowered))
+
+    def _lower_early(self, node: ast.Call, *, emit: bool) -> str | ast.Call:
+        """Lower the calls that need no plan, such as a container method.
+
+        Return the result type, or the call that ``_plan_call`` must plan.
+        """
         if not _has_vararg_target(self, node):
-            node = self._spread(node, emit=True)
-        if self._names_imported(node.func, _SUPPRESS):
+            node = self._spread(node, emit=emit)
+        if emit and self._names_imported(node.func, _SUPPRESS):
             _reject_unsupported_keywords(self, node)
             raise self.error(node, "suppress is only supported in with")
         if self._names_imported(node.func, _JSON_DUMPS):
-            return self._emit_json_dumps(node)
-        if isinstance(node.func, ast.Attribute):
-            node = self._typed_call(node)
-            called = _dispatch_named_call(self, node, emit=True)
-            if called is not None:
-                return called
-            made = self._container_call(node, emit=True)
-            if made is not None:
-                return made
-            node = self._instance_static(node) or node
-        if isinstance(node.func, ast.Attribute) and self._is_type_reference(
-            node.func.value
-        ):
-            owner = self._resolve_type_name(node.func.value)
-            if owner == "java/lang/Math":
-                pred = _emit_math_predicate(self, node, node.func.attr, emit=True)
-                if pred is not None:
-                    return pred
-                java_name, signature = self._math_call_signature(node, owner)
-                _emit_call_arguments(self, node, signature)
-                self._instruction(
-                    f"invokestatic {signature.owner}/{java_name}{signature.descriptor}"
-                )
-                return signature.result
-            signature = self._find_method(
-                owner,
-                node.func.attr,
-                self._argument_types(node),
-                static=True,
-                call=node,
-            )
-            if signature is not None:
-                _emit_call_arguments(self, node, signature)
-                self._instruction(
-                    f"invokestatic {signature.owner}/{node.func.attr}{signature.descriptor}"
-                )
-                return signature.result
-            self._reject_static_mismatch(node, owner, node.func.attr)
-            return self._emit_constructor(self._resolve_type_name(node.func), node)
-        if self._is_type_reference(node.func):
-            return self._emit_constructor(self._resolve_type_name(node.func), node)
+            if emit:
+                return self._emit_json_dumps(node)
+            _ = self._json_dumps_plan(node)
+            return _STRING
         if not isinstance(node.func, ast.Attribute):
-            return self._builtin_call(node)
-        if self._is_super_call(node.func.value):
-            return _lower_super_call(self, node, node.func.attr)
-        receiver_type = self._expression(node.func.value)
+            return node
+        node = self._typed_call(node)
+        called = _dispatch_named_call(self, node, emit=emit)
+        if called is not None:
+            return called
+        made = self._container_call(node, emit=emit)
+        if made is not None:
+            return made
+        return self._instance_static(node) or node
+
+    def _plan_call(self, node: ast.Call) -> _CallPlan:
+        """Decide the form of a call. This writes no code."""
+        func = node.func
+        if isinstance(func, ast.Attribute) and self._is_type_reference(func.value):
+            return self._plan_static_call(node, func)
+        if self._is_type_reference(func):
+            return _CallPlan("constructor", node, self._resolve_type_name(func))
+        if not isinstance(func, ast.Attribute):
+            return _CallPlan("builtin", node)
+        if not self._is_super_call(func.value):
+            return _CallPlan("instance", node)
+        if func.attr == "__init__":
+            return _CallPlan("super_init", node, self.super_internal, func.attr)
+        signature = self._super_signature(node, func.attr)
+        return _CallPlan("super", node, self.super_internal, func.attr, signature)
+
+    def _plan_static_call(self, node: ast.Call, func: ast.Attribute) -> _CallPlan:
+        owner = self._resolve_type_name(func.value)
+        if owner == "java/lang/Math":
+            if func.attr in _MATH_PREDICATES:
+                return _CallPlan("predicate", node, owner, func.attr)
+            java_name, signature = self._math_call_signature(node, owner)
+            return _CallPlan("static", node, owner, java_name, signature)
+        found = self._find_method(
+            owner, func.attr, self._argument_types(node), static=True, call=node
+        )
+        if found is None:
+            return _CallPlan("nested", node, owner, func.attr)
+        return _CallPlan("static", node, owner, func.attr, found)
+
+    def _super_signature(self, node: ast.Call, name: str) -> _MethodSignature:
+        signature = self._find_method(
+            self.super_internal,
+            name,
+            self._argument_types(node),
+            static=False,
+            call=node,
+        )
+        if signature is None:
+            raise self.error(node, f"unknown super call {self.super_internal}.{name}")
+        return signature
+
+    def _instance_method(
+        self, node: ast.Call, owner: str, attr: str
+    ) -> tuple[str, _MethodSignature] | None:
+        """Return the Java name and the signature of ``attr`` in ``owner``."""
+        name = _java_method_name(owner, attr)
+        arguments = self._argument_types(node)
+        signature = self._find_method(owner, name, arguments, static=False, call=node)
+        if signature is None:
+            if name in _ASYNC_PROTOCOLS:
+                raise self._async_protocol_failure(node, owner, name, arguments)
+            return None
+        if name in _ASYNC_PROTOCOLS:
+            self._check_async_protocol(node, name, signature)
+        return name, signature
+
+    def _planned_result(self, plan: _CallPlan) -> str | None:
+        """Return the type of a planned call, or None if it has no type."""
+        node = plan.node
+        if plan.signature is not None:
+            return plan.signature.result
+        if plan.form == "constructor":
+            return _descriptor(plan.owner)
+        if plan.form == "nested":
+            return _descriptor(self._resolve_type_name(node.func))
+        if plan.form == "predicate":
+            return _emit_math_predicate(self, node, plan.name, emit=False)
+        if plan.form == "super_init":
+            return self._super_signature(node, plan.name).result
+        if isinstance(node.func, ast.Attribute):
+            return self._type_of_attribute_call(node, node.func)
+        # Only a name can be a builtin. ``_builtin_call`` rejects the others.
+        return self._builtin_result(node) if isinstance(node.func, ast.Name) else None
+
+    def _emit_planned_call(self, plan: _CallPlan) -> str:
+        node = plan.node
+        if plan.form == "constructor":
+            return self._emit_constructor(plan.owner, node)
+        if plan.form == "nested":
+            self._reject_static_mismatch(node, plan.owner, plan.name)
+            return self._emit_constructor(self._resolve_type_name(node.func), node)
+        if plan.form == "predicate":
+            return cast(
+                "str", _emit_math_predicate(self, node, plan.name, emit=True)
+            )
+        if plan.form == "super_init":
+            return _lower_super_init(self, node)
+        if plan.signature is not None:
+            return self._emit_found_call(plan, plan.signature)
+        if isinstance(node.func, ast.Attribute):
+            return self._emit_instance_call(node, node.func)
+        return self._builtin_call(node)
+
+    def _emit_found_call(self, plan: _CallPlan, signature: _MethodSignature) -> str:
+        if plan.form == "super":
+            return _lower_super_call(self, plan.node, plan.name, signature)
+        _emit_call_arguments(self, plan.node, signature)
+        self._instruction(
+            f"invokestatic {signature.owner}/{plan.name}{signature.descriptor}"
+        )
+        return signature.result
+
+    def _emit_instance_call(self, node: ast.Call, func: ast.Attribute) -> str:
+        # The receiver can bind a name that the arguments read, so its code
+        # comes before the search for the method.
+        receiver_type = self._expression(func.value)
         if receiver_type == "[B":
             return _lower_bytes_call(self, node)
         if self._sequence_element(receiver_type) is not None:
-            raise self.error(node, f"a list has no {node.func.attr}() with this call")
+            raise self.error(node, f"a list has no {func.attr}() with this call")
         if not receiver_type.startswith("L"):
             raise self.error(
                 node, f"method receiver must be an object, got {receiver_type}"
@@ -1800,7 +1914,7 @@ class _CallsMixin(_CompilerBase):
         lowered = _lower_string_call(self, node, receiver_type)
         if lowered is not None:
             return lowered
-        return self._emit_method_call(node, receiver_type, node.func.attr)
+        return self._emit_method_call(node, receiver_type, func.attr)
 
     def _emit_method_call(
         self, node: ast.Call, receiver_type: str, attr: str
@@ -1809,22 +1923,14 @@ class _CallsMixin(_CompilerBase):
         control = _emit_generator_control(self, node, owner, attr)
         if control is not None:
             return control
-        method_name = _java_method_name(owner, attr)
-        arguments = self._argument_types(node)
-        signature = self._find_method(
-            owner, method_name, arguments, static=False, call=node
-        )
-        if signature is None:
-            if method_name in _ASYNC_PROTOCOLS:
-                raise self._async_protocol_failure(
-                    node, owner, method_name, arguments
-                )
+        found = self._instance_method(node, owner, attr)
+        if found is None:
+            method_name = _java_method_name(owner, attr)
             types = _all_types(self, node)
             raise self.error(
                 node, self._unknown_method(owner, method_name, types, static=False)
             )
-        if method_name in _ASYNC_PROTOCOLS:
-            self._check_async_protocol(node, method_name, signature)
+        method_name, signature = found
         _emit_call_arguments(self, node, signature)
         declaring = signature.owner or owner
         instruction = (
@@ -2065,60 +2171,10 @@ class _CallsMixin(_CompilerBase):
         return found[0]
 
     def _type_of_call(self, node: ast.Call) -> str | None:
-        if not _has_vararg_target(self, node):
-            node = self._spread(node, emit=False)
-        if self._names_imported(node.func, _JSON_DUMPS):
-            _ = self._json_dumps_plan(node)
-            return _STRING
-        if isinstance(node.func, ast.Attribute):
-            node = self._typed_call(node)
-            called = _dispatch_named_call(self, node, emit=False)
-            if called is not None:
-                return called
-            made = self._container_call(node, emit=False)
-            if made is not None:
-                return made
-            node = self._instance_static(node) or node
-        if isinstance(node.func, ast.Name) and not self._is_type_reference(node.func):
-            return self._builtin_result(node)
-        if isinstance(node.func, ast.Attribute) and self._is_type_reference(
-            node.func.value
-        ):
-            owner = self._resolve_type_name(node.func.value)
-            if owner == "java/lang/Math":
-                pred = _emit_math_predicate(self, node, node.func.attr, emit=False)
-                if pred is not None:
-                    return pred
-                return self._math_call_signature(node, owner)[1].result
-            signature = self._find_method(
-                owner,
-                node.func.attr,
-                self._argument_types(node),
-                static=True,
-                call=node,
-            )
-            if signature is not None:
-                return signature.result
-            return _descriptor(self._resolve_type_name(node.func))
-        if self._is_type_reference(node.func):
-            return _descriptor(self._resolve_type_name(node.func))
-        if isinstance(node.func, ast.Attribute):
-            if self._is_super_call(node.func.value):
-                signature = self._find_method(
-                    self.super_internal,
-                    node.func.attr,
-                    self._argument_types(node),
-                    static=False,
-                    call=node,
-                )
-                if signature is None:
-                    raise self.error(
-                        node,
-                        f"unknown super call {self.super_internal}.{node.func.attr}",
-                    )
-                return signature.result
-            return self._type_of_attribute_call(node, node.func)
-        return None
+        lowered = self._lower_early(node, emit=False)
+        if isinstance(lowered, str):
+            return lowered
+        return self._planned_result(self._plan_call(lowered))
 
     def _type_of_attribute_call(
         self, node: ast.Call, func: ast.Attribute
@@ -2153,23 +2209,10 @@ class _CallsMixin(_CompilerBase):
             and not node.keywords
         ):
             return _PROMISE_DESCRIPTOR
-        method_name = _java_method_name(owner, func.attr)
-        arguments = self._argument_types(node)
-        signature = self._find_method(
-            owner,
-            method_name,
-            arguments,
-            static=False,
-            call=node,
-        )
-        if signature is None:
-            if method_name in _ASYNC_PROTOCOLS:
-                raise self._async_protocol_failure(
-                    node, owner, method_name, arguments
-                )
+        found = self._instance_method(node, owner, func.attr)
+        if found is None:
             return None
-        if method_name in _ASYNC_PROTOCOLS:
-            self._check_async_protocol(node, method_name, signature)
+        method_name, signature = found
         return self._yielded_result(owner, method_name, signature.result)
 
     def _signature_for_call(
@@ -3007,21 +3050,8 @@ def _lower_super_init(compiler: _CallsMixin, node: ast.Call) -> str:
 
 
 def _lower_super_call(
-    compiler: _CallsMixin, node: ast.Call, name: str
+    compiler: _CallsMixin, node: ast.Call, name: str, signature: _MethodSignature
 ) -> str:
-    if name == "__init__":
-        return _lower_super_init(compiler, node)
-    signature = compiler._find_method(
-        compiler.super_internal,
-        name,
-        compiler._argument_types(node),
-        static=False,
-        call=node,
-    )
-    if signature is None:
-        raise compiler.error(
-            node, f"unknown super call {compiler.super_internal}.{name}"
-        )
     if compiler.lambda_body:
         compiler._load_local("self")
         _emit_call_arguments(compiler, node, signature)

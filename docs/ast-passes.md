@@ -16,6 +16,12 @@ indexer also calls `normalize_signatures` before `infer_types`.
 `Py2APK/compiler_j/passes/registry.py` and are re-exported from
 `Py2APK/compiler_j/passes/__init__.py`.
 
+A processor for a builtin such as `print` must first ask if the program
+gave that name a new meaning. `is_builtin_shadowed(name, ctx)` and
+`is_bound_locally(name, ctx)` in `Py2APK/compiler_j/passes/scope.py`
+answer this. They know all binding forms of Python. Do not write a new
+scope check in a processor.
+
 ## How a processor works
 
 Register a processor with `register_processor`:

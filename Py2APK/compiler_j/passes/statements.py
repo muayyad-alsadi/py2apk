@@ -6,6 +6,7 @@ import ast
 import copy
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.passes.scope import is_builtin_shadowed
 from Py2APK.compiler_j.types import _ExcArg, _ExitTrue
 
 if TYPE_CHECKING:
@@ -152,53 +153,14 @@ def lower_del_subscript(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
     return stmts
 
 
-def _defines_or_binds_name(
-    func: ast.FunctionDef | ast.AsyncFunctionDef, name: str
-) -> bool:
-    args = func.args
-    param_nodes = (*args.posonlyargs, *args.args, *args.kwonlyargs)
-    if any(arg.arg == name for arg in param_nodes):
-        return True
-    if args.vararg is not None and args.vararg.arg == name:
-        return True
-    if args.kwarg is not None and args.kwarg.arg == name:
-        return True
-    for stmt in func.body:
-        for child in ast.walk(stmt):
-            if (
-                isinstance(
-                    child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                )
-                and child.name == name
-            ):
-                return True
-            if (
-                isinstance(child, ast.Name)
-                and isinstance(child.ctx, ast.Store)
-                and child.id == name
-            ):
-                return True
-    return False
-
-
-def _is_print_shadowed(ctx: Ctx) -> bool:
-    if ctx.module is not None and any(
-        isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        and stmt.name == "print"
-        for stmt in ctx.module.body
-    ):
-        return True
-    return any(_defines_or_binds_name(func, "print") for func in ctx.func_stack)
-
-
 def is_spread_print(node: ast.AST, ctx: Ctx) -> bool:
     if not isinstance(node, ast.Call):
         return False
     if not isinstance(node.func, ast.Name) or node.func.id != "print":
         return False
-    if _is_print_shadowed(ctx):
+    if not any(isinstance(arg, ast.Starred) for arg in node.args):
         return False
-    return any(isinstance(arg, ast.Starred) for arg in node.args)
+    return not is_builtin_shadowed("print", ctx)
 
 
 def _str_call(expr: ast.expr) -> ast.Call:

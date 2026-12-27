@@ -16,6 +16,20 @@ from typing import cast
 from urllib.parse import unquote as _unquote
 from urllib.parse import urlsplit as _urlsplit
 
+from _http1 import (
+    _MODE_EOF,
+    _MODE_LENGTH,
+    _MODE_NONE,
+    _add_head_bytes,
+    _find_bytes,
+    _HttpError,
+    _is_blank_line,
+    _is_interim,
+    _parse_chunk_size,
+    _parse_header_line,
+    _parse_status_line,
+)
+from _http1 import _determine_framing as _framing_rules
 from java.io import ByteArrayOutputStream as _ByteArrayOutputStream
 from java.io import EOFException as _EOFException
 from java.io import IOException as _IOException
@@ -64,15 +78,8 @@ from requests import (
     _to_bytes,
 )
 
-_MAX_HEADER_BYTES: int = 65536
-_MAX_HEADER_COUNT: int = 100
 _MAX_REDIRECT_DRAIN: int = 65536
 _WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-_MODE_NONE: int = 0
-_MODE_LENGTH: int = 1
-_MODE_CHUNKED: int = 2
-_MODE_EOF: int = 3
 
 _ZERO_64: bytes = (
     b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
@@ -91,20 +98,6 @@ def _alloc_buf(size: int) -> bytes:
     if rem > 0:
         out.write(_ZERO_64, 0, rem)
     return out.toByteArray()
-
-
-def _find_bytes(haystack: bytes, needle: bytes, start: int) -> int:
-    nlen = len(needle)
-    limit = len(haystack) - nlen
-    i = start
-    while i <= limit:
-        j = 0
-        while j < nlen and haystack[i + j] == needle[j]:
-            j = j + 1
-        if j == nlen:
-            return i
-        i = i + 1
-    return -1
 
 
 class ClientError(Exception):
@@ -449,6 +442,27 @@ def _rem_seconds(
 
 def _is_total_expired(has_deadline: bool, deadline_ms: int) -> bool:
     return has_deadline and (deadline_ms - _now_ms()) <= 0
+
+
+async def _timed(
+    awaitable: _Promise[bytes],  # ty: ignore[invalid-type-form]
+    eff: float | None,
+    has_deadline: bool,
+    deadline_ms: int,
+) -> bytes:
+    """Await one read in ``eff`` seconds.
+
+    A read that is too slow raises ``SocketTimeoutError``. When the total
+    deadline expired too, the ``TimeoutError`` stays as it is.
+    """
+    try:
+        if eff is None:
+            return await awaitable
+        return await _asyncio.wait_for(awaitable, eff)
+    except _asyncio.TimeoutError as exc:
+        if _is_total_expired(has_deadline, deadline_ms):
+            raise
+        raise SocketTimeoutError(str(exc)) from exc
 
 
 def _map_connect_error(exc: _Throwable) -> BaseException:
@@ -1090,14 +1104,12 @@ class _StreamReader:
             self._sock_read_s, self._has_deadline, self._deadline_ms
         )
         try:
-            if eff is not None:
-                return await _asyncio.wait_for(r.read(n), eff)
-            return await r.read(n)
-        except _asyncio.TimeoutError as exc:
+            return await _timed(
+                r.read(n), eff, self._has_deadline, self._deadline_ms
+            )
+        except _asyncio.TimeoutError:
             self._finish_conn(False)
-            if _is_total_expired(self._has_deadline, self._deadline_ms):
-                raise
-            raise SocketTimeoutError(str(exc)) from exc
+            raise
         except _Throwable as exc:
             self._finish_conn(False)
             if isinstance(exc, _CancelledError):
@@ -1112,14 +1124,12 @@ class _StreamReader:
             self._sock_read_s, self._has_deadline, self._deadline_ms
         )
         try:
-            if eff is not None:
-                return await _asyncio.wait_for(r.readexactly(n), eff)
-            return await r.readexactly(n)
-        except _asyncio.TimeoutError as exc:
+            return await _timed(
+                r.readexactly(n), eff, self._has_deadline, self._deadline_ms
+            )
+        except _asyncio.TimeoutError:
             self._finish_conn(False)
-            if _is_total_expired(self._has_deadline, self._deadline_ms):
-                raise
-            raise SocketTimeoutError(str(exc)) from exc
+            raise
         except _asyncio.IncompleteReadError as exc:
             self._finish_conn(False)
             raise ClientPayloadError("Response payload is not completed") from exc
@@ -1137,14 +1147,12 @@ class _StreamReader:
             self._sock_read_s, self._has_deadline, self._deadline_ms
         )
         try:
-            if eff is not None:
-                return await _asyncio.wait_for(r.readline(), eff)
-            return await r.readline()
-        except _asyncio.TimeoutError as exc:
+            return await _timed(
+                r.readline(), eff, self._has_deadline, self._deadline_ms
+            )
+        except _asyncio.TimeoutError:
             self._finish_conn(False)
-            if _is_total_expired(self._has_deadline, self._deadline_ms):
-                raise
-            raise SocketTimeoutError(str(exc)) from exc
+            raise
         except _Throwable as exc:
             self._finish_conn(False)
             if isinstance(exc, _CancelledError):
@@ -1165,57 +1173,70 @@ class _StreamReader:
             return self._deflate.finish()
         return b""
 
-    async def _next_raw_chunk(self) -> bytes:
-        if self._mode == _MODE_LENGTH:
-            if self._remaining <= 0:
-                return b""
-            want = 16384 if self._remaining > 16384 else self._remaining
-            chunk = await self._timed_read(want)
-            if len(chunk) == 0:
-                self._finish_conn(False)
-                raise ClientPayloadError("Response payload is not completed")
-            self._remaining = self._remaining - len(chunk)
-            return chunk
-        if self._mode == _MODE_EOF:
-            return await self._timed_read(16384)
-        # _MODE_CHUNKED
-        if self._chunk_rem == 0:
-            line = await self._timed_readline()
-            if len(line) == 0:
-                self._finish_conn(False)
-                raise ClientPayloadError("Truncated chunked stream")
-            size_txt = line.decode("utf-8").strip().split(";", 1)[0].strip()
-            try:
-                sz = int(size_txt, 16)
-            except ValueError as exc:
-                self._finish_conn(False)
-                raise ClientPayloadError("Invalid chunk size") from exc
-            if sz < 0:
-                self._finish_conn(False)
-                raise ClientPayloadError("Negative chunk size")
-            if sz == 0:
-                # Skip trailer headers until empty line.
-                while True:
-                    tline = await self._timed_readline()
-                    if len(tline) == 0:
-                        self._finish_conn(False)
-                        raise ClientPayloadError("Truncated chunk trailer")
-                    if tline == b"\r\n" or tline == b"\n":
-                        break
-                return b""
-            self._chunk_rem = sz
-        want = 16384 if self._chunk_rem > 16384 else self._chunk_rem
+    def _payload_error(self, message: str) -> ClientPayloadError:
+        """Drop the connection and return the error to raise."""
+        self._finish_conn(False)
+        return ClientPayloadError(message)
+
+    async def _read_part(self, left: int, truncated: str) -> bytes:
+        want = 16384 if left > 16384 else left
         chunk = await self._timed_read(want)
         if len(chunk) == 0:
+            raise self._payload_error(truncated)
+        return chunk
+
+    async def _next_length_chunk(self) -> bytes:
+        if self._remaining <= 0:
+            return b""
+        chunk = await self._read_part(
+            self._remaining, "Response payload is not completed"
+        )
+        self._remaining = self._remaining - len(chunk)
+        return chunk
+
+    async def _read_chunk_size(self) -> int:
+        line = await self._timed_readline()
+        if len(line) == 0:
+            raise self._payload_error("Truncated chunked stream")
+        try:
+            return _parse_chunk_size(line)
+        except _HttpError as exc:
             self._finish_conn(False)
-            raise ClientPayloadError("Truncated chunk body")
+            raise ClientPayloadError(str(exc)) from exc
+
+    async def _skip_trailers(self) -> None:
+        """Read the trailer headers up to the empty line."""
+        while True:
+            line = await self._timed_readline()
+            if len(line) == 0:
+                raise self._payload_error("Truncated chunk trailer")
+            if _is_blank_line(line):
+                return
+
+    async def _expect_chunk_end(self) -> None:
+        crlf = await self._timed_readexactly(2)
+        if crlf != b"\r\n":
+            raise self._payload_error("Missing CRLF after chunk")
+
+    async def _next_chunked_part(self) -> bytes:
+        if self._chunk_rem == 0:
+            size = await self._read_chunk_size()
+            if size == 0:
+                await self._skip_trailers()
+                return b""
+            self._chunk_rem = size
+        chunk = await self._read_part(self._chunk_rem, "Truncated chunk body")
         self._chunk_rem = self._chunk_rem - len(chunk)
         if self._chunk_rem == 0:
-            crlf = await self._timed_readexactly(2)
-            if crlf != b"\r\n":
-                self._finish_conn(False)
-                raise ClientPayloadError("Missing CRLF after chunk")
+            await self._expect_chunk_end()
         return chunk
+
+    async def _next_raw_chunk(self) -> bytes:
+        if self._mode == _MODE_LENGTH:
+            return await self._next_length_chunk()
+        if self._mode == _MODE_EOF:
+            return await self._timed_read(16384)
+        return await self._next_chunked_part()
 
     async def _fill(self) -> bool:
         if self._eof:
@@ -1468,17 +1489,37 @@ class ClientResponse:
         return False
 
 
-def _parse_status_line(line: bytes) -> tuple[str, int, str]:
-    text_line = line.decode("utf-8").strip()
-    parts = text_line.split(" ", 2)
-    if len(parts) < 2 or not parts[0].startswith("HTTP/1."):
-        raise ClientPayloadError("Invalid HTTP status line: " + text_line)
-    try:
-        status = int(parts[1])
-    except ValueError as exc:
-        raise ClientPayloadError("Invalid HTTP status code") from exc
-    reason = parts[2] if len(parts) >= 3 else ""
-    return (parts[0], status, reason)
+async def _read_head_line(
+    reader: _asyncio.StreamReader,
+    sock_read_s: float | None,
+    has_deadline: bool,
+    deadline_ms: int,
+) -> bytes:
+    eff = _rem_seconds(sock_read_s, has_deadline, deadline_ms)
+    return await _timed(reader.readline(), eff, has_deadline, deadline_ms)
+
+
+async def _read_one_head(
+    reader: _asyncio.StreamReader,
+    sock_read_s: float | None,
+    has_deadline: bool,
+    deadline_ms: int,
+) -> tuple[str, int, str, list[tuple[str, str]]]:
+    """Read one status line and its headers."""
+    sline = await _read_head_line(reader, sock_read_s, has_deadline, deadline_ms)
+    if len(sline) == 0:
+        raise ServerDisconnectedError("Server disconnected")
+    version, status, reason = _parse_status_line(sline)
+    pairs: list[tuple[str, str]] = []
+    total_bytes = len(sline)
+    while True:
+        hline = await _read_head_line(reader, sock_read_s, has_deadline, deadline_ms)
+        if len(hline) == 0:
+            raise ServerDisconnectedError("Server disconnected during headers")
+        total_bytes = _add_head_bytes(total_bytes, hline)
+        if _is_blank_line(hline):
+            return (version, status, reason, pairs)
+        pairs.append(_parse_header_line(hline, len(pairs)))
 
 
 async def _read_http_head(
@@ -1488,51 +1529,16 @@ async def _read_http_head(
     deadline_ms: int,
     stop_on_101: bool,
 ) -> tuple[str, int, str, list[tuple[str, str]]]:
+    """Read the response head, and skip the interim responses."""
     while True:
-        eff = _rem_seconds(sock_read_s, has_deadline, deadline_ms)
         try:
-            if eff is not None:
-                sline = await _asyncio.wait_for(reader.readline(), eff)
-            else:
-                sline = await reader.readline()
-        except _asyncio.TimeoutError as exc:
-            if _is_total_expired(has_deadline, deadline_ms):
-                raise
-            raise SocketTimeoutError(str(exc)) from exc
-        if len(sline) == 0:
-            raise ServerDisconnectedError("Server disconnected")
-        version, status, reason = _parse_status_line(sline)
-        pairs: list[tuple[str, str]] = []
-        total_bytes = len(sline)
-        while True:
-            eff_h = _rem_seconds(sock_read_s, has_deadline, deadline_ms)
-            try:
-                if eff_h is not None:
-                    hline = await _asyncio.wait_for(reader.readline(), eff_h)
-                else:
-                    hline = await reader.readline()
-            except _asyncio.TimeoutError as exc:
-                if _is_total_expired(has_deadline, deadline_ms):
-                    raise
-                raise SocketTimeoutError(str(exc)) from exc
-            if len(hline) == 0:
-                raise ServerDisconnectedError("Server disconnected during headers")
-            total_bytes = total_bytes + len(hline)
-            if total_bytes > _MAX_HEADER_BYTES:
-                raise ClientPayloadError("Response headers exceed size limit")
-            if hline == b"\r\n" or hline == b"\n":
-                break
-            if len(pairs) >= _MAX_HEADER_COUNT:
-                raise ClientPayloadError("Too many response headers")
-            raw_h = hline.decode("utf-8").strip()
-            colon = raw_h.find(":")
-            if colon <= 0:
-                raise ClientPayloadError("Malformed response header")
-            pairs.append((raw_h[:colon].strip(), raw_h[colon + 1 :].strip()))
-        # Skip 1xx informational responses (except 101 for WebSocket upgrade).
-        if 100 <= status < 200 and not (stop_on_101 and status == 101):
-            continue
-        return (version, status, reason, pairs)
+            version, status, reason, pairs = await _read_one_head(
+                reader, sock_read_s, has_deadline, deadline_ms
+            )
+        except _HttpError as exc:
+            raise ClientPayloadError(str(exc)) from exc
+        if not _is_interim(status, stop_on_101):
+            return (version, status, reason, pairs)
 
 
 def _determine_framing(
@@ -1542,51 +1548,10 @@ def _determine_framing(
     pairs: list[tuple[str, str]],
 ) -> tuple[int, int, bool, str]:
     """Return (mode, content_length, keepalive, content_encoding)."""
-    has_chunked = False
-    cl_value = -1
-    conn_hdr = ""
-    content_enc = ""
-    for name, value in pairs:
-        low = name.lower()
-        if low == "transfer-encoding":
-            if "chunked" in value.lower():
-                has_chunked = True
-        elif low == "content-length":
-            for part in value.split(","):
-                stripped = part.strip()
-                if stripped == "":
-                    raise ClientPayloadError("Empty Content-Length")
-                try:
-                    parsed = int(stripped)
-                except ValueError as exc:
-                    raise ClientPayloadError("Invalid Content-Length") from exc
-                if parsed < 0:
-                    raise ClientPayloadError("Negative Content-Length")
-                if cl_value >= 0 and cl_value != parsed:
-                    raise ClientPayloadError("Conflicting Content-Length headers")
-                cl_value = parsed
-        elif low == "connection":
-            conn_hdr = conn_hdr + "," + value.lower()
-        elif low == "content-encoding":
-            content_enc = value.strip().lower()
-    if has_chunked and cl_value >= 0:
-        raise ClientPayloadError(
-            "Both Transfer-Encoding: chunked and Content-Length present"
-        )
-    keepalive = version == "HTTP/1.1"
-    if "close" in conn_hdr:
-        keepalive = False
-    elif "keep-alive" in conn_hdr:
-        keepalive = True
-    if method == "HEAD" or status == 204 or status == 304 or status < 200:
-        return (_MODE_NONE, 0, keepalive, "")
-    if has_chunked:
-        return (_MODE_CHUNKED, 0, keepalive, content_enc)
-    if cl_value >= 0:
-        if cl_value == 0:
-            return (_MODE_NONE, 0, keepalive, "")
-        return (_MODE_LENGTH, cl_value, keepalive, content_enc)
-    return (_MODE_EOF, 0, False, content_enc)
+    try:
+        return _framing_rules(method, version, status, pairs)
+    except _HttpError as exc:
+        raise ClientPayloadError(str(exc)) from exc
 
 
 def _build_request_head(
