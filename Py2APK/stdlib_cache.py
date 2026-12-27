@@ -342,7 +342,12 @@ _NETWORK_CLASSES = (
     ("java/security/SecureRandom", "java/util/Random", 0),
 )
 _NETWORK_METHODS = (
-    *_rows("java/lang/Class", "invokevirtual", f"getSimpleName(){_STRING}"),
+    *_rows("java/lang/Class", "invokestatic", f"forName({_STRING})Ljava/lang/Class;"),
+    *_rows(
+        "java/lang/Class",
+        "invokevirtual",
+        f"getSimpleName(){_STRING} isInstance({_ANY})Z",
+    ),
     *_rows("java/lang/Boolean", "invokestatic", "valueOf(Z)Ljava/lang/Boolean;"),
     *_rows("java/lang/Float", "invokestatic", "valueOf(F)Ljava/lang/Float;"),
     *_rows("java/lang/Long", "invokestatic", f"parseLong({_STRING})J valueOf(J)Ljava/lang/Long;"),

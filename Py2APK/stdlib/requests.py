@@ -16,7 +16,7 @@ from java.io import (
     InputStream,
     IOException,
 )
-from java.lang import Object, Runnable, String, StringBuilder, System, Throwable
+from java.lang import Object, String, StringBuilder, System, Throwable
 from java.net import (
     URI,
     URL,
@@ -31,16 +31,13 @@ from java.net import (
     UnknownHostException,
 )
 from java.util import ArrayList, Collection, HashMap, List, Map
-from java.util.concurrent import Semaphore as _JavaSemaphore
 from javax.net.ssl import SSLException
 from py2apk import (
-    CancelledError,
     as_array,
     bare,
     is_array,
     is_list,
     is_tuple,
-    submit_io,
     text,
 )
 from requests.exceptions import (
@@ -83,7 +80,6 @@ from requests.exceptions import (
     _ConnectError,
     _DisconnectedError,
     _PayloadError,
-    _TotalTimeoutError,
     _UnknownHostError,
 )
 
@@ -367,28 +363,6 @@ def _now_ms() -> int:
     return int(System.currentTimeMillis())
 
 
-def _remaining_ms(has_deadline: bool, deadline_ms: int) -> int:
-    if not has_deadline:
-        return 0
-    left = deadline_ms - _now_ms()
-    if left <= 0:
-        raise _TotalTimeoutError("Request timed out")
-    return left
-
-
-def _deadline_expired(has_deadline: bool, deadline_ms: int) -> bool:
-    return has_deadline and (deadline_ms - _now_ms()) <= 0
-
-
-def _effective_ms(limit_ms: int, has_deadline: bool, deadline_ms: int) -> int:
-    rem = _remaining_ms(has_deadline, deadline_ms)
-    if limit_ms <= 0:
-        return rem
-    if rem <= 0:
-        return limit_ms
-    return rem if rem < limit_ms else limit_ms
-
-
 def _is_ip_host(host: str) -> bool:
     if not host:
         return False
@@ -616,13 +590,7 @@ def _alloc_chunk() -> bytes:
     return out.toByteArray()
 
 
-def _read_stream(
-    stream: InputStream | None,
-    connection: HttpURLConnection,
-    read_timeout_ms: int,
-    has_deadline: bool,
-    deadline_ms: int,
-) -> bytes:
+def _read_stream(stream: InputStream | None) -> bytes:
     if stream is None:
         return b""
     buffered = BufferedInputStream(stream)
@@ -630,9 +598,6 @@ def _read_stream(
     chunk = _alloc_chunk()
     try:
         while True:
-            eff = _effective_ms(read_timeout_ms, has_deadline, deadline_ms)
-            if eff > 0:
-                connection.setReadTimeout(eff)
             count = buffered.read(chunk, 0, 8192)
             if count < 0:
                 break
@@ -721,15 +686,11 @@ def _open_connection(
     return connection
 
 
-def _connect_or_raise(
-    connection: HttpURLConnection, has_deadline: bool, deadline_ms: int
-) -> None:
+def _connect_or_raise(connection: HttpURLConnection) -> None:
     try:
         connection.connect()
     except SocketTimeoutException as exc:
         connection.disconnect()
-        if _deadline_expired(has_deadline, deadline_ms):
-            raise _TotalTimeoutError(str(exc))  # noqa: B904
         raise ConnectTimeout(str(exc))  # noqa: B904
     except UnknownHostException as exc:
         connection.disconnect()
@@ -748,8 +709,6 @@ def _connect_or_raise(
 def _read_head_or_raise(
     connection: HttpURLConnection,
     payload: bytes | None,
-    has_deadline: bool,
-    deadline_ms: int,
 ) -> tuple[int, str, list[tuple[str, str]], InputStream | None]:
     try:
         if payload is not None:
@@ -765,8 +724,6 @@ def _read_head_or_raise(
         )
     except SocketTimeoutException as exc:
         connection.disconnect()
-        if _deadline_expired(has_deadline, deadline_ms):
-            raise _TotalTimeoutError(str(exc))  # noqa: B904
         raise ReadTimeout(str(exc))  # noqa: B904
     except UnknownHostException as exc:
         connection.disconnect()
@@ -792,21 +749,11 @@ def _read_head_or_raise(
 def _read_body_or_raise(
     stream: InputStream | None,
     connection: HttpURLConnection,
-    read_timeout_ms: int,
-    has_deadline: bool,
-    deadline_ms: int,
 ) -> bytes:
     try:
-        return _read_stream(
-            stream, connection, read_timeout_ms, has_deadline, deadline_ms
-        )
-    except _TotalTimeoutError:
-        connection.disconnect()
-        raise
+        return _read_stream(stream)
     except SocketTimeoutException as exc:
         connection.disconnect()
-        if _deadline_expired(has_deadline, deadline_ms):
-            raise _TotalTimeoutError(str(exc))  # noqa: B904
         raise ReadTimeout(str(exc))  # noqa: B904
     except SSLException as exc:
         connection.disconnect()
@@ -819,70 +766,6 @@ def _read_body_or_raise(
         raise
 
 
-class _Disconnect(Runnable):
-    conn: HttpURLConnection
-
-    def __init__(self, conn: HttpURLConnection) -> None:
-        self.conn = conn
-
-    def run(self) -> None:
-        try:  # noqa: SIM105
-            self.conn.disconnect()
-        except Throwable:
-            pass
-
-
-class _ConnectionCancel(Runnable):
-    """Cancel one exchange. ``run`` is a cancel hook, so it does not block."""
-
-    guard: _JavaSemaphore
-    conn: HttpURLConnection | None
-    cancelled: bool
-
-    def __init__(self) -> None:
-        self.guard = _JavaSemaphore(1)
-        self.conn = None
-        self.cancelled = False
-
-    def is_cancelled(self) -> bool:
-        stopped = False
-        self.guard.acquireUninterruptibly()
-        try:
-            stopped = self.cancelled
-        finally:
-            self.guard.release()
-        return stopped
-
-    def attach(self, conn: HttpURLConnection) -> None:
-        """Keep ``conn`` to close it on cancel. Raise if already cancelled."""
-        stopped = False
-        self.guard.acquireUninterruptibly()
-        try:
-            self.conn = conn
-            stopped = self.cancelled
-        finally:
-            self.guard.release()
-        if stopped:
-            raise CancelledError()
-
-    def run(self) -> None:
-        target = cast(HttpURLConnection, None)
-        self.guard.acquireUninterruptibly()
-        try:
-            self.cancelled = True
-            target = self.conn
-            self.conn = None
-        finally:
-            self.guard.release()
-        if target is not None:
-            submit_io(_Disconnect(target))
-
-
-def _stop_if_cancelled(canceller: _ConnectionCancel | None) -> None:
-    if canceller is not None and canceller.is_cancelled():
-        raise CancelledError()
-
-
 def _send_raw(
     method: str,
     url: str,
@@ -890,21 +773,14 @@ def _send_raw(
     body: bytes | None,
     connect_timeout_ms: int = 0,
     read_timeout_ms: int = 0,
-    has_deadline: bool = False,
-    deadline_ms: int = 0,
     proxy_url: str | None = None,
     cookie_manager: CookieManager | None = None,
     extra_cookies: Map | None = None,
-    skip_ip_cookies: bool = False,
-    canceller: _ConnectionCancel | None = None,
 ) -> _RawReply:
-    _stop_if_cancelled(canceller)
-    eff_connect = _effective_ms(connect_timeout_ms, has_deadline, deadline_ms)
-    eff_read = _effective_ms(read_timeout_ms, has_deadline, deadline_ms)
     send_headers = headers.copy()
     if "cookie" not in send_headers:
         cookie_hdr = _cookie_header_for(
-            cookie_manager, url, extra_cookies, skip_ip_cookies
+            cookie_manager, url, extra_cookies, False
         )
         if cookie_hdr is not None:
             send_headers["Cookie"] = cookie_hdr
@@ -912,29 +788,16 @@ def _send_raw(
     if payload is None and (method == "POST" or method == "PUT" or method == "PATCH"):
         payload = b""
     connection = _open_connection(
-        method, url, send_headers, payload, eff_connect, eff_read, proxy_url
+        method, url, send_headers, payload, connect_timeout_ms, read_timeout_ms, proxy_url
     )
-    try:
-        if canceller is not None:
-            canceller.attach(connection)
-        _connect_or_raise(connection, has_deadline, deadline_ms)
-        # The head and the body are not sent yet. The next call sends them.
-        _stop_if_cancelled(canceller)
-        status, reason, header_pairs, stream = _read_head_or_raise(
-            connection, payload, has_deadline, deadline_ms
-        )
-        raw_body = _read_body_or_raise(
-            stream, connection, read_timeout_ms, has_deadline, deadline_ms
-        )
-        _check_content_length(method, status, header_pairs, raw_body)
-        _store_cookies(cookie_manager, url, header_pairs, skip_ip_cookies)
-        return _RawReply(status, reason, list(header_pairs), raw_body)
-    except Throwable:
-        # A cancel closes the connection, so report it, not the I/O error.
-        if canceller is not None and canceller.is_cancelled():
-            connection.disconnect()
-            raise CancelledError()  # noqa: B904
-        raise
+    _connect_or_raise(connection)
+    status, reason, header_pairs, stream = _read_head_or_raise(
+        connection, payload
+    )
+    raw_body = _read_body_or_raise(stream, connection)
+    _check_content_length(method, status, header_pairs, raw_body)
+    _store_cookies(cookie_manager, url, header_pairs, False)
+    return _RawReply(status, reason, list(header_pairs), raw_body)
 
 
 def _send_once(
@@ -955,12 +818,9 @@ def _send_once(
         body,
         timeout_ms,
         timeout_ms,
-        False,
-        0,
         proxy_url,
         cookie_manager,
         extra_cookies,
-        False,
     )
     resp_headers = _headers_from_pairs(reply.headers)
     content = _unpack_gzip(reply.body, resp_headers)

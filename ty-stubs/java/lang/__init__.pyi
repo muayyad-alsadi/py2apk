@@ -1,4 +1,4 @@
-from typing import overload
+from typing import Any, overload
 
 from java.util import Locale
 
@@ -6,6 +6,15 @@ Object = object
 
 
 class CharSequence: ...
+
+
+class Class(Object):
+    @staticmethod
+    def forName(className: str) -> Class: ...
+    def getName(self) -> str: ...
+    def getSimpleName(self) -> str: ...
+    def getMethod(self, name: str, parameterTypes: list[Class]) -> Any: ...
+    def isInstance(self, obj: Object | None) -> bool: ...
 
 
 class Throwable(BaseException, Object):

@@ -271,11 +271,18 @@ def _prepare_body(
 ) -> bytes | None: ...
 def _prepare_url(url: str, params: Any = None) -> str: ...
 def _resolve_location(base_url: str, location: str) -> str: ...
-class _ConnectionCancel:
-    def __init__(self) -> None: ...
-    def attach(self, conn: Any) -> None: ...
-    def run(self) -> None: ...
-
+def _cookie_header_for(
+    cookie_manager: Any,
+    url: str,
+    extra_cookies: Any,
+    skip_ip: bool,
+) -> str | None: ...
+def _store_cookies(
+    cookie_manager: Any,
+    url: str,
+    header_pairs: list[tuple[str, str]],
+    skip_ip: bool,
+) -> None: ...
 def _send_raw(
     method: str,
     url: str,
@@ -283,13 +290,9 @@ def _send_raw(
     body: bytes | None,
     connect_timeout_ms: int = 0,
     read_timeout_ms: int = 0,
-    has_deadline: bool = False,
-    deadline_ms: int = 0,
     proxy_url: str | None = None,
     cookie_manager: Any = None,
     extra_cookies: Any = None,
-    skip_ip_cookies: bool = False,
-    canceller: _ConnectionCancel | None = None,
 ) -> _RawReply: ...
 def _should_strip_auth(old_url: str, new_url: str) -> bool: ...
 def _to_bytes(value: object) -> bytes: ...
