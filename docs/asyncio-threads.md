@@ -73,6 +73,11 @@ These numbers do not show it, so do not use them as the target:
 
 ### Where we are now
 
+**TODO:** measure before and after the goal
+[`async-nio`](../goals/async-nio/plan.md) is implemented. The table below is
+the "before" on OpenJDK. The "before" on Android is missing. After the goal,
+these numbers MUST change. If they do not, the goal is not done.
+
 2026-12-27, commit `5574306`, OpenJDK 25, plain HTTP on the same computer.
 Each request is `session.get(url)` with a body of 20 KB. The server waits
 300 ms before each reply. Three runs for each row gave the same threads and
