@@ -1,0 +1,1036 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>py2apk-compiler — Architecture &amp; Diagnostic Diagram</title>
+  <style>
+    :root {
+      --bg: #fafaf9;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --emerald: #059669;
+      --emerald-bg: #ecfdf5;
+      --red: #dc2626;
+      --red-bg: #fee2e2;
+      --amber: #b45309;
+      --amber-bg: #fef3c7;
+      --code-bg: #f8fafc;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.6;
+    }
+    .wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+    header.hero {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 28px 0 20px;
+    }
+    header.hero h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      margin: 0 0 16px;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .meta-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .meta-grid code {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: var(--text);
+      font-size: 12.5px;
+    }
+    nav.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      background: rgba(255, 255, 255, 0.96);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(6px);
+    }
+    nav.topbar ul {
+      list-style: none;
+      margin: 0;
+      padding: 10px 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 20px;
+    }
+    nav.topbar a {
+      color: var(--text);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    nav.topbar a:hover { color: var(--emerald); }
+    main { padding: 28px 0 48px; }
+    section.part { margin-bottom: 44px; }
+    h2 {
+      font-size: 22px;
+      margin: 0 0 16px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--border);
+    }
+    h3 {
+      font-size: 17px;
+      margin: 24px 0 10px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .diagram-box {
+      overflow-x: auto;
+      padding: 12px 4px;
+      background: #ffffff;
+    }
+    .diagram-box svg {
+      max-width: 100%;
+      height: auto;
+    }
+    pre.mermaid {
+      margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+    }
+    details.source {
+      margin-top: 10px;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      font-size: 13px;
+    }
+    details.source summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    details.source pre, pre.code-block {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      margin: 8px 0 0;
+    }
+    .takeaway {
+      margin: 12px 0 0;
+      padding: 10px 14px;
+      background: var(--code-bg);
+      border-left: 3px solid var(--emerald);
+      border-radius: 4px;
+      font-size: 14px;
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      background: var(--surface);
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    thead th {
+      background: var(--code-bg);
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    td.num, th.num { text-align: right; white-space: nowrap; }
+    .snippet-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .before-after {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 16px;
+      margin: 14px 0;
+    }
+    .panel {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      background: var(--bg);
+    }
+    .panel-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 0 0 8px;
+    }
+    .panel-before .panel-label { color: var(--red); }
+    .panel-after .panel-label { color: var(--emerald); }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 6px 0 10px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .badge-strong { background: var(--emerald-bg); color: var(--emerald); border: 1px solid #a7f3d0; }
+    .badge-explore { background: var(--amber-bg); color: var(--amber); border: 1px solid #fde68a; }
+    .badge-rollout { background: #f1f5f9; color: #334155; border: 1px solid var(--border); }
+    .signal-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .signal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .signal .val {
+      font-size: 22px;
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--text);
+    }
+    .signal .lbl {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .signal.danger .val { color: var(--red); }
+    .signal.warn .val { color: var(--amber); }
+    .top-rec {
+      background: var(--emerald-bg);
+      border: 1px solid #a7f3d0;
+      border-left: 4px solid var(--emerald);
+      border-radius: 8px;
+      padding: 16px 18px;
+    }
+    .top-rec h3 { margin: 0 0 6px; color: #065f46; }
+    .top-rec p { margin: 0; }
+    footer.provenance {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 24px 0 36px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    footer.provenance h2 { font-size: 16px; border: 0; margin-bottom: 10px; color: var(--text); }
+    footer.provenance ul { margin: 0; padding-left: 18px; }
+    @media (max-width: 720px) {
+      .snippet-grid, .before-after { grid-template-columns: 1fr; }
+      .signal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <h1>py2apk-compiler — Architecture &amp; Diagnostic Diagram</h1>
+      <p class="subtitle">CLI compiler and Android APK build pipeline for Python source trees (<code>py2apk</code> v0.5.1)</p>
+      <div class="meta-grid">
+        <span><strong>Mode:</strong> <code>full</code></span>
+        <span><strong>Git stamp:</strong> <code>ee0452b7634e8a85d9262d8af5cf717522c4a260+dirty</code></span>
+        <span><strong>Generated:</strong> <code>2026-12-27</code></span>
+        <span><strong>Stack:</strong> Python &gt;=3.10, PyYAML, defusedxml, tqdm, SQLite, Jasmin, R8/D8, apktool, uber-apk-signer</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="topbar" aria-label="Document sections">
+    <div class="wrap">
+      <ul>
+        <li><a href="#as-is">Part 1 — As-Is Architecture</a></li>
+        <li><a href="#module-index">Module Index</a></li>
+        <li><a href="#code-patterns">Code Patterns</a></li>
+        <li><a href="#diagnostic">Part 2 — Diagnostic &amp; Refactoring</a></li>
+        <li><a href="#top-recommendation">Top Recommendation</a></li>
+        <li><a href="#provenance">Provenance</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <section id="as-is" class="part">
+      <h2>Part 1 — As-Is Architecture</h2>
+
+      <article class="card">
+        <h3>1. Module Dependency Graph</h3>
+        <div class="diagram-box">
+          <pre class="mermaid">flowchart LR
+  classDef hotspot fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  classDef cycle fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  classDef seam fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+
+  subgraph sg0 ["Py2APK"]
+    n1["Py2APK/compiler_j&lt;br/&gt;1953"]:::hotspot
+    n3["Py2APK/stdlib&lt;br/&gt;1156"]:::hotspot
+    n2["Py2APK/compiler_j/passes&lt;br/&gt;471"]:::cycle
+    n0["Py2APK&lt;br/&gt;399"]:::seam
+    n5["Py2APK/stdlib/urllib&lt;br/&gt;57"]
+    n4["Py2APK/stdlib/requests&lt;br/&gt;33"]
+  end
+  subgraph sg1 ["ty-stubs"]
+    n8["ty-stubs/java&lt;br/&gt;119"]:::seam
+    n13["ty-stubs/requests&lt;br/&gt;109"]
+    n9["ty-stubs/java/lang&lt;br/&gt;98"]:::seam
+    n7["ty-stubs&lt;br/&gt;93"]
+    n10["ty-stubs/java/util&lt;br/&gt;76"]:::seam
+    n11["ty-stubs/java/util/concurrent&lt;br/&gt;27"]:::seam
+    n12["ty-stubs/javax/net&lt;br/&gt;12"]
+  end
+  n6["(root)&lt;br/&gt;5"]
+  n0 --&gt;|9| n1
+  n0 --&gt;|14| n3
+  n0 --&gt;|11| n11
+  n1 --&gt;|28| n0
+  n1 --&gt;|21| n2
+  n1 --&gt;|15| n3
+  n2 --&gt;|59| n1
+  n3 --&gt;|30| n4
+  n3 --&gt;|17| n5
+  n3 --&gt;|138| n8
+  n3 --&gt;|320| n9
+  n3 --&gt;|166| n10
+  n3 --&gt;|92| n11
+  n3 --&gt;|6| n12
+  n5 --&gt;|23| n8
+  n5 --&gt;|7| n9
+  n5 --&gt;|3| n10</pre>
+        </div>
+        <p class="takeaway"><strong>Takeaway:</strong> <code>Py2APK/compiler_j</code> (1,953 symbols) and <code>Py2APK/stdlib</code> (1,156 symbols) dominate the production graph. <code>Py2APK/stdlib</code> and <code>Py2APK/stdlib/urllib</code> bridge heavily into <code>ty-stubs/java/*</code> (755 inter-module calls), while <code>Py2APK/compiler_j</code> and <code>Py2APK/compiler_j/passes</code> exchange 80 calls across a bidirectional boundary.</p>
+        <details class="source">
+          <summary>Mermaid source</summary>
+          <pre><code>flowchart LR
+  classDef hotspot fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  classDef cycle fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  classDef seam fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+
+  subgraph sg0 ["Py2APK"]
+    n1["Py2APK/compiler_j&lt;br/&gt;1953"]:::hotspot
+    n3["Py2APK/stdlib&lt;br/&gt;1156"]:::hotspot
+    n2["Py2APK/compiler_j/passes&lt;br/&gt;471"]:::cycle
+    n0["Py2APK&lt;br/&gt;399"]:::seam
+    n5["Py2APK/stdlib/urllib&lt;br/&gt;57"]
+    n4["Py2APK/stdlib/requests&lt;br/&gt;33"]
+  end
+  subgraph sg1 ["ty-stubs"]
+    n8["ty-stubs/java&lt;br/&gt;119"]:::seam
+    n13["ty-stubs/requests&lt;br/&gt;109"]
+    n9["ty-stubs/java/lang&lt;br/&gt;98"]:::seam
+    n7["ty-stubs&lt;br/&gt;93"]
+    n10["ty-stubs/java/util&lt;br/&gt;76"]:::seam
+    n11["ty-stubs/java/util/concurrent&lt;br/&gt;27"]:::seam
+    n12["ty-stubs/javax/net&lt;br/&gt;12"]
+  end
+  n6["(root)&lt;br/&gt;5"]
+  n0 --&gt;|9| n1
+  n0 --&gt;|14| n3
+  n0 --&gt;|11| n11
+  n1 --&gt;|28| n0
+  n1 --&gt;|21| n2
+  n1 --&gt;|15| n3
+  n2 --&gt;|59| n1
+  n3 --&gt;|30| n4
+  n3 --&gt;|17| n5
+  n3 --&gt;|138| n8
+  n3 --&gt;|320| n9
+  n3 --&gt;|166| n10
+  n3 --&gt;|92| n11
+  n3 --&gt;|6| n12
+  n5 --&gt;|23| n8
+  n5 --&gt;|7| n9
+  n5 --&gt;|3| n10</code></pre>
+        </details>
+      </article>
+
+      <article class="card">
+        <h3>2. Nested Community Hierarchy</h3>
+        <div class="diagram-box">
+          <pre class="mermaid">flowchart TB
+  subgraph sgL4_15 ["Py2APK/compiler_j&lt;br/&gt;2946"]
+    nL3_50["Py2APK/compiler_j&lt;br/&gt;1734"]
+    nL3_15["Py2APK/stdlib&lt;br/&gt;1162"]
+    nL3_478["Py2APK/compiler_j/passes&lt;br/&gt;50"]
+  end
+  subgraph sgL4_1042 ["Py2APK/stdlib&lt;br/&gt;5"]
+    nL3_1044["Py2APK/stdlib&lt;br/&gt;5"]
+  end
+  subgraph sgL4_1139 ["Py2APK/stdlib/requests&lt;br/&gt;16"]
+    nL3_1141["Py2APK/stdlib/requests&lt;br/&gt;16"]
+  end
+  subgraph sgL4_743 ["Py2APK/stdlib&lt;br/&gt;18"]
+    nL3_745["Py2APK/stdlib&lt;br/&gt;18"]
+  end
+  subgraph sgL4_32 ["Py2APK&lt;br/&gt;4"]
+    nL3_32["Py2APK&lt;br/&gt;4"]
+  end
+  subgraph sgL4_1195 ["Py2APK&lt;br/&gt;6"]
+    nL3_1197["Py2APK&lt;br/&gt;6"]
+  end
+  subgraph sgL4_33 ["Py2APK&lt;br/&gt;6"]
+    nL3_33["Py2APK&lt;br/&gt;6"]
+  end
+  subgraph sgL4_531 ["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+    nL3_533["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+  end
+  subgraph sgL4_508 ["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+    nL3_510["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+  end
+  subgraph sgL4_400 ["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+    nL3_401["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+  end</pre>
+        </div>
+        <p class="takeaway"><strong>Takeaway:</strong> Multi-level Louvain clustering merges the compiler backend (1,734), stdlib runtime (1,162), and core pass helpers (50) into one 2,946-symbol production community. Smaller satellite clusters isolate self-contained subpackages such as <code>Py2APK/stdlib/requests</code>, CLI utilities, and standalone AST pass helpers.</p>
+        <details class="source">
+          <summary>Mermaid source</summary>
+          <pre><code>flowchart TB
+  subgraph sgL4_15 ["Py2APK/compiler_j&lt;br/&gt;2946"]
+    nL3_50["Py2APK/compiler_j&lt;br/&gt;1734"]
+    nL3_15["Py2APK/stdlib&lt;br/&gt;1162"]
+    nL3_478["Py2APK/compiler_j/passes&lt;br/&gt;50"]
+  end
+  subgraph sgL4_1042 ["Py2APK/stdlib&lt;br/&gt;5"]
+    nL3_1044["Py2APK/stdlib&lt;br/&gt;5"]
+  end
+  subgraph sgL4_1139 ["Py2APK/stdlib/requests&lt;br/&gt;16"]
+    nL3_1141["Py2APK/stdlib/requests&lt;br/&gt;16"]
+  end
+  subgraph sgL4_743 ["Py2APK/stdlib&lt;br/&gt;18"]
+    nL3_745["Py2APK/stdlib&lt;br/&gt;18"]
+  end
+  subgraph sgL4_32 ["Py2APK&lt;br/&gt;4"]
+    nL3_32["Py2APK&lt;br/&gt;4"]
+  end
+  subgraph sgL4_1195 ["Py2APK&lt;br/&gt;6"]
+    nL3_1197["Py2APK&lt;br/&gt;6"]
+  end
+  subgraph sgL4_33 ["Py2APK&lt;br/&gt;6"]
+    nL3_33["Py2APK&lt;br/&gt;6"]
+  end
+  subgraph sgL4_531 ["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+    nL3_533["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+  end
+  subgraph sgL4_508 ["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+    nL3_510["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+  end
+  subgraph sgL4_400 ["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+    nL3_401["Py2APK/compiler_j/passes&lt;br/&gt;3"]
+  end</code></pre>
+        </details>
+      </article>
+
+      <article class="card">
+        <h3>3. Primary Execution and Data Flow</h3>
+        <div class="diagram-box">
+          <pre class="mermaid">flowchart LR
+  flow_cli["Py2APK/cli.py:main&lt;br/&gt;argparse router"]
+  flow_build["Py2APK/cli_build.py&lt;br/&gt;build_project"]
+  flow_fetch["Py2APK/cli_fetch_jars.py&lt;br/&gt;fetch_jars"]
+  flow_compile["Py2APK/cli_compile.py&lt;br/&gt;compile_project"]
+  flow_cache["Py2APK/stdlib_cache.py&lt;br/&gt;ensure_stdlib_jasmin"]
+  flow_jars["Py2APK/jar_index.py&lt;br/&gt;JarCatalog (jars.db)"]
+  flow_index["Py2APK/compiler_j/indexer.py&lt;br/&gt;index_project_types"]
+  flow_py2j["Py2APK/compiler_j/compiler.py&lt;br/&gt;compile_py2j"]
+  flow_lower["Py2APK/compiler_j/passes&lt;br/&gt;lower (normalize, infer, pass2)"]
+  flow_emit["Py2APK/compiler_j/module.py&lt;br/&gt;_Compiler.emit -&gt; .j"]
+  flow_pkg["Py2APK/cli_build.py:_package_apk&lt;br/&gt;jasmin -&gt; R8/D8 -&gt; apktool -&gt; signer"]
+
+  flow_cli --&gt; flow_build
+  flow_build --&gt; flow_fetch
+  flow_build --&gt; flow_compile
+  flow_compile --&gt; flow_cache
+  flow_compile --&gt; flow_jars
+  flow_compile --&gt; flow_index
+  flow_compile --&gt; flow_py2j
+  flow_py2j --&gt; flow_lower
+  flow_py2j --&gt; flow_emit
+  flow_build --&gt; flow_pkg</pre>
+        </div>
+        <p>The CLI entry point <code>Py2APK/cli.py:main</code> builds an argument parser and routes each subcommand to its <code>cli_&lt;command&gt;.py</code> handler. When a user runs <code>py2apk build</code>, <code>build_project</code> fetches missing JARs, compiles Python sources, runs <code>jasmin.jar</code> to emit <code>.class</code> files, and calls <code>_package_apk</code> to run R8/D8, apktool, and uber-apk-signer.</p>
+        <p>Inside <code>compile_project</code>, the pipeline refreshes the compiler-stamped stdlib cache (<code>ensure_stdlib_jasmin</code>), opens the project SQLite catalog (<code>JarCatalog</code>), and indexes project types (<code>index_project_types</code>). Each modified Python file passes through <code>compile_py2j</code>, which runs <code>passes.lower</code> and emits Jasmin <code>.j</code> output via <code>_Compiler.emit()</code>.</p>
+        <details class="source">
+          <summary>Mermaid source</summary>
+          <pre><code>flowchart LR
+  flow_cli["Py2APK/cli.py:main&lt;br/&gt;argparse router"]
+  flow_build["Py2APK/cli_build.py&lt;br/&gt;build_project"]
+  flow_fetch["Py2APK/cli_fetch_jars.py&lt;br/&gt;fetch_jars"]
+  flow_compile["Py2APK/cli_compile.py&lt;br/&gt;compile_project"]
+  flow_cache["Py2APK/stdlib_cache.py&lt;br/&gt;ensure_stdlib_jasmin"]
+  flow_jars["Py2APK/jar_index.py&lt;br/&gt;JarCatalog (jars.db)"]
+  flow_index["Py2APK/compiler_j/indexer.py&lt;br/&gt;index_project_types"]
+  flow_py2j["Py2APK/compiler_j/compiler.py&lt;br/&gt;compile_py2j"]
+  flow_lower["Py2APK/compiler_j/passes&lt;br/&gt;lower (normalize, infer, pass2)"]
+  flow_emit["Py2APK/compiler_j/module.py&lt;br/&gt;_Compiler.emit -&gt; .j"]
+  flow_pkg["Py2APK/cli_build.py:_package_apk&lt;br/&gt;jasmin -&gt; R8/D8 -&gt; apktool -&gt; signer"]
+
+  flow_cli --&gt; flow_build
+  flow_build --&gt; flow_fetch
+  flow_build --&gt; flow_compile
+  flow_compile --&gt; flow_cache
+  flow_compile --&gt; flow_jars
+  flow_compile --&gt; flow_index
+  flow_compile --&gt; flow_py2j
+  flow_py2j --&gt; flow_lower
+  flow_py2j --&gt; flow_emit
+  flow_build --&gt; flow_pkg</code></pre>
+        </details>
+      </article>
+
+      <article id="module-index" class="card">
+        <h3>4. Module Index</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Module</th>
+                <th scope="col" class="num">Symbols</th>
+                <th scope="col">Role</th>
+                <th scope="col">Hotspots / Seams</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>Py2APK</code></td>
+                <td class="num">399</td>
+                <td>CLI router, build pipeline, JAR indexer (<code>jars.db</code>), stdlib cache, Maven resolver</td>
+                <td>Seam target from <code>compiler_j</code> (17 untested edges); <code>cli_compile.py</code> (20 dependents)</td>
+              </tr>
+              <tr>
+                <td><code>Py2APK/compiler_j</code></td>
+                <td class="num">1,953</td>
+                <td>Mixin-based Jasmin bytecode emitter, type inference, project type indexer</td>
+                <td>Top hotspots: <code>calls.py</code> (43,830), <code>module.py</code> (32,550), <code>infer.py</code> (16,710), <code>types.py</code> (15,920)</td>
+              </tr>
+              <tr>
+                <td><code>Py2APK/compiler_j/passes</code></td>
+                <td class="num">471</td>
+                <td>Multi-pass AST lowering (<code>closures</code>, <code>facts</code>, <code>await_suspend</code>, <code>calls</code>, <code>text_formats</code>)</td>
+                <td>8-file dependency cycle (cost 64); 53 untested seam edges to <code>compiler_j</code></td>
+              </tr>
+              <tr>
+                <td><code>Py2APK/stdlib</code></td>
+                <td class="num">1,156</td>
+                <td>Pure-Python runtime fallbacks compiled to JVM (<code>py2apk.py</code>, <code>asyncio.py</code>, <code>requests.py</code>, <code>re.py</code>)</td>
+                <td>Hotspot #3 <code>py2apk.py</code> (24,925, 2,927 fn LOC); 722 calls into <code>ty-stubs/java*</code></td>
+              </tr>
+              <tr>
+                <td><code>Py2APK/stdlib/urllib</code></td>
+                <td class="num">57</td>
+                <td>Pure-Python URL parsing and HTTP request fallback (<code>parse.py</code>, <code>request.py</code>)</td>
+                <td>18 untested seam edges into <code>ty-stubs/java</code></td>
+              </tr>
+              <tr>
+                <td><code>Py2APK/stdlib/requests</code></td>
+                <td class="num">33</td>
+                <td>HTTP client exception hierarchy (<code>exceptions.py</code>)</td>
+                <td>18 dependents across <code>stdlib</code> and tests</td>
+              </tr>
+              <tr>
+                <td><code>ty-stubs</code></td>
+                <td class="num">534</td>
+                <td>Static <code>.pyi</code> Java/Android/HTTP type stubs (<code>java</code>, <code>javax/net</code>, <code>requests</code>, <code>aiohttp</code>)</td>
+                <td>Major seam target from <code>Py2APK/stdlib</code> (384+ untested stub edges)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article id="code-patterns" class="card">
+        <h3>5. Annotated Code Patterns</h3>
+
+        <h4>CLI Command Router — <code>Py2APK/cli.py:201-208</code></h4>
+        <div class="snippet-grid">
+          <pre class="code-block"><code>def main(argv: Sequence[str] | None = None) -&gt; int:
+    parser = create_parser()
+    args = parser.parse_args(argv)
+    handler = getattr(args, "handler", None)
+    if handler is None:
+        parser.print_help()
+        return 0
+    return handler(args)</code></pre>
+          <ul>
+            <li>Keeps <code>cli.py</code> shallow as a pure dispatch interface; each subcommand lives in <code>cli_&lt;command&gt;.py</code>.</li>
+            <li>Guard-return handles missing subcommands without nesting the success path.</li>
+          </ul>
+        </div>
+
+        <h4>End-to-End APK Pipeline — <code>Py2APK/cli_build.py:144-198</code></h4>
+        <div class="snippet-grid">
+          <pre class="code-block"><code>def build_project(
+    project_root: Path | None = None,
+    debug: bool = False,
+    *,
+    checked_int: bool = False,
+) -&gt; int:
+    root = (Path.cwd() if project_root is None else project_root).resolve()
+
+    if _needs_fetch(root) and fetch_jars(root) != 0:
+        return 1
+
+    if compile_project(root, checked_int=checked_int) != 0:
+        return 1
+    # ... resolve apk output, locate toolchain JARs, collect .j files ...
+    jasmin_command = [
+        "java", "-jar", str(toolchain.jasmin), "-d", str(classes_root),
+        *(str(path) for path in jasmin_files),
+    ]
+    if _run_command(jasmin_command, root) != 0:
+        return 1
+    # ... collect .class files ...
+    return _package_apk(root, toolchain, apk, class_files, debug)</code></pre>
+          <ul>
+            <li>Preserves a staged, inspectable pipeline (<code>.j</code> -&gt; <code>.class</code> -&gt; <code>.dex</code> -&gt; <code>.apk</code>) under <code>.py2apk/</code>.</li>
+            <li>Fails fast with flat early returns before invoking external Java tools.</li>
+          </ul>
+        </div>
+
+        <h4>Composed Mixin Compiler Entry — <code>Py2APK/compiler_j/compiler.py:57-87</code></h4>
+        <div class="snippet-grid">
+          <pre class="code-block"><code>def compile_py2j(
+    source: Path,
+    output: Path,
+    catalog: JarCatalog,
+    project: dict[str, LocalType],
+    target: Target | None = None,
+) -&gt; list[Path]:
+    source = Path(source)
+    output = Path(output)
+    try:
+        tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+    except SyntaxError as exc:
+        location = f"{source}:{exc.lineno or '?'}"
+        raise JasminCompilerError(f"{location}: invalid syntax: {exc.msg}") from exc
+
+    tree = lower(tree, source=source)
+    compiler = _Compiler(source, output, tree, catalog, project, target)
+    compiler.project_root = _project_root(source)
+    try:
+        jasmin = compiler.emit()
+    except _NodeError as exc:
+        raise exc.located(source) from exc
+    # ... write primary .j and compiler.extra_classes ...
+    return written</code></pre>
+          <ul>
+            <li>Single entry seam separating AST lowering (<code>passes.lower</code>) from bytecode emission (<code>_Compiler.emit()</code>).</li>
+            <li>Translates internal <code>_NodeError</code> exceptions into user-facing <code>JasminCompilerError</code> diagnostics with source locations.</li>
+          </ul>
+        </div>
+
+        <h4>Multi-Pass AST Lowering — <code>Py2APK/compiler_j/passes/__init__.py:352-361</code></h4>
+        <div class="snippet-grid">
+          <pre class="code-block"><code>def lower(
+    tree: ast.Module,
+    *,
+    source: Path | None = None,
+    disabled: Collection[str] = (),
+) -&gt; ast.Module:
+    """Run pass 1 (``infer_types``) and pass 2 (registered processors)."""
+    normalized = normalize_signatures(tree)
+    typed = infer_types(normalized)
+    return run_pass2(typed, source=source, disabled=disabled)</code></pre>
+          <ul>
+            <li>Enforces a deterministic 3-stage AST transformation order: signature normalization, type inference, then registered lowering processors.</li>
+            <li>Lets new Python forms lower to simpler AST forms instead of adding special cases to the Jasmin writer.</li>
+          </ul>
+        </div>
+
+        <h4>Compiler-Stamped Incremental Stdlib Cache — <code>Py2APK/stdlib_cache.py:59-91</code></h4>
+        <div class="snippet-grid">
+          <pre class="code-block"><code>def ensure_stdlib_jasmin(
+    cache: Path | None = None,
+    source_root: Path | None = None,
+) -&gt; Path:
+    sources = stdlib_root() if source_root is None else source_root
+    destination = cache_directory() if cache is None else cache
+    if not _stale(sources, destination):
+        return destination
+    destination.mkdir(parents=True, exist_ok=True)
+    # A build that fails leaves no stamp, so the next call builds again.
+    (destination / _STAMP_NAME).unlink(missing_ok=True)
+    # ... build runtime jars.db, index_project_types, compile_py2j each stdlib .py ...
+    write_stamp(destination)
+    os.utime(destination, None)
+    return destination</code></pre>
+          <ul>
+            <li>Unlinks <code>.compiler_stamp</code> before rebuilding so a failed build always triggers a clean retry.</li>
+            <li>Touches the cache directory after writing the stamp to keep mtime freshness checks reliable on Linux.</li>
+          </ul>
+        </div>
+      </article>
+    </section>
+
+    <section id="diagnostic" class="part">
+      <h2>Part 2 — Diagnostic and Refactoring</h2>
+
+      <div class="signal-grid">
+        <div class="signal danger">
+          <div class="val">1 prod cycle</div>
+          <div class="lbl">8-file passes/ cycle (cost 64) + 2-file test cycle; 13 stabledeps violations</div>
+        </div>
+        <div class="signal warn">
+          <div class="val">159 fns</div>
+          <div class="lbl">Production fns with ccx &gt;= 15 (436 in 3-hop caller closure)</div>
+        </div>
+        <div class="signal warn">
+          <div class="val">513 edges</div>
+          <div class="lbl">Untested seam edges across 19 pairs (53 in passes -&gt; compiler_j)</div>
+        </div>
+        <div class="signal">
+          <div class="val">nccd 1.57</div>
+          <div class="lbl">ccd 2,535 · acd 10.8 · vertical shape · 0 C-structs / 0 ifaces</div>
+        </div>
+      </div>
+
+      <article class="card">
+        <h3>Card 1 — Break the 8-File Cycle in <code>Py2APK/compiler_j/passes/</code></h3>
+        <div class="badges">
+          <span class="badge badge-strong">Strong</span>
+          <span class="badge badge-rollout">Rollout: quick win</span>
+        </div>
+        <p><strong>Files:</strong> <code>Py2APK/compiler_j/passes/__init__.py</code>, <code>await_suspend.py</code>, <code>calls.py</code>, <code>closures.py</code>, <code>facts.py</code>, <code>statements.py</code>, <code>sugar.py</code>, <code>text_formats.py</code></p>
+        <div class="before-after">
+          <div class="panel panel-before">
+            <p class="panel-label">Before</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  c1b_init["passes/__init__.py&lt;br/&gt;Ctx + register + lower"]:::bad
+  c1b_await["passes/await_suspend.py"]:::bad
+  c1b_calls["passes/calls.py"]:::bad
+  c1b_clos["passes/closures.py"]:::bad
+  c1b_facts["passes/facts.py"]:::bad
+  c1b_stmt["passes/statements.py"]:::bad
+  c1b_sugar["passes/sugar.py"]:::bad
+  c1b_txt["passes/text_formats.py"]:::bad
+
+  c1b_init --&gt; c1b_await
+  c1b_init --&gt; c1b_calls
+  c1b_init --&gt; c1b_clos
+  c1b_init --&gt; c1b_stmt
+  c1b_init --&gt; c1b_sugar
+  c1b_init --&gt; c1b_txt
+  c1b_await --&gt; c1b_init
+  c1b_calls --&gt; c1b_init
+  c1b_clos --&gt; c1b_init
+  c1b_facts --&gt; c1b_init
+  c1b_stmt --&gt; c1b_init
+  c1b_sugar --&gt; c1b_init
+  c1b_txt --&gt; c1b_init</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  c1b_init["passes/__init__.py&lt;br/&gt;Ctx + register + lower"]:::bad
+  c1b_await["passes/await_suspend.py"]:::bad
+  c1b_calls["passes/calls.py"]:::bad
+  c1b_clos["passes/closures.py"]:::bad
+  c1b_facts["passes/facts.py"]:::bad
+  c1b_stmt["passes/statements.py"]:::bad
+  c1b_sugar["passes/sugar.py"]:::bad
+  c1b_txt["passes/text_formats.py"]:::bad
+
+  c1b_init --&gt; c1b_await
+  c1b_init --&gt; c1b_calls
+  c1b_init --&gt; c1b_clos
+  c1b_init --&gt; c1b_stmt
+  c1b_init --&gt; c1b_sugar
+  c1b_init --&gt; c1b_txt
+  c1b_await --&gt; c1b_init
+  c1b_calls --&gt; c1b_init
+  c1b_clos --&gt; c1b_init
+  c1b_facts --&gt; c1b_init
+  c1b_stmt --&gt; c1b_init
+  c1b_sugar --&gt; c1b_init
+  c1b_txt --&gt; c1b_init</code></pre>
+            </details>
+          </div>
+          <div class="panel panel-after">
+            <p class="panel-label">After</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c1a_init["passes/__init__.py&lt;br/&gt;lower + run_pass2"]:::good
+  c1a_reg["passes/registry.py&lt;br/&gt;Ctx + Processor + register"]:::leaf
+  c1a_passes["7 pass modules&lt;br/&gt;(await_suspend, calls, closures,&lt;br/&gt;facts, statements, sugar, text_formats)"]:::good
+
+  c1a_init --&gt; c1a_passes
+  c1a_init --&gt; c1a_reg
+  c1a_passes --&gt; c1a_reg</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c1a_init["passes/__init__.py&lt;br/&gt;lower + run_pass2"]:::good
+  c1a_reg["passes/registry.py&lt;br/&gt;Ctx + Processor + register"]:::leaf
+  c1a_passes["7 pass modules&lt;br/&gt;(await_suspend, calls, closures,&lt;br/&gt;facts, statements, sugar, text_formats)"]:::good
+
+  c1a_init --&gt; c1a_passes
+  c1a_init --&gt; c1a_reg
+  c1a_passes --&gt; c1a_reg</code></pre>
+            </details>
+          </div>
+        </div>
+        <p><strong>Problem:</strong> <code>passes/__init__.py</code> defines <code>Ctx</code> and <code>register_processor</code> while also importing every pass module at import time, creating an 8-file production dependency cycle (cost 64) and 6 stability-rule violations.</p>
+        <p><strong>Solution:</strong> Extract <code>Ctx</code>, <code>Processor</code>, and <code>register_processor</code> into a leaf <code>Py2APK/compiler_j/passes/registry.py</code> module so passes depend only downward on <code>registry.py</code> and <code>__init__.py</code> stays a clean entry seam.</p>
+        <ul>
+          <li>Eliminates 100% of production dependency cycles (64 of 68 total repo cycle cost) in one mechanical change.</li>
+          <li>Improves module locality and removes import-order fragility when adding new AST passes.</li>
+          <li>Preserves the public <code>passes.lower</code> interface with zero caller changes outside <code>passes/</code>.</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <h3>Card 2 — Deepen Hotspot Emitters in <code>calls.py</code> and <code>module.py</code></h3>
+        <div class="badges">
+          <span class="badge badge-strong">Strong</span>
+          <span class="badge badge-rollout">Rollout: quick win</span>
+        </div>
+        <p><strong>Files:</strong> <code>Py2APK/compiler_j/calls.py</code> (<code>_emit_print_call</code>, ccx 55), <code>Py2APK/compiler_j/module.py</code> (<code>_compile_class</code>, ccx 44)</p>
+        <div class="before-after">
+          <div class="panel panel-before">
+            <p class="panel-label">Before</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  c2b_bi["_emit_builtin_op"]:::warn --&gt; c2b_print["_emit_print_call&lt;br/&gt;ccx=55, 87 LOC"]:::bad
+  c2b_emit["_ModuleCoreMixin.emit"]:::warn --&gt; c2b_cls["_compile_class&lt;br/&gt;ccx=44, 87 LOC"]:::bad
+  c2b_extra["_emit_extra_classes"]:::warn --&gt; c2b_cls</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  c2b_bi["_emit_builtin_op"]:::warn --&gt; c2b_print["_emit_print_call&lt;br/&gt;ccx=55, 87 LOC"]:::bad
+  c2b_emit["_ModuleCoreMixin.emit"]:::warn --&gt; c2b_cls["_compile_class&lt;br/&gt;ccx=44, 87 LOC"]:::bad
+  c2b_extra["_emit_extra_classes"]:::warn --&gt; c2b_cls</code></pre>
+            </details>
+          </div>
+          <div class="panel panel-after">
+            <p class="panel-label">After</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c2a_bi["_emit_builtin_op"]:::good --&gt; c2a_print["_emit_print_call&lt;br/&gt;orchestrator"]:::good
+  c2a_print --&gt; c2a_plan["print arg/kwarg planner"]:::leaf
+  c2a_print --&gt; c2a_stream["stream emit helper"]:::leaf
+  c2a_emit["_ModuleCoreMixin.emit"]:::good --&gt; c2a_cls["_compile_class&lt;br/&gt;orchestrator"]:::good
+  c2a_cls --&gt; c2a_hdr["class header &amp; fields"]:::leaf
+  c2a_cls --&gt; c2a_meth["method &amp; init emitter"]:::leaf</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c2a_bi["_emit_builtin_op"]:::good --&gt; c2a_print["_emit_print_call&lt;br/&gt;orchestrator"]:::good
+  c2a_print --&gt; c2a_plan["print arg/kwarg planner"]:::leaf
+  c2a_print --&gt; c2a_stream["stream emit helper"]:::leaf
+  c2a_emit["_ModuleCoreMixin.emit"]:::good --&gt; c2a_cls["_compile_class&lt;br/&gt;orchestrator"]:::good
+  c2a_cls --&gt; c2a_hdr["class header &amp; fields"]:::leaf
+  c2a_cls --&gt; c2a_meth["method &amp; init emitter"]:::leaf</code></pre>
+            </details>
+          </div>
+        </div>
+        <p><strong>Problem:</strong> <code>calls.py</code> (score 43,830, churn 45) and <code>module.py</code> (score 32,550, churn 50) are the two hottest production files, and their peak functions mix argument validation, AST inspection, and Jasmin emission.</p>
+        <p><strong>Solution:</strong> Split <code>_emit_print_call</code> (1 caller) and <code>_compile_class</code> (2 callers) into small pure planning helpers plus thin bytecode emitters while keeping their mixin interfaces unchanged.</p>
+        <ul>
+          <li>Small caller closure (1–2 internal callers) makes this a safe, low-risk quick win.</li>
+          <li>Increases module depth by separating decision logic from raw Jasmin instruction emission.</li>
+          <li>Lowers cognitive load on the two files touched most often in git history.</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <h3>Card 3 — Extract Fixed-Point List Promotion from <code>compiler_j/infer.py</code></h3>
+        <div class="badges">
+          <span class="badge badge-strong">Strong</span>
+          <span class="badge badge-rollout">Rollout: staged</span>
+        </div>
+        <p><strong>Files:</strong> <code>Py2APK/compiler_j/infer.py</code> (<code>_scan_grown_scope</code>, ccx 53; <code>compute_promoted_list_params</code>, ccx 46), <code>indexer.py</code>, <code>module.py</code></p>
+        <div class="before-after">
+          <div class="panel panel-before">
+            <p class="panel-label">Before</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  c3b_idx["indexer.py:&lt;br/&gt;index_project_types"]:::warn --&gt; c3b_inf["infer.py (2,224 fn LOC, ccx=1114)&lt;br/&gt;infer_types + _scan_grown_scope&lt;br/&gt;+ compute_promoted_list_params"]:::bad
+  c3b_mod["module.py:&lt;br/&gt;emit"]:::warn --&gt; c3b_inf
+  c3b_pass["passes/__init__.py:&lt;br/&gt;lower"]:::warn --&gt; c3b_inf</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  c3b_idx["indexer.py:&lt;br/&gt;index_project_types"]:::warn --&gt; c3b_inf["infer.py (2,224 fn LOC, ccx=1114)&lt;br/&gt;infer_types + _scan_grown_scope&lt;br/&gt;+ compute_promoted_list_params"]:::bad
+  c3b_mod["module.py:&lt;br/&gt;emit"]:::warn --&gt; c3b_inf
+  c3b_pass["passes/__init__.py:&lt;br/&gt;lower"]:::warn --&gt; c3b_inf</code></pre>
+            </details>
+          </div>
+          <div class="panel panel-after">
+            <p class="panel-label">After</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c3a_idx["indexer.py"]:::good --&gt; c3a_promo["list_promotion.py&lt;br/&gt;compute_promoted_list_params"]:::leaf
+  c3a_mod["module.py"]:::good --&gt; c3a_promo
+  c3a_pass["passes/__init__.py"]:::good --&gt; c3a_inf["infer.py&lt;br/&gt;type inference only"]:::good
+  c3a_inf --&gt; c3a_promo</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c3a_idx["indexer.py"]:::good --&gt; c3a_promo["list_promotion.py&lt;br/&gt;compute_promoted_list_params"]:::leaf
+  c3a_mod["module.py"]:::good --&gt; c3a_promo
+  c3a_pass["passes/__init__.py"]:::good --&gt; c3a_inf["infer.py&lt;br/&gt;type inference only"]:::good
+  c3a_inf --&gt; c3a_promo</code></pre>
+            </details>
+          </div>
+        </div>
+        <p><strong>Problem:</strong> <code>infer.py</code> carries the highest total cognitive complexity in the repository (<code>ccx=1114</code>, 21 functions &gt;= 15), combining expression type inference with whole-project list-promotion fixed-point analysis.</p>
+        <p><strong>Solution:</strong> Move <code>compute_promoted_list_params</code>, <code>_scan_grown_scope</code>, and their private helpers into a dedicated <code>Py2APK/compiler_j/list_promotion.py</code> module behind a single pure-function interface.</p>
+        <ul>
+          <li>High leverage: isolates 11+ coupled promotion helpers from core expression type inference.</li>
+          <li>Clean seam for <code>indexer.py</code>, <code>infer.py</code>, and <code>module.py</code> (3 direct callers, staged verification).</li>
+          <li>Reduces <code>infer.py</code> size and cognitive density where most type bugs concentrate.</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <h3>Card 4 — Deepen Float &amp; Number Formatting in <code>Py2APK/stdlib/py2apk.py</code></h3>
+        <div class="badges">
+          <span class="badge badge-explore">Worth exploring</span>
+          <span class="badge badge-rollout">Rollout: quick win</span>
+        </div>
+        <p><strong>Files:</strong> <code>Py2APK/stdlib/py2apk.py</code> (<code>_fmt_float_core</code>, ccx 53; <code>parse_float</code>, ccx 31; 2,927 fn LOC, 13 functions &gt;= 15)</p>
+        <div class="before-after">
+          <div class="panel panel-before">
+            <p class="panel-label">Before</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  c4b_fmt["fmt_float / _format_float_spec"]:::warn --&gt; c4b_core["_fmt_float_core&lt;br/&gt;ccx=53, 66 LOC"]:::bad
+  c4b_py2["stdlib/py2apk.py (2,927 fn LOC)&lt;br/&gt;ccx=997, 13 fns &gt;= 15"]:::warn --&gt; c4b_parse["parse_float&lt;br/&gt;ccx=31"]:::bad</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef warn fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+  classDef bad fill:#fee2e2,stroke:#dc2626,stroke-width:2px,color:#0f172a
+  c4b_fmt["fmt_float / _format_float_spec"]:::warn --&gt; c4b_core["_fmt_float_core&lt;br/&gt;ccx=53, 66 LOC"]:::bad
+  c4b_py2["stdlib/py2apk.py (2,927 fn LOC)&lt;br/&gt;ccx=997, 13 fns &gt;= 15"]:::warn --&gt; c4b_parse["parse_float&lt;br/&gt;ccx=31"]:::bad</code></pre>
+            </details>
+          </div>
+          <div class="panel panel-after">
+            <p class="panel-label">After</p>
+            <div class="diagram-box">
+              <pre class="mermaid">flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c4a_fmt["fmt_float / _format_float_spec"]:::good --&gt; c4a_core["_fmt_float_core&lt;br/&gt;dispatcher"]:::good
+  c4a_core --&gt; c4a_sign["sign &amp; special-float helper"]:::leaf
+  c4a_core --&gt; c4a_exp["exponent &amp; rounding helper"]:::leaf
+  c4a_parse["parse_float"]:::good --&gt; c4a_lex["numeric token normalizer"]:::leaf</pre>
+            </div>
+            <details class="source">
+              <summary>Mermaid source</summary>
+              <pre><code>flowchart LR
+  classDef good fill:#ecfdf5,stroke:#059669,stroke-width:2px,color:#0f172a
+  classDef leaf fill:#f1f5f9,stroke:#334155,stroke-width:2px,color:#0f172a
+  c4a_fmt["fmt_float / _format_float_spec"]:::good --&gt; c4a_core["_fmt_float_core&lt;br/&gt;dispatcher"]:::good
+  c4a_core --&gt; c4a_sign["sign &amp; special-float helper"]:::leaf
+  c4a_core --&gt; c4a_exp["exponent &amp; rounding helper"]:::leaf
+  c4a_parse["parse_float"]:::good --&gt; c4a_lex["numeric token normalizer"]:::leaf</code></pre>
+            </details>
+          </div>
+        </div>
+        <p><strong>Problem:</strong> <code>Py2APK/stdlib/py2apk.py</code> is the largest function file in the repository (2,927 fn LOC, <code>ccx=997</code>, hotspot #3 with score 24,925), with <code>_fmt_float_core</code> (<code>ccx=53</code>, 2 callers) and <code>parse_float</code> (<code>ccx=31</code>) packing sign handling, exponent formatting, and rounding into single functions.</p>
+        <p><strong>Solution:</strong> Split <code>_fmt_float_core</code> and <code>parse_float</code> into small, focused private helpers while keeping every public runtime helper signature compiled by <code>stdlib_cache.py</code> unchanged.</p>
+        <ul>
+          <li>Small internal caller closure (2 callers for <code>_fmt_float_core</code>) keeps refactor risk low.</li>
+          <li>Improves readability and locality in the most heavily reused runtime module.</li>
+        </ul>
+      </article>
+
+      <div id="top-recommendation" class="top-rec">
+        <h3>Top Recommendation</h3>
+        <p><strong>Tackle Card 1 first (<code>Py2APK/compiler_j/passes/registry.py</code>).</strong> One mechanical extraction eliminates the only production dependency cycle (8 files, cost 64) and 6 of the 13 <code>stabledeps</code> violations, with zero changes to external callers outside <code>Py2APK/compiler_j/passes/</code>.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer id="provenance" class="provenance">
+    <div class="wrap">
+      <h2>Graph Provenance &amp; Exclusions</h2>
+      <ul>
+        <li><strong>Ripwire report counts:</strong> 234 files · 6,443 symbols · 9,672 edges · 780 modules (2,139 call-graph isolated: 1,289 declaration, 0 header, 850 source, 0 document).</li>
+        <li><strong>Indexed languages:</strong> Python (230 files, 6,442 symbols), Shell (1 file, 1 symbol).</li>
+        <li><strong>Skipped disclosure (<code>--skipped</code>):</strong> 0 oversize, 213 excluded files, 0 unsupported extensions, 7 excluded dirs, 9 pruned dirs (<code>.claude</code>, <code>.git</code>, <code>build</code>, <code>__pycache__</code>), 1 git-ignored file (<code>codebase-artifact.html</code>), 10 git-ignored dirs (<code>.agents</code>, <code>.cursor</code>, <code>.impeccable</code>, <code>.py2apk</code>, <code>.ruff_cache</code>, <code>.sila</code>, <code>apktool-examples</code>, <code>examples</code>, <code>jars</code>, <code>py2apk_compiler.egg-info</code>).</li>
+        <li><strong>Exclusions &amp; flags used:</strong> <code>--ignore-tests</code> on all production graph commands (<code>--mermaid</code>, <code>--zoom --mermaid</code>, <code>--deps</code>, <code>--hotspots</code>, <code>--metrics</code>, <code>--graph-query</code>, <code>--field-affinity</code>; tests kept on <code>--report</code> and <code>--seams</code>), plus repeatable <code>--exclude</code> flags for <code>.md</code>, <code>.rst</code>, <code>.txt</code>, <code>.json</code>, <code>.yaml</code>, <code>.yml</code>, <code>.toml</code>, <code>vendor/</code>, <code>third_party/</code>, <code>node_modules/</code>, <code>target/</code>, <code>build/</code>, <code>dist/</code>, <code>templates/</code>, <code>examples/</code>, <code>fixtures/</code>, <code>docs/</code>.</li>
+      </ul>
+    </div>
+  </footer>
+
+  <script type="module">
+    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+    mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+  </script>
+</body>
+</html>
