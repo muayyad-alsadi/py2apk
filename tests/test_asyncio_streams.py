@@ -7,7 +7,6 @@ import ssl
 import threading
 import unittest
 from contextlib import contextmanager
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from _compile_helpers import _run_jvm_case, _temp_tls_cert
@@ -250,16 +249,7 @@ def main(args: list[str]) -> None:
                 ],
             )
 
-        # Verify templates/weather_builtin http_client.py compiles and works unchanged.
-        weather_src = (
-            Path(__file__).resolve().parents[1]
-            / "templates"
-            / "weather_builtin"
-            / "src"
-            / "__PACKAGE__"
-            / "http_client.py"
-        ).read_text(encoding="utf-8")
-
+        # Verify raw asyncio HTTP/1.1 JSON fetch over StreamReader/StreamWriter.
         class _JsonHttp(socketserver.StreamRequestHandler):
             def handle(self) -> None:
                 while True:
@@ -278,11 +268,20 @@ def main(args: list[str]) -> None:
         with _tcp_server(_JsonHttp) as http_port:
             main_src = f'''\
 import asyncio
-import http_client
+import json
 
 
 async def go() -> None:
-    data = await http_client.fetch_json("http://127.0.0.1:{http_port}/weather")
+    r, w = await asyncio.open_connection("127.0.0.1", {http_port})
+    try:
+        w.write(b"GET /weather HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n")
+        await w.drain()
+        raw = await r.read(-1)
+    finally:
+        w.close()
+        await w.wait_closed()
+    _, _, body = raw.partition(b"\\r\\n\\r\\n")
+    data = json.loads(body.decode("utf-8"))
     print("temp", data["temp"])
 
 
@@ -291,7 +290,7 @@ def main(args: list[str]) -> None:
 '''
             _run_jvm_case(
                 self,
-                {"Main.py": main_src, "http_client.py": weather_src},
+                main_src,
                 ["temp 21"],
             )
 

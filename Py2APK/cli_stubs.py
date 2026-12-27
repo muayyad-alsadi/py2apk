@@ -34,9 +34,43 @@ from Py2APK.jar_index import (
 )
 
 # Change this number when the text of the stubs changes.
-STUBS_VERSION = 3
+STUBS_VERSION = 4
 STAMP = ".py2apk"
 MARK = "# Written by py2apk. Do not edit it: the projects share this file.\n"
+_PY2APK_STUB = (
+    MARK
+    + """from collections.abc import Awaitable, Callable, Generator
+from typing import Any, Generic, TypeVar
+
+_T = TypeVar("_T")
+
+
+class Error(Exception):
+    cause: BaseException | None
+
+    def __init__(self, message: str = "") -> None: ...
+
+
+class Promise(Awaitable[_T], Generic[_T]):
+    def __init__(self) -> None: ...
+    def complete(self, value: _T) -> None: ...
+    def fail(self, error: BaseException) -> None: ...
+    def get(self) -> _T: ...
+    def is_done(self) -> bool: ...
+    def done(self) -> bool: ...
+    def cancel(self) -> bool: ...
+    def cancelled(self) -> bool: ...
+    def result(self) -> _T: ...
+    def exception(self) -> BaseException | None: ...
+    def add_done_callback(self, callback: Callable[[Any], None]) -> None: ...
+    def __await__(self) -> Generator[Any, None, _T]: ...
+
+
+def resolved(value: _T) -> Promise[_T]: ...
+def rejected(error: BaseException) -> Promise[Any]: ...
+def submit(task: Callable[[], None]) -> None: ...
+"""
+)
 
 _OBJECT = "java/lang/Object"
 _SIMPLE_TYPES = {
@@ -91,12 +125,15 @@ def write_stubs(project_root: Path) -> int:
     roots = [jar_stubs(jar) for jar in (*library_jars(database), *dex_jars(database))]
     typings = project_root / "typings"
     stamp = typings / STAMP
-    state = "".join(f"{root}\n" for root in roots)
+    state = "".join(f"{root}\n" for root in roots) + f"py2apk-{STUBS_VERSION}\n"
     if stamp.is_file() and stamp.read_text(encoding="utf-8") == state:
         return 0
     _remove_old_stubs(typings)
     typings.mkdir(exist_ok=True)
     _link_stubs(roots, typings)
+    py2apk_stub = typings / "py2apk.pyi"
+    if not py2apk_stub.exists():
+        _ = py2apk_stub.write_text(_PY2APK_STUB, encoding="utf-8")
     _ = stamp.write_text(state, encoding="utf-8")
     return 0
 
@@ -176,7 +213,7 @@ def _is_ours(path: Path) -> bool:
         target = path.readlink()
         # An older py2apk also linked its own ``re.py``.
         return ".stubs-" in str(target) or target.parts[-2:] == ("stdlib", "re.py")
-    if path.name != "__init__.pyi":
+    if path.name not in ("__init__.pyi", "py2apk.pyi"):
         return False
     with path.open(encoding="utf-8") as lines:
         return lines.readline().startswith("# Written by py2apk.")

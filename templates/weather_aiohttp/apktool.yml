@@ -1,5 +1,5 @@
 version: 3.0.3
-apkFileName: weather_builtin.apk
+apkFileName: weather_aiohttp.apk
 usesFramework:
   ids:
     - 1

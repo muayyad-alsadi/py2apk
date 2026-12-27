@@ -30,7 +30,8 @@ The templates show the Python that compiles:
 | `helloworld` | Functions, defaults, a generator, `lambda` listeners |
 | `chart` | Functions as values, `math`, a library from JitPack |
 | `weather_okhttp_gson` | Common Java libraries, a dataclass, `async` and `await` |
-| `weather_builtin` | The same app with no library: `asyncio`, `ssl`, `json`, `re` |
+| `weather_aiohttp` | `aiohttp`, `asyncio.gather`, GPS + permissions via `Promise` |
+| `github_top` | Top GitHub repos cards with remote avatars via `aiohttp` |
 | `kitchensink` | Many screens: dataclasses, JSON, context managers, callbacks |
 
 `fetch_jars`, `fetch_platform`, and `compile` are the same stages `build`

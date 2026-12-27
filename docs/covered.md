@@ -1461,8 +1461,8 @@ async def sizes(hosts: list[str]) -> list[int]:
 `gather` gives a list. It keeps the order and the types, also for two results
 with different types. `asyncio.run(main())` waits for the result in a function that is not
 `async`. Do not call it on the UI thread. TLS checks the certificate and the
-host name, and it needs Android 7.0 (API 24). The `weather_builtin` template
-is a full example.
+host name, and it needs Android 7.0 (API 24). The `weather_aiohttp` and
+`github_top` templates are full examples.
 
 ### Async generators, async for, and anext
 

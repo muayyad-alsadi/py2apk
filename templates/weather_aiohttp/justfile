@@ -1,0 +1,43 @@
+# The tasks of this project. Run `just` to see the list.
+# You need py2apk, and also ty and ruff: python3 -m pip install ty ruff
+
+set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+
+# list the recipes
+default:
+    @just --list --unsorted
+
+# download the Android platform and the jars of deps.txt
+fetch:
+    py2apk fetch_jars
+
+# download only when a setting is newer than the last download
+[private]
+jars:
+    @[ jars.db -nt deps.txt ] && [ jars.db -nt apktool.yml ] || py2apk fetch_jars
+
+# find type errors, also in the calls to Android and to the jars
+check: jars
+    py2apk check
+
+# find other mistakes, and code that is not in order
+lint:
+    ruff check .
+    ruff format --check .
+
+# correct what lint can correct
+fix:
+    ruff check --fix .
+    ruff format .
+
+# build the small APK
+build: jars
+    py2apk build
+
+# build an APK fast, with all class names
+debug: jars
+    py2apk build --debug
+
+# put the last APK on the device
+install:
+    adb install -r "dist/$(sed -n 's/^apkFileName: *\(.*\)\.apk$/\1/p' apktool.yml).signed.apk"
