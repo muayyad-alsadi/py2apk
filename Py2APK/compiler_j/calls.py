@@ -1003,10 +1003,7 @@ def _is_none_constant(node: ast.expr | None) -> bool:
     return isinstance(node, ast.Constant) and node.value is None
 
 
-def _emit_print_call(
-    compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
-) -> str:
-    _check_printed(compiler, node, types)
+def _print_needs_hold(node: ast.Call) -> bool:
     items: list[ast.expr] = [*node.args, *(kw.value for kw in node.keywords)]
     last_impure = max(
         (
@@ -1019,76 +1016,104 @@ def _emit_print_call(
     any_impure_kw = any(
         not isinstance(kw.value, (ast.Constant, ast.Name)) for kw in node.keywords
     )
-    need_hold = last_impure >= 1 or any_impure_kw
+    return last_impure >= 1 or any_impure_kw
 
-    if need_hold:
-        args_to_print: list[ast.expr] = [
-            arg if isinstance(arg, ast.Constant) else compiler._hold_value(arg)
-            for arg in node.args
-        ]
-        held_kw: dict[str, ast.expr] = {}
-        for keyword in node.keywords:
-            if keyword.arg is None:
-                continue
-            val = keyword.value
-            if keyword.arg == "file":
-                if not isinstance(val, ast.Constant):
-                    _ = compiler._expression(val)
-                    compiler._instruction("pop")
-                continue
-            if keyword.arg == "flush":
-                if isinstance(val, ast.Constant):
-                    held_kw["flush"] = val
-                else:
-                    _ = compiler._condition_as_bool(val)
-                    held_kw["flush"] = compiler._named_temp("Z", val)
-                continue
-            if isinstance(val, ast.Constant):
-                held_kw[keyword.arg] = val
-            elif compiler._type_of(val) == "null":
-                _ = compiler._expression(val)
-                compiler._instruction("pop")
-                held_kw[keyword.arg] = ast.copy_location(ast.Constant(None), val)
-            else:
-                held_kw[keyword.arg] = compiler._hold_value(val)
-    else:
-        args_to_print = list(node.args)
-        held_kw = {
+
+def _hold_print_keyword(
+    compiler: _CallsMixin, keyword: ast.keyword, held_kw: dict[str, ast.expr]
+) -> None:
+    if keyword.arg is None:
+        return
+    val = keyword.value
+    if keyword.arg == "file":
+        if not isinstance(val, ast.Constant):
+            _ = compiler._expression(val)
+            compiler._instruction("pop")
+        return
+    if keyword.arg == "flush":
+        if isinstance(val, ast.Constant):
+            held_kw["flush"] = val
+        else:
+            _ = compiler._condition_as_bool(val)
+            held_kw["flush"] = compiler._named_temp("Z", val)
+        return
+    if isinstance(val, ast.Constant):
+        held_kw[keyword.arg] = val
+        return
+    if compiler._type_of(val) == "null":
+        _ = compiler._expression(val)
+        compiler._instruction("pop")
+        held_kw[keyword.arg] = ast.copy_location(ast.Constant(None), val)
+        return
+    held_kw[keyword.arg] = compiler._hold_value(val)
+
+
+def _prepare_print_operands(
+    compiler: _CallsMixin, node: ast.Call
+) -> tuple[list[ast.expr], dict[str, ast.expr]]:
+    if not _print_needs_hold(node):
+        return list(node.args), {
             kw.arg: kw.value for kw in node.keywords if kw.arg is not None
         }
+    args_to_print: list[ast.expr] = [
+        arg if isinstance(arg, ast.Constant) else compiler._hold_value(arg)
+        for arg in node.args
+    ]
+    held_kw: dict[str, ast.expr] = {}
+    for keyword in node.keywords:
+        _hold_print_keyword(compiler, keyword, held_kw)
+    return args_to_print, held_kw
 
+
+def _emit_print_stream(
+    compiler: _CallsMixin,
+    args_to_print: list[ast.expr],
+    sep_expr: ast.expr,
+    end_expr: ast.expr | None,
+    use_println: bool,
+) -> None:
+    if not args_to_print and use_println:
+        compiler._instruction(_SYSTEM_OUT)
+        compiler._instruction(f"invokevirtual {_PRINT_STREAM}/println()V")
+        return
+    last = len(args_to_print) - 1
+    for index, argument in enumerate(args_to_print):
+        ends = index == last and use_println
+        _print_value(compiler, argument, "println" if ends else "print")
+        if index < last:
+            _print_str_or_default(compiler, sep_expr, " ")
+    if not use_println and end_expr is not None:
+        _print_str_or_default(compiler, end_expr, "\\n")
+
+
+def _emit_print_flush(compiler: _CallsMixin, flush_expr: ast.expr | None) -> None:
+    if flush_expr is None:
+        return
+    if isinstance(flush_expr, ast.Constant):
+        if bool(flush_expr.value):
+            compiler._instruction(_SYSTEM_OUT)
+            compiler._instruction(f"invokevirtual {_PRINT_STREAM}/flush()V")
+        return
+    _ = compiler._condition_as_bool(flush_expr)
+    skip = compiler._label("no_flush")
+    compiler._instruction(f"ifeq {skip}")
+    compiler._instruction(_SYSTEM_OUT)
+    compiler._instruction(f"invokevirtual {_PRINT_STREAM}/flush()V")
+    compiler._instruction(f"{skip}:", indented=False)
+
+
+def _emit_print_call(
+    compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
+) -> str:
+    _check_printed(compiler, node, types)
+    args_to_print, held_kw = _prepare_print_operands(compiler, node)
     sep_expr = held_kw.get("sep")
     if sep_expr is None or _is_none_constant(sep_expr):
         sep_expr = ast.copy_location(ast.Constant(" "), node)
     end_expr = held_kw.get("end")
     use_println = end_expr is None or _is_none_constant(end_expr)
-
-    if not args_to_print and use_println:
-        compiler._instruction(_SYSTEM_OUT)
-        compiler._instruction(f"invokevirtual {_PRINT_STREAM}/println()V")
-    else:
-        last = len(args_to_print) - 1
-        for index, argument in enumerate(args_to_print):
-            ends = index == last and use_println
-            _print_value(compiler, argument, "println" if ends else "print")
-            if index < last:
-                _print_str_or_default(compiler, sep_expr, " ")
-        if not use_println and end_expr is not None:
-            _print_str_or_default(compiler, end_expr, "\\n")
-
-    flush_expr = held_kw.get("flush")
-    if flush_expr is not None:
-        if isinstance(flush_expr, ast.Constant):
-            if bool(flush_expr.value):
-                compiler._instruction(_SYSTEM_OUT)
-                compiler._instruction(f"invokevirtual {_PRINT_STREAM}/flush()V")
-        else:
-            _ = compiler._condition_as_bool(flush_expr)
-            skip = compiler._label("no_flush")
-            compiler._instruction(f"ifeq {skip}")
-            compiler._instruction(_SYSTEM_OUT)
-            compiler._instruction(f"invokevirtual {_PRINT_STREAM}/flush()V")
-            compiler._instruction(f"{skip}:", indented=False)
+    _emit_print_stream(compiler, args_to_print, sep_expr, end_expr, use_println)
+    _emit_print_flush(compiler, held_kw.get("flush"))
     return "V"
 
 
@@ -2748,6 +2773,43 @@ def _emit_call_arguments(
         _emit_kwargs(compiler, signature.kwarg[1], bound.kwargs, held)
 
 
+def _expected_arg_descriptors(
+    signature: _MethodSignature, bound: _BoundCall
+) -> dict[int, str]:
+    reg_params = signature.parameters[: signature.regular_count]
+    wanted_by_id: dict[int, str] = {
+        id(slot): wanted
+        for slot, wanted in zip(bound.regular, reg_params, strict=True)
+        if isinstance(slot, ast.expr)
+    }
+    if signature.vararg is not None and bound.varargs is not None:
+        elem_desc = signature.vararg[1]
+        wanted_by_id.update(
+            {
+                id(item): elem_desc
+                for item in bound.varargs
+                if not isinstance(item, ast.Starred)
+            }
+        )
+    if signature.kwarg is not None and bound.kwargs is not None:
+        val_desc = signature.kwarg[1]
+        wanted_by_id.update(
+            {id(val): val_desc for key_name, val in bound.kwargs if key_name is not None}
+        )
+    return wanted_by_id
+
+
+def _hold_expected_arg(
+    compiler: _CallsMixin,
+    expr: ast.expr,
+    wanted_by_id: dict[int, str],
+    held: dict[int, tuple[str, str]],
+) -> None:
+    wanted = wanted_by_id[id(expr)]
+    compiler._emit_expected_argument(expr, wanted)
+    held[id(expr)] = (compiler._hold_temp(wanted), wanted)
+
+
 def _hold_source_arguments(
     compiler: _CallsMixin,
     node: ast.Call,
@@ -2755,42 +2817,24 @@ def _hold_source_arguments(
     bound: _BoundCall,
 ) -> dict[int, tuple[str, str]]:
     """Evaluate call arguments left-to-right into temporaries before reordering."""
-    wanted_by_id: dict[int, str] = {}
-    reg_params = signature.parameters[: signature.regular_count]
-    for slot, wanted in zip(bound.regular, reg_params, strict=True):
-        if isinstance(slot, ast.expr):
-            wanted_by_id[id(slot)] = wanted
-    if signature.vararg is not None and bound.varargs is not None:
-        for item in bound.varargs:
-            if not isinstance(item, ast.Starred):
-                wanted_by_id[id(item)] = signature.vararg[1]
-    if signature.kwarg is not None and bound.kwargs is not None:
-        for key_name, val in bound.kwargs:
-            if key_name is not None:
-                wanted_by_id[id(val)] = signature.kwarg[1]
+    wanted_by_id = _expected_arg_descriptors(signature, bound)
     held: dict[int, tuple[str, str]] = {}
     for arg in node.args:
         if isinstance(arg, ast.Starred):
             val = arg.value
-            if _is_empty_container(val) or _is_empty_tuple(val):
-                continue
-            desc = compiler._expression(val)
-            held[id(val)] = (compiler._hold_temp(desc), desc)
+            if not _is_empty_container(val) and not _is_empty_tuple(val):
+                desc = compiler._expression(val)
+                held[id(val)] = (compiler._hold_temp(desc), desc)
             continue
-        wanted = wanted_by_id[id(arg)]
-        compiler._emit_expected_argument(arg, wanted)
-        held[id(arg)] = (compiler._hold_temp(wanted), wanted)
+        _hold_expected_arg(compiler, arg, wanted_by_id, held)
     for kw in node.keywords:
         if kw.arg is None:
             val = kw.value
-            if _is_empty_container(val):
-                continue
-            desc = compiler._expression(val)
-            held[id(val)] = (compiler._hold_temp(desc), desc)
+            if not _is_empty_container(val):
+                desc = compiler._expression(val)
+                held[id(val)] = (compiler._hold_temp(desc), desc)
             continue
-        wanted = wanted_by_id[id(kw.value)]
-        compiler._emit_expected_argument(kw.value, wanted)
-        held[id(kw.value)] = (compiler._hold_temp(wanted), wanted)
+        _hold_expected_arg(compiler, kw.value, wanted_by_id, held)
     return held
 
 

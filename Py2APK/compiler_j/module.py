@@ -222,75 +222,37 @@ def _rebind_signature_return(
 
 
 class _ModuleBaseMixin(_CompilerBase):
-    def _build_callable_signature(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-        *,
-        has_self: bool,
-        opcode: str,
-        owner: str,
-    ) -> _MethodSignature:
-        if has_self:
-            leading = (
-                node.args.posonlyargs[0]
-                if node.args.posonlyargs
-                else (node.args.args[0] if node.args.args else None)
-            )
-            if leading is None or leading.arg != "self":
-                raise self.error(node, "instance methods must begin with self")
-        regular, posonly_count, kwonly_count = regular_parameters(
-            node.args, has_self=has_self
+    def _require_self_param(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
+        leading = (
+            node.args.posonlyargs[0]
+            if node.args.posonlyargs
+            else (node.args.args[0] if node.args.args else None)
         )
-        promoted = promoted_list_params_of(node)
-        reg_params: list[str] = []
-        reg_names: list[str] = []
-        for argument in regular:
-            if argument.annotation is None:
-                raise self.error(
-                    argument, f"parameter {argument.arg!r} requires a type annotation"
-                )
-            ann = (
-                promote_list_annotation(argument.annotation)
-                if argument.arg in promoted
-                else argument.annotation
+        if leading is None or leading.arg != "self":
+            raise self.error(node, "instance methods must begin with self")
+
+    def _annotated_param_descriptor(
+        self, argument: ast.arg, *, promoted: bool = False
+    ) -> str:
+        if argument.annotation is None:
+            raise self.error(
+                argument, f"parameter {argument.arg!r} requires a type annotation"
             )
-            reg_params.append(self._annotation(ann))
-            reg_names.append(argument.arg)
-        params = list(reg_params)
-        names = list(reg_names)
-        vararg: tuple[str, str] | None = None
-        if node.args.vararg is not None:
-            if node.args.vararg.annotation is None:
-                raise self.error(
-                    node.args.vararg,
-                    f"parameter {node.args.vararg.arg!r} requires a type annotation",
-                )
-            elem = self._annotation(node.args.vararg.annotation)
-            vararg = (node.args.vararg.arg, elem)
-            params.append(_tuple_of(elem))
-            names.append(node.args.vararg.arg)
-        kwarg: tuple[str, str] | None = None
-        if node.args.kwarg is not None:
-            if node.args.kwarg.annotation is None:
-                raise self.error(
-                    node.args.kwarg,
-                    f"parameter {node.args.kwarg.arg!r} requires a type annotation",
-                )
-            val = self._annotation(node.args.kwarg.annotation)
-            kwarg = (node.args.kwarg.arg, val)
-            params.append(_map_type(_STRING, val))
-            names.append(node.args.kwarg.arg)
+        ann = (
+            promote_list_annotation(argument.annotation)
+            if promoted
+            else argument.annotation
+        )
+        return self._annotation(ann)
+
+    def _callable_return_descriptor(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, has_self: bool
+    ) -> str:
         if node.returns is None:
             kind_label = "methods" if has_self else "functions"
             raise self.error(node, f"{kind_label} require a return annotation")
-        defaults, default_fields = _parameter_defaults(
-            node,
-            dict(zip(reg_names, reg_params, strict=True)),
-            has_self=has_self,
-            owner=self.class_internal,
-            constants=getattr(self, "_module_constants", None),
-            allow_non_literal=True,
-        )
         ret_ann = (
             promote_list_annotation(node.returns)
             if has_promoted_list_return(node)
@@ -301,10 +263,51 @@ class _ModuleBaseMixin(_CompilerBase):
             if node.name == "__await__" and not _has_yield(node)
             else None
         )
-        ret_descriptor = (
-            _promise_type(self._annotation(awaited))
-            if awaited is not None
-            else self._annotation(ret_ann)
+        if awaited is not None:
+            return _promise_type(self._annotation(awaited))
+        return self._annotation(ret_ann)
+
+    def _build_callable_signature(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        *,
+        has_self: bool,
+        opcode: str,
+        owner: str,
+    ) -> _MethodSignature:
+        if has_self:
+            self._require_self_param(node)
+        regular, posonly_count, kwonly_count = regular_parameters(
+            node.args, has_self=has_self
+        )
+        promoted = promoted_list_params_of(node)
+        reg_params = [
+            self._annotated_param_descriptor(arg, promoted=arg.arg in promoted)
+            for arg in regular
+        ]
+        reg_names = [arg.arg for arg in regular]
+        params = list(reg_params)
+        names = list(reg_names)
+        vararg: tuple[str, str] | None = None
+        if node.args.vararg is not None:
+            elem = self._annotated_param_descriptor(node.args.vararg)
+            vararg = (node.args.vararg.arg, elem)
+            params.append(_tuple_of(elem))
+            names.append(node.args.vararg.arg)
+        kwarg: tuple[str, str] | None = None
+        if node.args.kwarg is not None:
+            val = self._annotated_param_descriptor(node.args.kwarg)
+            kwarg = (node.args.kwarg.arg, val)
+            params.append(_map_type(_STRING, val))
+            names.append(node.args.kwarg.arg)
+        ret_descriptor = self._callable_return_descriptor(node, has_self=has_self)
+        defaults, default_fields = _parameter_defaults(
+            node,
+            dict(zip(reg_names, reg_params, strict=True)),
+            has_self=has_self,
+            owner=self.class_internal,
+            constants=getattr(self, "_module_constants", None),
+            allow_non_literal=True,
         )
         return _MethodSignature(
             tuple(params),
@@ -1635,7 +1638,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.super_internal = base
         return []
 
-    def _compile_class(self, node: ast.ClassDef) -> None:
+    def _validate_class_header(self, node: ast.ClassDef) -> bool:
         is_dataclass = _is_dataclass_def(node, self.imports)
         if node.keywords or (node.decorator_list and not is_dataclass):
             raise self.error(
@@ -1643,48 +1646,68 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             )
         if is_dataclass and node.bases:
             raise self.error(node, "dataclass inheritance is unsupported")
-        self._begin_type()
-        self.class_name = node.name
-        self.class_internal = "/".join(filter(None, (self.package, node.name)))
+        return is_dataclass
 
-        interfaces = self._bind_base(node)
+    def _collect_class_ann_assign(
+        self,
+        item: ast.AnnAssign,
+        *,
+        is_dataclass: bool,
+        constants: list[tuple[str, str, ast.expr, bool]],
+        dc_defaults: dict[str, ast.Constant],
+        seen_default: bool,
+    ) -> bool:
+        if not isinstance(item.target, ast.Name):
+            raise self.error(item, "fields must be uninitialized annotated names")
+        if is_dataclass:
+            return self._record_dataclass_field(item, dc_defaults, seen_default)
+        if item.value is not None:
+            kind = self._annotation(item.annotation)
+            constants.append((item.target.id, kind, item.value, True))
+            return seen_default
+        self._declare_field(item, item.target.id)
+        return seen_default
+
+    def _register_class_function(
+        self,
+        item: ast.FunctionDef | ast.AsyncFunctionDef,
+        constants: list[tuple[str, str, ast.expr, bool]],
+    ) -> None:
+        signature = self._class_member_signature(item)
+        constants.extend(_default_clinit_entries(signature))
+        if item.name == "__init__":
+            return
+        is_setter = method_kind(item) == "setter"
+        if is_setter and (len(signature.parameters) != 1 or signature.result != "V"):
+            raise self.error(
+                item, "a property setter takes one value and returns None"
+            )
+        key = f"$set${item.name}" if is_setter else item.name
+        self.methods[key] = signature
+
+    def _collect_class_members(
+        self, node: ast.ClassDef, *, is_dataclass: bool
+    ) -> tuple[
+        list[ast.FunctionDef | ast.AsyncFunctionDef],
+        list[tuple[str, str, ast.expr, bool]],
+        dict[str, ast.Constant],
+    ]:
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         constants: list[tuple[str, str, ast.expr, bool]] = []
         dc_defaults: dict[str, ast.Constant] = {}
         seen_default = False
         for item in node.body:
             if isinstance(item, ast.AnnAssign):
-                if not isinstance(item.target, ast.Name):
-                    raise self.error(
-                        item, "fields must be uninitialized annotated names"
-                    )
-                if not is_dataclass and item.value is not None:
-                    kind = self._annotation(item.annotation)
-                    constants.append((item.target.id, kind, item.value, True))
-                    continue
-                if not is_dataclass:
-                    self._declare_field(item, item.target.id)
-                    continue
-                seen_default = self._record_dataclass_field(
-                    item, dc_defaults, seen_default
+                seen_default = self._collect_class_ann_assign(
+                    item,
+                    is_dataclass=is_dataclass,
+                    constants=constants,
+                    dc_defaults=dc_defaults,
+                    seen_default=seen_default,
                 )
             elif isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
                 functions.append(item)
-                signature = self._class_member_signature(item)
-                constants.extend(_default_clinit_entries(signature))
-                if item.name != "__init__":
-                    key = (
-                        f"$set${item.name}"
-                        if method_kind(item) == "setter"
-                        else item.name
-                    )
-                    if method_kind(item) == "setter" and (
-                        len(signature.parameters) != 1 or signature.result != "V"
-                    ):
-                        raise self.error(
-                            item, "a property setter takes one value and returns None"
-                        )
-                    self.methods[key] = signature
+                self._register_class_function(item, constants)
             elif isinstance(item, ast.Pass) or (
                 isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)
             ):
@@ -1693,10 +1716,9 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 raise self.error(
                     item, f"unsupported class member {type(item).__name__}"
                 )
+        return functions, constants, dc_defaults
 
-        self._add_implicit_async_interfaces(interfaces)
-        if self._has_own_order():
-            interfaces.append("py2apk/Ordered")
+    def _emit_class_header_and_fields(self, interfaces: list[str]) -> None:
         self._emit_type_header()
         for interface in interfaces:
             self.lines.append(f".implements {interface}")
@@ -1707,6 +1729,22 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.lines.append(f".field public {json.dumps(name)} {descriptor}")
         if self.fields:
             self.lines.append("")
+
+    def _compile_class(self, node: ast.ClassDef) -> None:
+        is_dataclass = self._validate_class_header(node)
+        self._begin_type()
+        self.class_name = node.name
+        self.class_internal = "/".join(filter(None, (self.package, node.name)))
+
+        interfaces = self._bind_base(node)
+        functions, constants, dc_defaults = self._collect_class_members(
+            node, is_dataclass=is_dataclass
+        )
+
+        self._add_implicit_async_interfaces(interfaces)
+        if self._has_own_order():
+            interfaces.append("py2apk/Ordered")
+        self._emit_class_header_and_fields(interfaces)
         warm = any(
             isinstance(f, ast.AsyncFunctionDef) for f in functions
         ) and not _in_stdlib(self.source)
