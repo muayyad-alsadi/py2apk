@@ -9,8 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from _compile_helpers import _compiled_with_stdlib
-from test_print_call_and_bytes_text import _find_jvm_tools
+from _compile_helpers import _compiled_with_stdlib, _find_jvm_tools
 from test_templates_compile import create_template
 
 from Py2APK.cli_compile import compile_project

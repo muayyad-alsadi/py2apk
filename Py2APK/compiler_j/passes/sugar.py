@@ -7,7 +7,7 @@ import copy
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from Py2APK.compiler_j.passes import Ctx
+    from Py2APK.compiler_j.passes.registry import Ctx
 
 
 class _InlineParams(ast.NodeTransformer):

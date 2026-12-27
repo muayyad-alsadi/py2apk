@@ -19,7 +19,7 @@ from Py2APK.compiler_j.passes.closures import (
 from Py2APK.compiler_j.passes.facts import eager_call_lambda
 
 if TYPE_CHECKING:
-    from Py2APK.compiler_j.passes import Ctx
+    from Py2APK.compiler_j.passes.registry import Ctx
 
 _MATH_VALUES = {
     "math.pi": math.pi,

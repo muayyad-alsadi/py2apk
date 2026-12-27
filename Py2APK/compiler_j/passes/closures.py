@@ -20,7 +20,7 @@ from Py2APK.compiler_j.passes.facts import is_eager_call
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from Py2APK.compiler_j.passes import Ctx
+    from Py2APK.compiler_j.passes.registry import Ctx
 
 _FUSED_GENEXPR_FUNCS = frozenset({"sorted", "sum", "any", "all", "min", "max"})
 _FUSED_GENEXPR_CONTAINERS = frozenset({"list", "tuple", "set", "reversed"})

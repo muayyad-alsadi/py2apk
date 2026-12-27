@@ -12,9 +12,9 @@ from unittest import mock
 from _compile_helpers import (
     _compile_and_assemble,
     _compiled_with_stdlib,
+    _find_jvm_tools,
     _run_verified_class,
 )
-from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_compile import _needs_runtime
 from Py2APK.compiler_j import JasminCompilerError

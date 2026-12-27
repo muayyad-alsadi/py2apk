@@ -15,8 +15,8 @@ from _compile_helpers import (
     _compiled_outputs,
     _compiled_with_stdlib,
     _compiled_with_stdlib_outputs,
+    _find_jvm_tools,
 )
-from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_build import _jar_directories, _single_jar
 from Py2APK.cli_compile import _imported_modules

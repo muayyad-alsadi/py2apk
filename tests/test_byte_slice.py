@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from _compile_helpers import _alias_catalog, _compiled_class
+from _compile_helpers import _alias_catalog, _compiled_class, _find_jvm_tools
 
 from Py2APK.cli_compile import _copy_cached
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j
@@ -125,14 +124,10 @@ class ByteSliceTests(unittest.TestCase):
                 self.assertIn(expected, str(raised.exception))
 
     def test_jvm_round_trip_bytes_slice(self) -> None:
-        cache_root = Path.home() / ".cache/py2apk"
-        jasmin_jar = (
-            next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
-        )
-        javac_bin = shutil.which("javac")
-        java_bin = shutil.which("java")
-        if jasmin_jar is None or javac_bin is None or java_bin is None:
+        tools = _find_jvm_tools()
+        if tools is None:
             self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
 
         source_text = "\n".join(
             (

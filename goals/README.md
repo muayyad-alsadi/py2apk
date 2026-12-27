@@ -28,7 +28,8 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 33
-- 🟡 **Ready to Execute (Pending)**: 2 (1 independent ⚡, 1 unblocked 🔗)
+- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
+- 🔵 **In Progress (Claimed)**: 1
 - ⛔ **Blocked on Prerequisites**: 1
 - 🟢 **Implemented**: 30 (0 verified 📜, 30 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 31 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
@@ -36,11 +37,18 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ---
 
+## 🔵 In Progress (Claimed Goals)
+
+| Goal Package | Tier | Mode | Agent | Status & Note | Started |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| [`refactor-zero-cycles`](refactor-zero-cycles/goal.md) | `🗺️ Roadmap` | `⚡ Indep` | `@agent` | in progress | 2026-12-27 10:02Z |
+
+---
+
 ## 🟡 Ready to Execute (Pending Goals)
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`refactor-zero-cycles`](refactor-zero-cycles/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⚡ Independent (#27)` | - | Eliminate dependency cycles in compiler passes and test helpers — Stabilize nondeterministic Jasmin output on HEAD, break the 8-file `TYPE_CHECKIN... | `/goal goals/refactor-zero-cycles/goal.md` |
 | [`async-nio`](async-nio/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#26)` | Deps met: async-suspend, aiohttp-client | Non-blocking network with one `select` thread — Use `java.nio.channels.Selector` for the network. One daemon `select` thread wai... | `/goal goals/async-nio/goal.md` |
 | [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#28)` | Prereqs: refactor-zero-cycles | Deepen compiler and stdlib hotspots and extract list promotion — Split peak complexity functions in `calls.py`, `module.py`, and `stdlib/py2apk.p... | `/goal goals/refactor-compiler-hotspots/goal.md` |
 

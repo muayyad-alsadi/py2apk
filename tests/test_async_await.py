@@ -15,9 +15,9 @@ from _compile_helpers import (
     _compiled_host_output,
     _compiled_project_outputs,
     _compiled_with_stdlib_outputs,
+    _find_jvm_tools,
     _run_verified_class,
 )
-from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.compiler_j import JasminCompilerError
 

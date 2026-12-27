@@ -15,8 +15,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from _compile_helpers import _compiled_with_stdlib
-from test_print_call_and_bytes_text import _find_jvm_tools
+from _compile_helpers import _compiled_with_stdlib, _find_jvm_tools
 from test_templates_compile import create_template
 
 from Py2APK.cli_compile import compile_project
@@ -107,6 +106,8 @@ class PythonicTypeTests(unittest.TestCase):
                 _ = _compiled_with_stdlib(source)
             self.assertIn(message, str(raised.exception))
 
+
+class SequenceOrderingDeterminismTests(unittest.TestCase):
     def test_sequence_ordering_wanted_items_deterministic(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "app"

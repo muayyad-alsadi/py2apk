@@ -10,7 +10,7 @@ from Py2APK.compiler_j.generic import _is_empty_container
 from Py2APK.compiler_j.types import _list_origin
 
 if TYPE_CHECKING:
-    from Py2APK.compiler_j.passes import Ctx
+    from Py2APK.compiler_j.passes.registry import Ctx
 
 _FACTS_ATTR = "_py2apk_function_facts"
 _FIELD_LIST_ATTR = "_py2apk_field_list"

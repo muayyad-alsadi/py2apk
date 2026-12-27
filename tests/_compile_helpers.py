@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -259,8 +260,6 @@ def _run_jvm_case(
     timeout: int = 20,
 ) -> None:
     """Run ``Main.py``, or a project given as a dict of paths and sources."""
-    from test_print_call_and_bytes_text import _find_jvm_tools
-
     tools = _find_jvm_tools()
     if tools is None:
         test.skipTest("jasmin or JDK not available")
@@ -271,6 +270,18 @@ def _run_jvm_case(
         result = _run_verified_class(java_bin, classes, "Main", timeout=timeout)
         test.assertEqual(result.stderr, "")
         test.assertEqual(result.stdout.splitlines(), expected)
+
+
+def _find_jvm_tools() -> tuple[Path, str, str] | None:
+    cache_root = Path.home() / ".cache/py2apk"
+    jasmin_jar = (
+        next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
+    )
+    javac_bin = shutil.which("javac")
+    java_bin = shutil.which("java")
+    if jasmin_jar is None or javac_bin is None or java_bin is None:
+        return None
+    return jasmin_jar, javac_bin, java_bin
 
 
 def _compiled_indexed(source_text: str) -> str:

@@ -21,7 +21,6 @@ stdlib-only cycle regression test (`tests/test_import_cycles.py`) to enforce
 ## Files to Touch
 - Py2APK/compiler_j/passes/__init__.py
 - Py2APK/compiler_j/passes/registry.py
-- Py2APK/compiler_j/passes/call_forms.py
 - Py2APK/compiler_j/call_forms.py
 - Py2APK/compiler_j/passes/await_suspend.py
 - Py2APK/compiler_j/passes/calls.py

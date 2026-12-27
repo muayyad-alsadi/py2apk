@@ -821,6 +821,7 @@
         </div>
         <p><strong>Problem:</strong> <code>passes/__init__.py</code> defines <code>Ctx</code> and <code>register_processor</code> while also importing every pass module at import time, creating an 8-file production dependency cycle (cost 64) and 6 stability-rule violations.</p>
         <p><strong>Solution:</strong> Extract <code>Ctx</code>, <code>Processor</code>, and <code>register_processor</code> into a leaf <code>Py2APK/compiler_j/passes/registry.py</code> module so passes depend only downward on <code>registry.py</code> and <code>__init__.py</code> stays a clean entry seam.</p>
+        <p><strong>Status:</strong> <strong>Done</strong> (<code>goals/refactor-zero-cycles/goal.md</code>). Extracted <code>Py2APK/compiler_j/passes/registry.py</code>, moved <code>Py2APK/compiler_j/call_forms.py</code>, consolidated <code>_find_jvm_tools</code> into <code>tests/_compile_helpers.py</code>, and added <code>tests/test_import_cycles.py</code> (0 dependency cycles in <code>ripwire . --report</code>).</p>
         <ul>
           <li>Eliminates 100% of production dependency cycles (64 of 68 total repo cycle cost) in one mechanical change.</li>
           <li>Improves module locality and removes import-order fragility when adding new AST passes.</li>

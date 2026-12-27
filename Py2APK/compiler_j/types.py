@@ -9,6 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
+from Py2APK.compiler_j.call_forms import (
+    fold_constant_expr,
+    parameter_default_pairs,
+)
 from Py2APK.compiler_j.generic import (
     _HASH_SET,
     _LINKED_HASH_MAP,
@@ -387,11 +391,6 @@ def _parameter_defaults(
     tuple-typed parameters, and optionally records non-literal defaults as
     ``_DefaultField`` entries for ``<clinit>`` emission.
     """
-    from Py2APK.compiler_j.passes.call_forms import (
-        fold_constant_expr,
-        parameter_default_pairs,
-    )
-
     pairs, self_default = parameter_default_pairs(
         function.args, has_self=has_self
     )
@@ -497,8 +496,6 @@ def _module_constant_literal(
     descriptor: str,
     constants: Mapping[str, object] | None = None,
 ) -> ast.expr | None:
-    from Py2APK.compiler_j.passes.call_forms import fold_constant_expr
-
     folded = fold_constant_expr(value, constants)
     if folded is not None:
         value = folded

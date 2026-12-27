@@ -12,6 +12,7 @@ from _compile_helpers import (
     _compiled_named,
     _compiled_outputs,
     _compiled_with_stdlib,
+    _find_jvm_tools,
 )
 
 from Py2APK.cli_compile import compile_project
@@ -903,15 +904,12 @@ class JsonValuesLoweringTests(unittest.TestCase):
 
     def _drive(self, outputs: dict[str, str], *steps: str) -> list[str]:
         """Run the Java ``steps`` with the compiled classes, and return the lines."""
-        import shutil
         import subprocess
 
-        cache_root = Path.home() / ".cache/py2apk"
-        jasmin_jar = next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
-        javac_bin = shutil.which("javac")
-        java_bin = shutil.which("java")
-        if jasmin_jar is None or javac_bin is None or java_bin is None:
+        tools = _find_jvm_tools()
+        if tools is None:
             self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             shim_dir = root / "org" / "json"
@@ -1285,17 +1283,12 @@ class ModuleConstantsTests(unittest.TestCase):
                 self.assertIn(expected, buffer.getvalue())
 
     def test_jvm_round_trip_module_constants(self) -> None:
-        import shutil
         import subprocess
 
-        cache_root = Path.home() / ".cache/py2apk"
-        jasmin_jar = (
-            next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
-        )
-        javac_bin = shutil.which("javac")
-        java_bin = shutil.which("java")
-        if jasmin_jar is None or javac_bin is None or java_bin is None:
+        tools = _find_jvm_tools()
+        if tools is None:
             self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             src = root / "src"
@@ -1658,7 +1651,6 @@ class SocketLoweringTests(unittest.TestCase):
         import subprocess
 
         from _compile_helpers import _compile_and_assemble, _run_verified_class
-        from test_print_call_and_bytes_text import _find_jvm_tools
 
         tools = _find_jvm_tools()
         if tools is None:

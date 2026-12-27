@@ -19,7 +19,7 @@ from Py2APK.compiler_j.types import (
 )
 
 if TYPE_CHECKING:
-    from Py2APK.compiler_j.passes import Ctx
+    from Py2APK.compiler_j.passes.registry import Ctx
 
 _FIELD_SPLIT: Callable[[str], tuple[str | int, Iterator[tuple[bool, str | int]]]] = (
     importlib.import_module("_string").formatter_field_name_split

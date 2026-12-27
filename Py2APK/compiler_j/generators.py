@@ -7,8 +7,8 @@ import json
 from collections.abc import Callable
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
+from Py2APK.compiler_j.call_forms import all_parameters
 from Py2APK.compiler_j.infer import _own_nodes
-from Py2APK.compiler_j.passes.call_forms import all_parameters
 from Py2APK.compiler_j.types import (
     _JAVA_ITERATOR,
     _UNBOX_METHODS,

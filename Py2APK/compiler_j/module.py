@@ -11,6 +11,11 @@ from collections import deque
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
+from Py2APK.compiler_j.call_forms import (
+    all_parameters,
+    collect_module_constants,
+    regular_parameters,
+)
 from Py2APK.compiler_j.comprehensions import _Run
 from Py2APK.compiler_j.generators import (
     _async_iterator_slice,
@@ -43,11 +48,6 @@ from Py2APK.compiler_j.infer import (
     method_kind,
     promote_list_annotation,
     promoted_list_params_of,
-)
-from Py2APK.compiler_j.passes.call_forms import (
-    all_parameters,
-    collect_module_constants,
-    regular_parameters,
 )
 from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.runtime import RUNTIME_METHODS

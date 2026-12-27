@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import math
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -12,9 +11,9 @@ from pathlib import Path
 from _compile_helpers import (
     _alias_catalog,
     _compiled_class,
+    _find_jvm_tools,
 )
 from test_cli_compile_arithmetic import _method
-from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_compile import compile_project
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j
@@ -740,14 +739,10 @@ class FormatSpecCompileTests(unittest.TestCase):
 
 class FormatSpecJvmRoundTripTests(unittest.TestCase):
     def test_jvm_round_trip_matches_cpython_and_root_locale(self) -> None:
-        cache_dir = Path.home() / ".cache/py2apk"
-        jasmin_jar = (
-            next(cache_dir.rglob("jasmin*.jar"), None) if cache_dir.is_dir() else None
-        )
-        javac_bin = shutil.which("javac")
-        java_bin = shutil.which("java")
-        if jasmin_jar is None or javac_bin is None or java_bin is None:
+        tools = _find_jvm_tools()
+        if tools is None:
             self.skipTest("jasmin or JDK not available")
+        jasmin_jar, javac_bin, java_bin = tools
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

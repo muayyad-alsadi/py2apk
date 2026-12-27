@@ -13,6 +13,7 @@ from pathlib import Path
 
 from _compile_helpers import (
     _alias_catalog,
+    _find_jvm_tools,
     _run_verified_class,
 )
 
@@ -947,8 +948,6 @@ class SuperInitImplicitAndStubTests(unittest.TestCase):
 
 class SuperInitJvmRoundTripTests(unittest.TestCase):
     def test_jvm_exception_subclass_and_error_round_trip(self) -> None:
-        from test_print_call_and_bytes_text import _find_jvm_tools
-
         tools = _find_jvm_tools()
         if tools is None:
             self.skipTest("jasmin or JDK not available")

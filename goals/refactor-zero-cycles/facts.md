@@ -60,6 +60,5 @@ analysis, verified at commit `0ac31a1`.
 - Zero Jasmin diffs (`PYTHONHASHSEED=0 just jasmin-diff`) across Phases 1–3.
 
 ## Git Pin Points
-
 - goal created: `ee0452b`
-- goal plan refined: `0ac31a1`
+- goal claimed: `c972b88`

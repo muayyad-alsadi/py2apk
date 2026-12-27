@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +8,7 @@ from pathlib import Path
 from _compile_helpers import (
     _alias_catalog,
     _compiled_class,
+    _find_jvm_tools,
 )
 
 from Py2APK.cli_compile import compile_project
@@ -262,18 +262,6 @@ class PrintCallTests(unittest.TestCase):
             lines,
             ["", "hi", "42", "True", "1.5", "None", "n: 7 ok", "JVM_PRINT_BYTES_OK"],
         )
-
-
-def _find_jvm_tools() -> tuple[Path, str, str] | None:
-    cache_root = Path.home() / ".cache/py2apk"
-    jasmin_jar = (
-        next(cache_root.rglob("jasmin*.jar"), None) if cache_root.is_dir() else None
-    )
-    javac_bin = shutil.which("javac")
-    java_bin = shutil.which("java")
-    if jasmin_jar is None or javac_bin is None or java_bin is None:
-        return None
-    return jasmin_jar, javac_bin, java_bin
 
 
 def _assemble_and_run_driver(

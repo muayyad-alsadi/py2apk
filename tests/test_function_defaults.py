@@ -12,9 +12,9 @@ from _compile_helpers import (
     _alias_catalog,
     _assert_rejected_compile_cases,
     _compiled_with_stdlib_outputs,
+    _find_jvm_tools,
     _run_verified_class,
 )
-from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.cli_compile import compile_project
 from Py2APK.compiler_j import JasminCompilerError, compile_py2j, index_project_types

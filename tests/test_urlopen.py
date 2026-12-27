@@ -12,8 +12,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from _compile_helpers import _alias_catalog, _compiled_with_stdlib
-from test_print_call_and_bytes_text import _find_jvm_tools
+from _compile_helpers import _alias_catalog, _compiled_with_stdlib, _find_jvm_tools
 
 from Py2APK.cli_compile import compile_project
 from Py2APK.compiler_j import JasminCompilerError

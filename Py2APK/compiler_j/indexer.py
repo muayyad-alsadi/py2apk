@@ -8,6 +8,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from Py2APK.compiler_j.call_forms import (
+    collect_module_constants,
+    normalize_signatures,
+    regular_parameters,
+)
 from Py2APK.compiler_j.generators import (
     _async_iterator_slice,
     _context_manager_type,
@@ -31,11 +36,6 @@ from Py2APK.compiler_j.infer import (
     method_kind,
     promote_list_annotation,
     promoted_list_params_of,
-)
-from Py2APK.compiler_j.passes.call_forms import (
-    collect_module_constants,
-    normalize_signatures,
-    regular_parameters,
 )
 from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,

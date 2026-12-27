@@ -686,6 +686,8 @@ async def f(a: int, b: int) -> int:
         twice = run_pass2(lowered)
         self.assertEqual(ast.dump(lowered), ast.dump(twice))
 
+
+class RegistryAndDeterminismTests(unittest.TestCase):
     def test_select_boxed_vars_deterministic_across_hash_seeds(self) -> None:
         src = (
             "def outer(n: int) -> int:\n"
@@ -724,6 +726,29 @@ async def f(a: int, b: int) -> int:
             dumps.append(done.stdout)
         for dump in dumps[1:]:
             self.assertEqual(dumps[0], dump)
+
+    def test_registry_leaf_reexports_and_has_no_sibling_imports(self) -> None:
+        from Py2APK.compiler_j import passes
+        from Py2APK.compiler_j.passes import registry
+
+        self.assertIs(passes.Ctx, registry.Ctx)
+        self.assertIs(passes.register_processor, registry.register_processor)
+        reg_path = Path(registry.__file__)
+        tree = ast.parse(reg_path.read_text(encoding="utf-8"), filename=str(reg_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertFalse(
+                        alias.name.startswith("Py2APK.compiler_j.passes"),
+                        f"registry.py imports sibling: {alias.name}",
+                    )
+            elif isinstance(node, ast.ImportFrom):
+                self.assertEqual(node.level, 0, "registry.py uses relative import")
+                mod = node.module or ""
+                self.assertFalse(
+                    mod.startswith("Py2APK.compiler_j.passes"),
+                    f"registry.py imports from sibling: {mod}",
+                )
 
 
 if __name__ == "__main__":

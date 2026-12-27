@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from Py2APK.compiler_j.types import _ExcArg, _ExitTrue
 
 if TYPE_CHECKING:
-    from Py2APK.compiler_j.passes import Ctx
+    from Py2APK.compiler_j.passes.registry import Ctx
 
 
 def _call_name(name: str, *arguments: ast.expr) -> ast.Call:

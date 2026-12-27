@@ -31,7 +31,7 @@ from Py2APK.compiler_j.passes.closures import (
 from Py2APK.compiler_j.types import _ExitTrue, _Suspend
 
 if TYPE_CHECKING:
-    from Py2APK.compiler_j.passes import Ctx
+    from Py2APK.compiler_j.passes.registry import Ctx
 
 _T = TypeVar("_T", bound=ast.AST)
 _FnNode = ast.FunctionDef | ast.AsyncFunctionDef

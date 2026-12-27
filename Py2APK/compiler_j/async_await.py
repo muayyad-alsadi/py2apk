@@ -9,6 +9,10 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
+from Py2APK.compiler_j.call_forms import (
+    all_parameters,
+    regular_parameters,
+)
 from Py2APK.compiler_j.comprehensions import _is_call_to, _listed, _Run
 from Py2APK.compiler_j.generators import _has_yield
 from Py2APK.compiler_j.generic import (
@@ -16,10 +20,6 @@ from Py2APK.compiler_j.generic import (
     _items_of,
     _mixed_list,
     _tuple_items,
-)
-from Py2APK.compiler_j.passes.call_forms import (
-    all_parameters,
-    regular_parameters,
 )
 from Py2APK.compiler_j.types import (
     _ARRAY_LIST,

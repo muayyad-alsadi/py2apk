@@ -8,9 +8,9 @@ from _compile_helpers import (
     _assemble_project,
     _compile_files,
     _compiled_class,
+    _find_jvm_tools,
     _run_verified_class,
 )
-from test_print_call_and_bytes_text import _find_jvm_tools
 
 from Py2APK.compiler_j import JasminCompilerError
 

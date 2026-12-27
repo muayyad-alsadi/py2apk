@@ -1,0 +1,8 @@
+{
+  "goal_slug": "refactor-zero-cycles",
+  "patch_id": "27deb2f1689e8e6f295ed0d21ee0d5ff4d8bbfbb",
+  "base_ref": "main",
+  "merge_base": "7afcef9c6fed6c4d41ce193e4e8d389e305d66f1",
+  "recorded_at": "2026-12-27T10:15:25.596451148Z",
+  "certified_by": "gate-clean"
+}

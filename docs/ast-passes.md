@@ -9,9 +9,12 @@ Jasmin writer runs.
 | 2 | `run_pass2` | Runs one children-first walk over the tree, applies registered processors, and appends queued top-level items. |
 
 `lower` in `Py2APK/compiler_j/passes/__init__.py` runs
-`normalize_signatures` (`Py2APK/compiler_j/passes/call_forms.py`), Pass 1,
+`normalize_signatures` (`Py2APK/compiler_j/call_forms.py`), Pass 1,
 and then Pass 2. `compile_py2j` calls `lower`. `_read_tree` in the
 indexer also calls `normalize_signatures` before `infer_types`.
+`Ctx`, `Processor`, and `register_processor` live in the leaf module
+`Py2APK/compiler_j/passes/registry.py` and are re-exported from
+`Py2APK/compiler_j/passes/__init__.py`.
 
 ## How a processor works
 
@@ -164,7 +167,7 @@ arguments are repeated, out of order, or unused.
 1. Put the predicate and lowering function in the right module under
    `Py2APK/compiler_j/passes/` (`calls.py`, `closures.py`, `facts.py`,
    `statements.py`, `sugar.py`, or `text_formats.py`), importing `Ctx`
-   under `if TYPE_CHECKING:`.
+   from `Py2APK.compiler_j.passes.registry` under `if TYPE_CHECKING:`.
 2. Register the processor in `Py2APK/compiler_j/passes/__init__.py` in
    the exact order it should run relative to other processors (always
    before `function_facts`, which must remain last).
