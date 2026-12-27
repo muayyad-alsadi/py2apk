@@ -19,10 +19,11 @@ from Py2APK.cli_fetch_platform import min_sdk
 from Py2APK.compiler_j import (
     JasminCompilerError,
     LocalType,
+    ast_util,
     compile_py2j,
     index_project_types,
+    list_promotion,
 )
-from Py2APK.compiler_j.infer import function_list_param_facts, method_kind
 from Py2APK.compiler_j.types import Target
 from Py2APK.jar_index import JarCatalog, missing_jar
 from Py2APK.module_resolve import resolve_module, stdlib_root
@@ -344,7 +345,7 @@ def _function_interface(
         isinstance(child, (ast.Yield, ast.YieldFrom))
         for child in _walk_own_body(node.body)
     )
-    promoted, forwards, returns_param = function_list_param_facts(
+    promoted, forwards, returns_param = list_promotion.function_list_param_facts(
         node, has_self=has_self
     )
     entry: dict[str, object] = {
@@ -371,7 +372,7 @@ def _class_interface(node: ast.ClassDef) -> dict[str, object]:
                 _function_interface(
                     item,
                     is_init=item.name == "__init__",
-                    has_self=method_kind(item) != "staticmethod",
+                    has_self=ast_util.method_kind(item) != "staticmethod",
                 )
             )
         elif isinstance(item, ast.ClassDef):

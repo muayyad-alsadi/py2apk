@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import Py2APK.compiler_j.ast_util
+import Py2APK.compiler_j.list_promotion
 from Py2APK.compiler_j.call_forms import (
     collect_module_constants,
     normalize_signatures,
@@ -28,15 +30,7 @@ from Py2APK.compiler_j.generic import (
     _tuple_of,
     _Typed,
 )
-from Py2APK.compiler_j.infer import (
-    InferredField,
-    compute_promoted_list_params,
-    has_promoted_list_return,
-    infer_types,
-    method_kind,
-    promote_list_annotation,
-    promoted_list_params_of,
-)
+from Py2APK.compiler_j.infer import InferredField, infer_types
 from Py2APK.compiler_j.types import (
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
@@ -107,7 +101,7 @@ def index_project_types(
         (item.module_internal, item.tree, item.imports, item.class_package)
         for item in parsed
     ]
-    compute_promoted_list_params(modules, catalog=catalog)
+    Py2APK.compiler_j.list_promotion.compute_promoted_list_params(modules, catalog=catalog)
     for item in parsed:
         with _errors_of(item.source):
             _index_parsed_source(item, found)
@@ -314,7 +308,7 @@ def _index_callable_params(
         imports,
         internal,
         class_name,
-        promoted=promoted_list_params_of(item),
+        promoted=Py2APK.compiler_j.list_promotion.promoted_list_params_of(item),
     )
     params = list(reg_params)
     names = list(reg_names)
@@ -584,7 +578,7 @@ def _index_class_member(state: _ClassIndex, item: ast.AST) -> None:
         return
     if not isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef):
         return
-    kind = method_kind(item)
+    kind = Py2APK.compiler_j.ast_util.method_kind(item)
     static = kind == "staticmethod"
     if kind == "property":
         state.properties.add(item.name)
@@ -667,7 +661,7 @@ def _index_class_function(
         item, result, state.generators, state.internal, state.serial
     )
     _record_indexed_promise(state.promises, item.name, result)
-    kind = method_kind(item)
+    kind = Py2APK.compiler_j.ast_util.method_kind(item)
     static = kind == "staticmethod"
     key = f"$set${item.name}" if kind == "setter" else item.name
     state.methods[key] = _indexed_signature(
@@ -772,8 +766,8 @@ def _callable_result(
                 _type_from_expr(awaited, imports, internal, class_name)
             )
     returns = (
-        promote_list_annotation(item.returns)
-        if item.returns is not None and has_promoted_list_return(item)
+        Py2APK.compiler_j.list_promotion.promote_list_annotation(item.returns)
+        if item.returns is not None and Py2APK.compiler_j.list_promotion.has_promoted_list_return(item)
         else item.returns
     )
     result = (
@@ -802,7 +796,7 @@ def _annotated_parameters(
     ]
     parameters = tuple(
         _type_from_expr(
-            promote_list_annotation(ann) if name in promoted else ann,
+            Py2APK.compiler_j.list_promotion.promote_list_annotation(ann) if name in promoted else ann,
             imports,
             internal,
             class_name,

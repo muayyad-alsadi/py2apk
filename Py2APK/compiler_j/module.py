@@ -10,6 +10,8 @@ import warnings
 from collections import deque
 from typing import TYPE_CHECKING, Any, ClassVar
 
+import Py2APK.compiler_j.ast_util
+import Py2APK.compiler_j.list_promotion
 from Py2APK.compiler_j.base import _BodyScanState, _CompilerBase
 from Py2APK.compiler_j.call_forms import (
     all_parameters,
@@ -41,14 +43,7 @@ from Py2APK.compiler_j.indexer import (
     _index_class,
     _indexed_module_name,
 )
-from Py2APK.compiler_j.infer import (
-    InferredField,
-    compute_promoted_list_params,
-    has_promoted_list_return,
-    method_kind,
-    promote_list_annotation,
-    promoted_list_params_of,
-)
+from Py2APK.compiler_j.infer import InferredField
 from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.runtime import RUNTIME_METHODS
 from Py2APK.compiler_j.types import (
@@ -241,7 +236,7 @@ class _ModuleBaseMixin(_CompilerBase):
                 argument, f"parameter {argument.arg!r} requires a type annotation"
             )
         ann = (
-            promote_list_annotation(argument.annotation)
+            Py2APK.compiler_j.list_promotion.promote_list_annotation(argument.annotation)
             if promoted
             else argument.annotation
         )
@@ -254,8 +249,8 @@ class _ModuleBaseMixin(_CompilerBase):
             kind_label = "methods" if has_self else "functions"
             raise self.error(node, f"{kind_label} require a return annotation")
         ret_ann = (
-            promote_list_annotation(node.returns)
-            if has_promoted_list_return(node)
+            Py2APK.compiler_j.list_promotion.promote_list_annotation(node.returns)
+            if Py2APK.compiler_j.list_promotion.has_promoted_list_return(node)
             else node.returns
         )
         awaited = (
@@ -280,7 +275,7 @@ class _ModuleBaseMixin(_CompilerBase):
         regular, posonly_count, kwonly_count = regular_parameters(
             node.args, has_self=has_self
         )
-        promoted = promoted_list_params_of(node)
+        promoted = Py2APK.compiler_j.list_promotion.promoted_list_params_of(node)
         reg_params = [
             self._annotated_param_descriptor(arg, promoted=arg.arg in promoted)
             for arg in regular
@@ -326,7 +321,7 @@ class _ModuleBaseMixin(_CompilerBase):
     def _method_signature(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
     ) -> _MethodSignature:
-        kind = method_kind(node)
+        kind = Py2APK.compiler_j.ast_util.method_kind(node)
         if (
             node.decorator_list
             and not kind
@@ -1106,7 +1101,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             if self.source.name == "__init__.py"
             else self.source.stem
         )
-        compute_promoted_list_params(
+        Py2APK.compiler_j.list_promotion.compute_promoted_list_params(
             self.tree,
             project=self.project,
             catalog=self.catalog,
@@ -1677,7 +1672,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         constants.extend(_default_clinit_entries(signature))
         if item.name == "__init__":
             return
-        is_setter = method_kind(item) == "setter"
+        is_setter = Py2APK.compiler_j.ast_util.method_kind(item) == "setter"
         if is_setter and (len(signature.parameters) != 1 or signature.result != "V"):
             raise self.error(
                 item, "a property setter takes one value and returns None"
@@ -2285,7 +2280,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             if self._compile_special_method(node, constructor=constructor):
                 return
             method_key = (
-                f"$set${node.name}" if method_kind(node) == "setter" else node.name
+                f"$set${node.name}" if Py2APK.compiler_j.ast_util.method_kind(node) == "setter" else node.name
             )
             signature = (
                 self._constructor_signature(node)
