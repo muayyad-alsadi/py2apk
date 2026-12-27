@@ -194,6 +194,70 @@ def _scan_list_assign(
         )
 
 
+def _scan_list_ann_assign(
+    item: ast.AnnAssign,
+    list_params: dict[str, int],
+    callable_vars: set[str],
+    local_types: dict[str, str],
+    direct: set[str],
+    stored_fields: set[str],
+) -> None:
+    if isinstance(item.target, ast.Name):
+        if _is_callable_annotation(item.annotation):
+            callable_vars.add(item.target.id)
+        cls_name = _annotation_class_name(item.annotation)
+        if cls_name is not None:
+            local_types[item.target.id] = cls_name
+    if item.value is not None and list_params:
+        _check_assign_list_param(
+            [item.target], item.value, list_params, direct, stored_fields
+        )
+
+
+def _scan_list_aug_assign(
+    item: ast.AugAssign, list_params: dict[str, int], direct: set[str]
+) -> None:
+    if isinstance(item.target, ast.Name) and item.target.id in list_params:
+        direct.add(item.target.id)
+        return
+    if (
+        isinstance(item.target, ast.Subscript)
+        and isinstance(item.target.value, ast.Name)
+        and item.target.value.id in list_params
+    ):
+        direct.add(item.target.value.id)
+
+
+def _scan_list_delete(
+    item: ast.Delete, list_params: dict[str, int], direct: set[str]
+) -> None:
+    for target in item.targets:
+        if (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id in list_params
+        ):
+            direct.add(target.value.id)
+
+
+def _scan_list_return(
+    value: ast.expr,
+    list_params: dict[str, int],
+    direct: set[str],
+    return_calls: list[ast.expr],
+    *,
+    has_list_return: bool,
+) -> bool:
+    returns_param = False
+    for leaf in _leaf_exprs(value):
+        if isinstance(leaf, ast.Name) and leaf.id in list_params:
+            direct.add(leaf.id)
+            returns_param = True
+        elif isinstance(leaf, ast.Call) and has_list_return:
+            return_calls.append(leaf.func)
+    return returns_param
+
+
 def _scan_list_item(
     item: ast.AST,
     *,
@@ -207,16 +271,9 @@ def _scan_list_item(
     has_list_return: bool,
 ) -> bool:
     if isinstance(item, ast.AnnAssign):
-        if isinstance(item.target, ast.Name):
-            if _is_callable_annotation(item.annotation):
-                callable_vars.add(item.target.id)
-            cls_name = _annotation_class_name(item.annotation)
-            if cls_name is not None:
-                local_types[item.target.id] = cls_name
-        if item.value is not None and list_params:
-            _check_assign_list_param(
-                [item.target], item.value, list_params, direct, stored_fields
-            )
+        _scan_list_ann_assign(
+            item, list_params, callable_vars, local_types, direct, stored_fields
+        )
         return False
     if isinstance(item, ast.Assign):
         _scan_list_assign(item, list_params, local_types, direct, stored_fields)
@@ -227,36 +284,22 @@ def _scan_list_item(
         )
         return False
     if isinstance(item, ast.AugAssign) and list_params:
-        if isinstance(item.target, ast.Name) and item.target.id in list_params:
-            direct.add(item.target.id)
-        elif (
-            isinstance(item.target, ast.Subscript)
-            and isinstance(item.target.value, ast.Name)
-            and item.target.value.id in list_params
-        ):
-            direct.add(item.target.value.id)
+        _scan_list_aug_assign(item, list_params, direct)
         return False
     if isinstance(item, ast.Delete) and list_params:
-        for target in item.targets:
-            if (
-                isinstance(target, ast.Subscript)
-                and isinstance(target.value, ast.Name)
-                and target.value.id in list_params
-            ):
-                direct.add(target.value.id)
+        _scan_list_delete(item, list_params, direct)
         return False
     if isinstance(item, ast.Compare) and list_params:
         _scan_list_compare(item, list_params, direct)
         return False
     if isinstance(item, ast.Return) and item.value is not None:
-        returns_param = False
-        for leaf in _leaf_exprs(item.value):
-            if isinstance(leaf, ast.Name) and leaf.id in list_params:
-                direct.add(leaf.id)
-                returns_param = True
-            elif isinstance(leaf, ast.Call) and has_list_return:
-                return_calls.append(leaf.func)
-        return returns_param
+        return _scan_list_return(
+            item.value,
+            list_params,
+            direct,
+            return_calls,
+            has_list_return=has_list_return,
+        )
     if isinstance(item, ast.Call):
         _scan_list_call(item, list_params, callable_vars, direct, call_edges)
     return False
@@ -513,6 +556,73 @@ def _walk_class_method(
     return None
 
 
+def _walk_method_list(
+    cls_internal: str,
+    attr: str,
+    callables: dict[tuple[str, str], _CallableEntry],
+    class_bases: dict[str, str | None],
+    proj_bases: dict[str, str | None],
+) -> list[tuple[str, str]]:
+    found = _walk_class_method(cls_internal, attr, callables, class_bases, proj_bases)
+    return [found] if found is not None else []
+
+
+def _resolve_name_call_targets(
+    entry: _CallableEntry,
+    name: str,
+    callables: dict[tuple[str, str], _CallableEntry],
+    proj_bases: dict[str, str | None],
+) -> list[tuple[str, str]]:
+    targets: list[tuple[str, str]] = []
+    if (entry.module_internal, name) in callables:
+        targets.append((entry.module_internal, name))
+    same_cls = "/".join(filter(None, (entry.class_package, name)))
+    if (same_cls, "__init__") in callables or same_cls in proj_bases:
+        targets.append((same_cls, "__init__"))
+    imported = entry.imports.get(name)
+    if not imported:
+        return targets
+    if (imported, "__init__") in callables or imported in proj_bases:
+        targets.append((imported, "__init__"))
+    mod, sep, fn = imported.rpartition("/")
+    if sep and ((mod, fn) in callables or mod in proj_bases):
+        targets.append((mod, fn))
+    return targets
+
+
+def _resolve_attr_call_targets(
+    entry: _CallableEntry,
+    recv: ast.expr,
+    attr: str,
+    callables: dict[tuple[str, str], _CallableEntry],
+    class_bases: dict[str, str | None],
+    proj_bases: dict[str, str | None],
+) -> list[tuple[str, str]]:
+    if isinstance(recv, ast.Name) and recv.id == "self" and entry.class_internal:
+        return _walk_method_list(
+            entry.class_internal, attr, callables, class_bases, proj_bases
+        )
+    if (
+        isinstance(recv, ast.Call)
+        and isinstance(recv.func, ast.Name)
+        and recv.func.id == "super"
+        and entry.class_base
+    ):
+        return _walk_method_list(
+            entry.class_base, attr, callables, class_bases, proj_bases
+        )
+    if not isinstance(recv, ast.Name):
+        return []
+    mod = entry.imports.get(f"__mod__:{recv.id}") or entry.imports.get(recv.id)
+    if mod and ((mod, attr) in callables or mod in proj_bases):
+        return [(mod, attr)]
+    cls_name = entry.facts.local_types.get(recv.id) or recv.id
+    cls_internal = entry.imports.get(cls_name) or "/".join(
+        filter(None, (entry.class_package, cls_name))
+    )
+    return _walk_method_list(cls_internal, attr, callables, class_bases, proj_bases)
+
+
 def _resolve_call_targets(
     entry: _CallableEntry,
     callee_expr: ast.expr,
@@ -521,53 +631,149 @@ def _resolve_call_targets(
     proj_bases: dict[str, str | None],
 ) -> list[tuple[str, str]]:
     if isinstance(callee_expr, ast.Name):
-        name = callee_expr.id
-        targets: list[tuple[str, str]] = []
-        if (entry.module_internal, name) in callables:
-            targets.append((entry.module_internal, name))
-        same_cls = "/".join(filter(None, (entry.class_package, name)))
-        if (same_cls, "__init__") in callables or same_cls in proj_bases:
-            targets.append((same_cls, "__init__"))
-        imported = entry.imports.get(name)
-        if imported:
-            if (imported, "__init__") in callables or imported in proj_bases:
-                targets.append((imported, "__init__"))
-            mod, sep, fn = imported.rpartition("/")
-            if sep and ((mod, fn) in callables or mod in proj_bases):
-                targets.append((mod, fn))
-        return targets
-    if not isinstance(callee_expr, ast.Attribute):
-        return []
-    attr = callee_expr.attr
-    recv = callee_expr.value
-    if isinstance(recv, ast.Name) and recv.id == "self" and entry.class_internal:
-        found = _walk_class_method(
-            entry.class_internal, attr, callables, class_bases, proj_bases
+        return _resolve_name_call_targets(entry, callee_expr.id, callables, proj_bases)
+    if isinstance(callee_expr, ast.Attribute):
+        return _resolve_attr_call_targets(
+            entry, callee_expr.value, callee_expr.attr, callables, class_bases, proj_bases
         )
-        return [found] if found is not None else []
-    if (
-        isinstance(recv, ast.Call)
-        and isinstance(recv.func, ast.Name)
-        and recv.func.id == "super"
-        and entry.class_base
-    ):
-        found = _walk_class_method(
-            entry.class_base, attr, callables, class_bases, proj_bases
-        )
-        return [found] if found is not None else []
-    if isinstance(recv, ast.Name):
-        mod = entry.imports.get(f"__mod__:{recv.id}") or entry.imports.get(recv.id)
-        if mod and ((mod, attr) in callables or mod in proj_bases):
-            return [(mod, attr)]
-        cls_name = entry.facts.local_types.get(recv.id) or recv.id
-        cls_internal = entry.imports.get(cls_name) or "/".join(
-            filter(None, (entry.class_package, cls_name))
-        )
-        found = _walk_class_method(
-            cls_internal, attr, callables, class_bases, proj_bases
-        )
-        return [found] if found is not None else []
     return []
+
+
+def _collect_class_callables(
+    stmt: ast.ClassDef,
+    mod_internal: str,
+    mod_imports: dict[str, str],
+    class_pkg: str,
+    callables: dict[tuple[str, str], _CallableEntry],
+    class_bases: dict[str, str | None],
+    class_nodes: dict[str, ast.ClassDef],
+) -> None:
+    cls_internal = "/".join(filter(None, (class_pkg, stmt.name)))
+    base_internal = _resolve_base_internal(stmt, mod_imports, class_pkg)
+    class_bases[cls_internal] = base_internal
+    class_nodes[cls_internal] = stmt
+    for item in stmt.body:
+        if not isinstance(item, _Function):
+            continue
+        kind = Py2APK.compiler_j.ast_util.method_kind(item)
+        has_self = kind != "staticmethod"
+        facts = _analyze_function_lists(item, has_self=has_self)
+        key = (cls_internal, item.name)
+        callables[key] = _CallableEntry(
+            key=key,
+            node=item,
+            facts=facts,
+            module_internal=mod_internal,
+            class_internal=cls_internal,
+            class_node=stmt,
+            class_base=base_internal,
+            imports=mod_imports,
+            class_package=class_pkg,
+            has_self=has_self,
+            exempt=facts.is_main,
+        )
+
+
+def _collect_module_callables(
+    module_list: list[tuple[str, ast.Module, dict[str, str], str]],
+) -> tuple[
+    dict[tuple[str, str], _CallableEntry],
+    dict[str, str | None],
+    dict[str, ast.ClassDef],
+]:
+    callables: dict[tuple[str, str], _CallableEntry] = {}
+    class_bases: dict[str, str | None] = {}
+    class_nodes: dict[str, ast.ClassDef] = {}
+    for mod_internal, tree, mod_imports, class_pkg in module_list:
+        for stmt in tree.body:
+            if isinstance(stmt, _Function):
+                facts = _analyze_function_lists(stmt, has_self=False)
+                key = (mod_internal, stmt.name)
+                callables[key] = _CallableEntry(
+                    key=key,
+                    node=stmt,
+                    facts=facts,
+                    module_internal=mod_internal,
+                    class_internal=None,
+                    class_node=None,
+                    class_base=None,
+                    imports=mod_imports,
+                    class_package=class_pkg,
+                    has_self=False,
+                    exempt=facts.is_main,
+                )
+            elif isinstance(stmt, ast.ClassDef):
+                _collect_class_callables(
+                    stmt,
+                    mod_internal,
+                    mod_imports,
+                    class_pkg,
+                    callables,
+                    class_bases,
+                    class_nodes,
+                )
+    return callables, class_bases, class_nodes
+
+
+def _is_java_override(
+    entry: _CallableEntry,
+    class_bases: dict[str, str | None],
+    proj_bases: dict[str, str | None],
+    catalog: Any | None,
+) -> bool:
+    ancestor = entry.class_base
+    seen: set[str] = set()
+    while ancestor and ancestor not in seen:
+        seen.add(ancestor)
+        if ancestor in class_bases:
+            ancestor = class_bases[ancestor]
+            continue
+        if ancestor in proj_bases:
+            ancestor = proj_bases[ancestor]
+            continue
+        return _java_overrides_method(
+            catalog, ancestor, entry.node.name, len(entry.facts.param_names)
+        )
+    return False
+
+
+def _mark_java_override_exemptions(
+    callables: dict[tuple[str, str], _CallableEntry],
+    class_bases: dict[str, str | None],
+    proj_bases: dict[str, str | None],
+    catalog: Any | None,
+) -> None:
+    """Mark Java/Android overrides as exempt (must preserve JVM ``[T`` signature)."""
+    for entry in callables.values():
+        if entry.exempt or not entry.has_self or entry.class_internal is None:
+            continue
+        if entry.node.name == "__init__":
+            continue
+        if _is_java_override(entry, class_bases, proj_bases, catalog):
+            entry.exempt = True
+
+
+def _apply_promotion_results(
+    callables: dict[tuple[str, str], _CallableEntry],
+    class_nodes: dict[str, ast.ClassDef],
+    promoted: dict[tuple[str, str], set[str]],
+    promoted_returns: set[tuple[str, str]],
+) -> dict[str, set[str]]:
+    grown_fields_map: dict[str, set[str]] = {}
+    for key, entry in callables.items():
+        final_params = frozenset(promoted.get(key, ()))
+        final_return = key in promoted_returns
+        setattr(entry.node, _PROMOTED_LIST_PARAMS_ATTR, final_params)
+        setattr(entry.node, _PROMOTED_LIST_RETURN_ATTR, final_return)
+        if entry.class_internal and entry.facts.stored_fields and final_params:
+            grown_fields_map.setdefault(entry.class_internal, set()).update(
+                entry.facts.stored_fields
+            )
+    for cls_internal, field_names in grown_fields_map.items():
+        cls_node = class_nodes.get(cls_internal)
+        if cls_node is not None:
+            _mark_grown(cls_node, field_names)
+    return grown_fields_map
 
 
 def compute_promoted_list_params(
@@ -590,81 +796,13 @@ def compute_promoted_list_params(
     proj_indices, proj_names, proj_returns, proj_bases = _seed_project_promotions(
         project
     )
-    callables: dict[tuple[str, str], _CallableEntry] = {}
-    class_bases: dict[str, str | None] = {}
-    class_nodes: dict[str, ast.ClassDef] = {}
-
-    for mod_internal, tree, mod_imports, class_pkg in module_list:
-        for stmt in tree.body:
-            if isinstance(stmt, _Function):
-                facts = _analyze_function_lists(stmt, has_self=False)
-                key = (mod_internal, stmt.name)
-                callables[key] = _CallableEntry(
-                    key=key,
-                    node=stmt,
-                    facts=facts,
-                    module_internal=mod_internal,
-                    class_internal=None,
-                    class_node=None,
-                    class_base=None,
-                    imports=mod_imports,
-                    class_package=class_pkg,
-                    has_self=False,
-                    exempt=facts.is_main,
-                )
-            elif isinstance(stmt, ast.ClassDef):
-                cls_internal = "/".join(filter(None, (class_pkg, stmt.name)))
-                base_internal = _resolve_base_internal(stmt, mod_imports, class_pkg)
-                class_bases[cls_internal] = base_internal
-                class_nodes[cls_internal] = stmt
-                for item in stmt.body:
-                    if not isinstance(item, _Function):
-                        continue
-                    kind = Py2APK.compiler_j.ast_util.method_kind(item)
-                    has_self = kind != "staticmethod"
-                    facts = _analyze_function_lists(item, has_self=has_self)
-                    key = (cls_internal, item.name)
-                    callables[key] = _CallableEntry(
-                        key=key,
-                        node=item,
-                        facts=facts,
-                        module_internal=mod_internal,
-                        class_internal=cls_internal,
-                        class_node=stmt,
-                        class_base=base_internal,
-                        imports=mod_imports,
-                        class_package=class_pkg,
-                        has_self=has_self,
-                        exempt=facts.is_main,
-                    )
-
-    # Mark Java/Android overrides as exempt (must preserve JVM `[T` signature).
-    for entry in callables.values():
-        if entry.exempt or not entry.has_self or entry.class_internal is None:
-            continue
-        if entry.node.name == "__init__":
-            continue
-        ancestor = entry.class_base
-        seen: set[str] = set()
-        while ancestor and ancestor not in seen:
-            seen.add(ancestor)
-            if ancestor in class_bases:
-                ancestor = class_bases[ancestor]
-                continue
-            if ancestor in proj_bases:
-                ancestor = proj_bases[ancestor]
-                continue
-            if _java_overrides_method(
-                catalog, ancestor, entry.node.name, len(entry.facts.param_names)
-            ):
-                entry.exempt = True
-            break
+    callables, class_bases, class_nodes = _collect_module_callables(module_list)
+    _mark_java_override_exemptions(callables, class_bases, proj_bases, catalog)
 
     override_edges = _collect_override_edges(callables, class_bases, proj_bases)
     promoted, promoted_returns = _seed_initial_promotions(
         callables, proj_indices, proj_returns
     )
-
     _propagate_list_promotions(
         callables,
         override_edges,
@@ -676,22 +814,9 @@ def compute_promoted_list_params(
         promoted,
         promoted_returns,
     )
-
-    grown_fields_map: dict[str, set[str]] = {}
-    for key, entry in callables.items():
-        final_params = frozenset(promoted.get(key, ()))
-        final_return = key in promoted_returns
-        setattr(entry.node, _PROMOTED_LIST_PARAMS_ATTR, final_params)
-        setattr(entry.node, _PROMOTED_LIST_RETURN_ATTR, final_return)
-        if entry.class_internal and entry.facts.stored_fields and final_params:
-            grown_fields_map.setdefault(entry.class_internal, set()).update(
-                entry.facts.stored_fields
-            )
-    for cls_internal, field_names in grown_fields_map.items():
-        cls_node = class_nodes.get(cls_internal)
-        if cls_node is not None:
-            _mark_grown(cls_node, field_names)
-
+    grown_fields_map = _apply_promotion_results(
+        callables, class_nodes, promoted, promoted_returns
+    )
     return PromotedListParams(
         params={k: frozenset(v) for k, v in promoted.items() if v},
         returns=frozenset(promoted_returns),
@@ -1003,6 +1128,60 @@ def _record_grown(
             found.add(ident)
 
 
+def _mark_param_linked_attrs(
+    graph: dict[_AliasKey, set[_AliasKey]],
+    list_params: set[str],
+    found: set[str],
+) -> None:
+    for param in list_params:
+        start: _AliasKey = ("name", param)
+        if start not in graph:
+            continue
+        for tag, ident in _connected_nodes(graph, start):
+            if tag == "attr":
+                found.add(ident)
+
+
+def _scan_grown_assign(
+    item: ast.Assign | ast.AnnAssign,
+    graph: dict[_AliasKey, set[_AliasKey]],
+    found: set[str],
+) -> None:
+    if isinstance(item, ast.Assign):
+        for target in item.targets:
+            if isinstance(target, ast.Subscript) and isinstance(
+                target.slice, ast.Slice
+            ):
+                _record_grown(target.value, graph, found)
+    if item.value is None or not _is_empty_container(item.value):
+        return
+    targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+    for target in targets:
+        if isinstance(target, ast.Attribute):
+            _record_grown(target, graph, found)
+
+
+def _scan_grown_item(
+    item: ast.AST,
+    graph: dict[_AliasKey, set[_AliasKey]],
+    found: set[str],
+) -> None:
+    if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
+        if item.func.attr in _GROW_CALLS:
+            _record_grown(item.func.value, graph, found)
+        return
+    if isinstance(item, ast.AugAssign):
+        _record_grown(item.target, graph, found)
+        return
+    if isinstance(item, ast.Delete):
+        for target in item.targets:
+            if isinstance(target, ast.Subscript):
+                _record_grown(target.value, graph, found)
+        return
+    if isinstance(item, ast.Assign | ast.AnnAssign):
+        _scan_grown_assign(item, graph, found)
+
+
 def _scan_grown_scope(
     nodes: list[ast.AST],
     found: set[str],
@@ -1013,40 +1192,9 @@ def _scan_grown_scope(
     graph = _scope_alias_graph(nodes)
     attr_links.extend(_attr_links_from_graph(graph))
     if list_params:
-        for param in list_params:
-            start: _AliasKey = ("name", param)
-            if start not in graph:
-                continue
-            for tag, ident in _connected_nodes(graph, start):
-                if tag == "attr":
-                    found.add(ident)
+        _mark_param_linked_attrs(graph, list_params, found)
     for item in nodes:
-        if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
-            if item.func.attr in _GROW_CALLS:
-                _record_grown(item.func.value, graph, found)
-            continue
-        if isinstance(item, ast.AugAssign):
-            _record_grown(item.target, graph, found)
-            continue
-        if isinstance(item, ast.Delete):
-            for target in item.targets:
-                if isinstance(target, ast.Subscript):
-                    _record_grown(target.value, graph, found)
-            continue
-        if not isinstance(item, ast.Assign | ast.AnnAssign):
-            continue
-        if isinstance(item, ast.Assign):
-            for target in item.targets:
-                if isinstance(target, ast.Subscript) and isinstance(
-                    target.slice, ast.Slice
-                ):
-                    _record_grown(target.value, graph, found)
-        if item.value is None or not _is_empty_container(item.value):
-            continue
-        targets = item.targets if isinstance(item, ast.Assign) else [item.target]
-        for target in targets:
-            if isinstance(target, ast.Attribute):
-                _record_grown(target, graph, found)
+        _scan_grown_item(item, graph, found)
 
 
 def _scope_list_params(scope: ast.AST) -> set[str]:
