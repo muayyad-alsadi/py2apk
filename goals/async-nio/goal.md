@@ -2,12 +2,12 @@
 
 ## Goal Description
 
-Use `java.nio.channels.Selector` for the network. One thread waits for all
-sockets. The pool threads run only code that has work to do.
+Use `java.nio.channels.Selector` for the network. One daemon `select` thread
+waits for all sockets. The pool threads run only code that has work to do.
 
 ```python
 pages = await asyncio.gather(*(fetch(url) for url in urls))
-# 100 open connections, one select thread, not more than 16 pool threads
+# 100 open connections, one select thread, not more than 22 threads total
 ```
 
 ## What Success Means
@@ -23,17 +23,23 @@ connections" in [docs/asyncio-threads.md](../../docs/asyncio-threads.md).
 | 100 | 81, and only 64 are open | the same as for 20 |
 | 500 | 81, and only 64 are open | the same as for 20 |
 
-22 is: 16 pool, 4 ready I/O threads, one timer, and one `select`. The
-microseconds of one `await` are not a measure of this goal.
+22 is: 16 pool, 4 I/O threads that also do DNS (ceiling <= 4 lookups), one
+timer, and one daemon `select` thread. The old write pool (up to 16) and close
+pool (up to 4) are deleted. The microseconds of one `await` are not a measure
+of this goal.
 
 The order of the work:
 
-1. `asyncio.open_connection` on the `Selector`, with TLS. Then
+1. `asyncio.open_connection` (plus start_tls and full `StreamReader` /
+   `StreamWriter` parity) on the `Selector`, with TLS (including Android API
+   21–23 hostname verification) and single-flight DNS. Then
    `templates/weather_builtin` is non-blocking with no change of its code.
-2. An HTTP client on these streams, for `aiohttp`. It replaces `_exchange`,
-   the one private function in `aiohttp.py` that uses the network.
-3. What needs a long connection: a body that is read in pieces, and
-   `ws_connect`.
+2. An HTTP/1.1 client on these streams for `aiohttp`. It replaces `_exchange`
+   and converts `ClientResponse` / `_request` to stream bodies incrementally
+   (preserving cookies, HTTP and HTTPS `CONNECT` proxy, `trust_env`,
+   streaming `gzip`/`deflate`, redirects, `TCPConnector`, and `data=` async
+   generator uploads).
+3. Complete `ws_connect` (`ws://` and `wss://`) on the same NIO streams.
 
 After `async-suspend`, 64 requests can be open at one time, each with a
 thread of the I/O pool. After this goal, the limit is a number of
@@ -44,18 +50,29 @@ connections, and not a number of threads.
 This goal needs `async-suspend`. Without it, `Selector` does not help.
 
 ## Dependencies & Execution Order
-- **Mode**: Dependent (requires prerequisite goals)
+- **Mode**: Dependent (requires prerequisite goals; do not run in parallel
+  with `refactor-compiler-hotspots` or `refactor-zero-cycles`, which share
+  `module.py`, `py2apk.py`, and `_compile_helpers.py`)
 - **Depends On**: async-suspend, aiohttp-client
 - **Sequence**: 26
 - **Shape**: ship
-- **Tier**: nice-to-have
+- **Tier**: roadmap
 - **Memory Protocol**: required
 
 ## Files to Touch
 - Py2APK/stdlib/asyncio.py
 - Py2APK/stdlib/ssl.py
 - Py2APK/stdlib/aiohttp.py
+- Py2APK/stdlib/requests.py
+- Py2APK/stdlib/py2apk.py
 - Py2APK/stdlib_cache.py
+- Py2APK/compiler_j/module.py
+- Py2APK/compiler_j/runtime.py
+- ty-stubs/java/nio/
+- ty-stubs/javax/net/ssl.pyi
+- ty-stubs/aiohttp.pyi
+- ty-stubs/requests/__init__.pyi
+- tests/_compile_helpers.py
 - tests/test_asyncio_streams.py
 - tests/test_aiohttp.py
 - docs/asyncio-threads.md

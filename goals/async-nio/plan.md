@@ -1,87 +1,119 @@
 # Plan: Non-blocking network with one `select` thread
 
 Read [facts.md](facts.md) first. Start when `async-suspend` and
-`aiohttp-client` are done.
+`aiohttp-client` are done. Commit after each phase with its tests green.
 
-## Phase 1 — Decide
+## Phase 1 — Baseline and TLS test harness
 
-- [ ] Run `sila prime` and record the time. Run `sila recall` for
-      `Selector`, `SSLEngine`, and `HttpEngine`. Record each query and its
-      match count.
+- [ ] Claim the goal lock (`sila goals claim async-nio`), run `sila prime`
+      and record the time. Run `sila recall` for `Selector`, `SSLEngine`,
+      and `nio`. Record each query and its match count.
+- [ ] Build the TLS test harness: generate a temporary `localhost` cert in a
+      temp dir (no key in git), add trust-store support to `_run_jvm_case` in
+      `tests/_compile_helpers.py`, and configure `network_security_config`
+      for the Android test app.
 - [ ] Measure 1, 20, 100, and 500 requests with the I/O pool of
-      `async-suspend`, on the emulator. For each: connections open at one
-      time (counted by the server), threads by name, memory, and the time
-      from the first to the last reply. Use the method in "How to measure
-      it" in `docs/asyncio-threads.md`. The JVM numbers are there. Write
-      the numbers in `evidence.md`. They are the base for Phase 4.
-- [ ] Try `HttpEngine` in one small app. Write down what it saves, and
-      what old devices need.
+      `async-suspend` on the emulator (open connections, threads by name,
+      memory, total time) using `docs/asyncio-threads.md` and record the base
+      numbers in `evidence.md`.
+- [ ] Run a small NIO+TLS proof on the JVM, API 35, and API 23 (connect, TLS,
+      wrong hostname rejection, close while `select` waits). If API 23 cannot
+      start, record the exact error text.
 
-## Phase 2 — Streams
+## Phase 2 — Streams and `Selector`
 
-- [ ] One `select` thread for the app. It starts with the first
-      connection. A result goes to the queue of the pool.
-- [ ] `open_connection`, `read`, `readline`, `write`, `drain`, and `close`
-      on it, with TLS, DNS on the pool, and time limits. The public names
-      and types stay.
-- [ ] `templates/weather_builtin` works with no change.
+- [ ] Add JVM descriptors in `Py2APK/stdlib_cache.py` (declaring `flip`,
+      `clear`, `position`, `limit` on `java/nio/Buffer`) and type stubs in
+      `ty-stubs/java/nio/` and `ty-stubs/javax/net/ssl.pyi`.
+- [ ] Implement the daemon `select` thread following every rule in "Design
+      rules" in `facts.md` (single-owner key queue + `wakeup()`, one interest
+      at a time, `NEED_TASK` on the 16-thread compute pool, API 21–23
+      hostname verification fallback, single-flight DNS with <= 4 concurrent
+      lookups, TTL cache, IP-literal bypass, multi-address fallback, cancel
+      hooks on every NIO `Promise`).
+- [ ] Implement full `StreamReader` / `StreamWriter` parity on `Selector`:
+      `open_connection` (`ssl`, server_hostname, `limit`), start_tls,
+      `read`, `readline`, `readexactly`, `readuntil`, `at_eof`,
+      `async for line`, `write` (immediate send), `drain` (high-water
+      backpressure), `writelines`, `write_eof`, `can_write_eof`,
+      `is_closing`, `close`, `wait_closed`, get_extra_info.
+- [ ] Delete the old write pool and close pool (and their plumbing) in
+      `Py2APK/compiler_j/module.py` and `runtime.py`. Run `touch Py2APK/stdlib`.
+- [ ] Verify `templates/weather_builtin` works unchanged and
+      `just test tests/test_asyncio_streams.py` passes; commit Phase 2.
 
-## Phase 3 — HTTP for `aiohttp`
+## Phase 3 — Streaming HTTP/1.1 and WebSockets for `aiohttp`
 
-- [ ] Replace `_exchange` in `aiohttp.py`. All tests of `aiohttp-client`
-      still pass.
-- [ ] Add what facts lists: chunked, no length, a cut reply, connections
-      that are used again, and a limit of connections with
-      `TCPConnector(limit=100)`.
-- [ ] `resp.content` reads from the network in pieces, so a large download
-      does not fill the memory. `release()` and the end of `async with`
-      close an unread body. `sock_read` is the limit for each piece.
-- [ ] `session.ws_connect(url)`: `send_str`, `send_bytes`, `receive`,
-      `async for`, ping and pong, and `close`. A server with text, bytes, a
-      message in several frames, and a close from each side.
+- [ ] Replace `_exchange` in `Py2APK/stdlib/aiohttp.py`, preserving cookies
+      (`_cookie_header_for`, `_store_cookies`), `proxy=` (HTTP absolute-URI
+      and HTTPS/WSS `CONNECT` via `start_tls`), `trust_env`, Android
+      `NetworkSecurityPolicy` cleartext checks, `Accept-Encoding`, empty
+      `POST`, error classes, and timeouts (`connect`, `sock_connect`,
+      `sock_read`, `total`). Delete dead `aiohttp`-only helpers in
+      `Py2APK/stdlib/requests.py` (`_ConnectionCancel`, deadline,
+      `skip_ip_cookies`).
+- [ ] Harden HTTP/1.1 parsing: `1xx` replies, bodiless `HEAD`/`204`/`304`,
+      chunk extensions and trailers, header size limit, reject
+      `Content-Length` + `chunked` or conflicting lengths, reject CRLF in
+      outgoing headers, raise `ClientPayloadError` on cut replies.
+- [ ] Implement streaming `resp.content` (`read`, `readline`, `readexactly`,
+      `readuntil`, `readany`, `iter_chunked`, `iter_any`, iter_lines,
+      `at_eof`, `async for`), streaming `Inflater` for `gzip`/`deflate`,
+      `data=` async generator chunked uploads, and lazy-cached
+      `read()`/`text()`/`json()`. Ensure `total` runs until body ends,
+      redirects / `raise_for_status` / cancel / `aiohttp.request` free their
+      connection, and unread body after release raises `ClientConnectionError`.
+- [ ] Implement `TCPConnector(limit=100, limit_per_host=0, ttl_dns_cache=10,
+      keepalive_timeout=15, force_close=False, ssl=None)` and
+      `ClientSession(connector=...)`: idle-socket EOF eviction on `Selector`,
+      pool shutdown on `ClientSession.close()`, and 1 retry on stale idle
+      socket ONLY for idempotent methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`,
+      `PUT`, `DELETE`).
+- [ ] Implement complete `session.ws_connect(url)` (`ws://` and `wss://`):
+      `WSMsgType`, `WSMessage`, `WSServerHandshakeError`, `Sec-WebSocket-Accept`,
+      random client mask per frame, bad UTF-8 error, fragmented frames,
+      `send_str`/`send_bytes`/`send_json`, `receive`/`receive_str`/
+      `receive_bytes`/`receive_json`, `async for`, ping/pong, `heartbeat`,
+      `protocols`, `close_code`, `max_msg_size`, and a hand-written WS test
+      server (no host `aiohttp`).
+- [ ] Update `ty-stubs/aiohttp.pyi` and `ty-stubs/requests/__init__.pyi`, run
+      `touch Py2APK/stdlib`, verify `just test tests/test_aiohttp.py`, and
+      commit Phase 3.
 
 ## Phase 4 — Verification
 
-- [ ] **The main check: threads against connections.** Send 1, 20, 100, and
-      500 HTTPS requests with `TCPConnector(limit=0)`, to a server that
-      answers only when all are open. Count the threads by name while all
-      are open. Pass: all N are open at one time, there is one `select`
-      thread, our threads are not more than 22, and 500 connections use no
-      more threads than 20. Use a host name, so that DNS is in the test.
-      Run it on the JVM and on an emulator. If no device can start, write
-      `Android: not run`.
-- [ ] Keep the check for 20 and 100 as a test in `tests/test_aiohttp.py`, so
-      that a later change cannot bring back one thread for each connection.
-- [ ] The list screen: 20 items with 5 images each, from 3 hosts. One host is
-      slow. The images of the other hosts do not wait for it.
-- [ ] Put the new numbers beside the old ones in "Where we are now" in
-      `docs/asyncio-threads.md`. The time of one `await` is not a pass
-      condition.
-- [ ] Tests for a server that sends one byte at a time, stops in the
-      middle, sends nothing, or has a wrong certificate.
+- [ ] **Main check (threads vs connections):** 1, 20, 100, and 500 HTTPS
+      requests with `TCPConnector(limit=0)` (`sock_connect` and `total` =
+      300 s) using a hostname: all N open at once, 1 `select` thread, total
+      threads <= 22, 500 uses no more threads than 20, idle CPU while
+      waiting, record memory per connection. Run on JVM and emulator (or
+      write `Android: not run`). Keep 20 & 100 in `tests/test_aiohttp.py`.
+- [ ] **Stress, cancellation, and security tests:**
+      - 100 distinct hostnames: <= 4 DNS threads.
+      - 500 requests with 50% seeded random cancels: 0 leaked sockets/tasks.
+      - List screen (20 items x 5 images across 3 hosts, 1 slow host).
+      - Slow/1-byte server, cut reply, conflicting `Content-Length`/`chunked`,
+        wrong TLS cert/hostname, stale idle keep-alive socket, streaming
+        large body + gzip, `HEAD`/`204`, proxy `CONNECT`, `wss://` concurrent
+        send/receive + `heartbeat`.
+      - UI thread start + cancel under `StrictMode`; `requests`, `urlopen`,
+        and `to_thread` regression checks.
 - [ ] Update `docs/asyncio-threads.md`, `docs/covered.md`,
-      `docs/not-covered.md`, and `ROADMAP.md`. Run
-      `ripwire . --doc-drift --legend=compact` until `drift="0"`.
-- [ ] Run `just check`, `just lint`, `just test` with
-      `tests/test_pythonic_types.py` and each test file of this goal, and
-      `ripwire . --quality-delta --format=lines`. Do not run the full
-      suite. Fix all failures.
-- [ ] Record at least one `sila memo`, `lesson`, or `case` for a file of
-      this goal. Run `sila facts verify`, and record the exit code and the
-      violation delta. Write `goals/async-nio/evidence.md` with
-      `Verdict: PASS` on its own line and a `sila/memory-writes/v1` block.
-- [ ] Clean up what this goal made. `sila clean --repo --dry-run` reports
-      nothing from this goal. Run `sila handoff "<summary>" --open="..."`
-      and record the ID.
+      `docs/not-covered.md`, and `ROADMAP.md`; run
+      `ripwire . --doc-drift --legend=dict` (zero new drift).
+- [ ] Run `just check`, `just lint`,
+      `just test tests/test_pythonic_types.py tests/test_asyncio_streams.py tests/test_aiohttp.py tests/test_requests.py tests/test_urlopen.py`,
+      and `ripwire . --quality-delta=BASE.. --format=lines`. Do not run
+      `just full-test`.
+- [ ] Record a grounded `sila case` or `lesson`, run `sila facts verify`,
+      write `goals/async-nio/evidence.md` with `Verdict: PASS` and
+      `sila/memory-writes/v1`, run `sila clean --repo --dry-run`, and run
+      `sila handoff`.
 
 ## Phase 5 — Closure
 
 - [ ] Check all completed tasks in `goals/async-nio/plan.md`.
-- [ ] Run `sila gate` before the commit.
-- [ ] Commit with `(goals/async-nio/goal.md)` under `feat:`.
-- [ ] Certify: `sila goals certify async-nio --evidence=goals/async-nio/evidence.md`,
-      or `sila goals audit async-nio`.
-- [ ] Run `sila goals`, commit the receipts, and check that
-      `sila goals --json` reports `status: "implemented"`,
-      `verification_status: "verified"`, `unverified_count: 0`, and that
-      `git status` is clean.
+- [ ] Run `sila gate`, commit final verification/docs under `feat:` with
+      `(goals/async-nio/goal.md)`, certify via `sila goals certify`, run
+      `sila goals`, commit receipts, and verify `sila goals --json` reports
+      `implemented`, `verified`, `unverified_count: 0`, and clean `git status`.
