@@ -28,19 +28,10 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 33
-- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🔵 **In Progress (Claimed)**: 1
-- 🟢 **Implemented**: 31 (1 verified 📜, 30 stale ⚠️, 0 unverified)
+- 🟡 **Ready to Execute (Pending)**: 1 (0 independent ⚡, 1 unblocked 🔗)
+- 🟢 **Implemented**: 32 (1 verified 📜, 31 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 31 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 612/651 completed (94%)
-
----
-
-## 🔵 In Progress (Claimed Goals)
-
-| Goal Package | Tier | Mode | Agent | Status & Note | Started |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`async-nio`](async-nio/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@agent` | in progress | 2026-12-27 10:19Z |
+- 📋 **Execution Tasks Progress**: 634/651 completed (97%)
 
 ---
 
@@ -61,7 +52,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`re-alias`](re-alias/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `72bb133` |
 | [`ast-passes`](ast-passes/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ba98199` |
 | [`requests-client`](requests-client/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `856736e` |
-| [`refactor-zero-cycles`](refactor-zero-cycles/goal.md) | `⚡ Indep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `409288d` |
+| [`refactor-zero-cycles`](refactor-zero-cycles/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `409288d` |
 | [`math-special-floats`](math-special-floats/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`print-eval-order`](print-eval-order/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`try-loop-local-reset`](try-loop-local-reset/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
@@ -87,3 +78,4 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `370ce6f` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `737a96c` |
 | [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `0ac31a1` |
+| [`async-nio`](async-nio/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `837153f` |

@@ -1,0 +1,137 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "async-nio",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "ae74c49223c89712aa3b9a8d72fabdd416e4bdd639de579f9e35c36345dcdafd",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "f16fa805ee8e81506575ad5f3607275a50af88e3f0d570b0e7c6b78a9f2d915d",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "5dffa63f292fe5333ce29b9478227139c1d30f80e2e76fbd13eeb4f5af044c4f"
+      },
+      {
+        "path": "Py2APK/compiler_j/runtime.py",
+        "kind": "file",
+        "hash": "b6f89dab01ffeb42b1c6488bae83ee782908547e3e419c76f029a551a6a9ec22"
+      },
+      {
+        "path": "Py2APK/stdlib/aiohttp.py",
+        "kind": "file",
+        "hash": "0c2dc008fd3fb7061620ddc9469d4dcc3dac10ca0e5706d72597fcd4353a136b"
+      },
+      {
+        "path": "Py2APK/stdlib/asyncio.py",
+        "kind": "file",
+        "hash": "9549305b53b8f4aec707238573648ec06364d3e1f3c4acd48e562c9ed5f193c9"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "7878058549a9cbb85f321f352c1b023bd4243bfc970619ca814ecfb160337298"
+      },
+      {
+        "path": "Py2APK/stdlib/requests.py",
+        "kind": "file",
+        "hash": "a6270ad146569f16983b57a6ebbe1ea63ee9bbc62f94a08a636b442031b20472"
+      },
+      {
+        "path": "Py2APK/stdlib/ssl.py",
+        "kind": "file",
+        "hash": "c690c8690f959e3729dd8b5d6f034b9f0b223ed07967cacc9a342434445c47a2"
+      },
+      {
+        "path": "Py2APK/stdlib_cache.py",
+        "kind": "file",
+        "hash": "d2a8964e7e7377a6c8252cbbb98de4279063ffe239d05b700875a2784256ba8a"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "43cb8dc752b5d81430ca5c0f54b8e605172c932bb77e1bcdd95fce249461319e"
+      },
+      {
+        "path": "docs/asyncio-threads.md",
+        "kind": "file",
+        "hash": "9bf85f1e71fb664929afb40c66f6550cd1f9f8c212f0e850597df637691ce769"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "8a92daddedeb3af50424c5467035d6bdfa51a4007b734f88e93a90d7fcf3f2e6"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "e475f48929960e8a7735f65b7a528ff8b8e6a31bae42e9c4d0344295282aebb5"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/_compile_helpers.py",
+        "kind": "file",
+        "hash": "b82318c4eb9a042976406219a28fc816cf670e62f78968442775050f277103d7"
+      },
+      {
+        "path": "tests/test_aiohttp.py",
+        "kind": "file",
+        "hash": "636d1a840607f780b79a4bd2c286881aa998b0fbf1cc2235b3aca3f6c612195d"
+      },
+      {
+        "path": "tests/test_asyncio_streams.py",
+        "kind": "file",
+        "hash": "415e529d4a69fbd595a251e5369f833a4aab88858df4174ae4aeb0a92728866d"
+      },
+      {
+        "path": "ty-stubs/aiohttp.pyi",
+        "kind": "file",
+        "hash": "d1873ba0b77f7b6e92d3e7e920eb18fdc270c83135f767967aa00f83fd93abd8"
+      },
+      {
+        "path": "ty-stubs/java/nio",
+        "kind": "dir",
+        "hash": "75433875ad5ecc21248ab4749cdb69da98aacc94f2a9283231c1f0c9800e84ea"
+      },
+      {
+        "path": "ty-stubs/javax/net/ssl.pyi",
+        "kind": "file",
+        "hash": "a9e5f76025f9935ffdecdcfadde9fc194b2bb896969902bdc2b7896856a07427"
+      },
+      {
+        "path": "ty-stubs/requests/__init__.pyi",
+        "kind": "file",
+        "hash": "03399bacca622627132063e9dac0714fa65f7f16ce3fdb7bac8f5b0da70cefbd"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2026-12-27T11:09:53Z"
+}

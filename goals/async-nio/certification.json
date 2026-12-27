@@ -1,0 +1,22 @@
+{
+  "goal_slug": "async-nio",
+  "certified_at": "2026-12-27T11:09:53.331703863Z",
+  "certified_by": "agent",
+  "evidence_file": "goals/async-nio/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "837153fad12906d6951f09f6f09fd556a7d2ed13",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

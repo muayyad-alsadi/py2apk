@@ -1,0 +1,8 @@
+{
+  "goal_slug": "async-nio",
+  "patch_id": "119fb73eb7cd52951d5417db30411598532a4af0",
+  "base_ref": "main",
+  "merge_base": "02633c49bb8e5ebb7d8ac56544a0935711b737ca",
+  "recorded_at": "2026-12-27T11:09:11.282466417Z",
+  "certified_by": "gate-clean"
+}

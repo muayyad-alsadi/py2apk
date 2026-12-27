@@ -97,3 +97,5 @@ need NIO. Two HTTP clients would produce two behaviors.
 ## Git Pin Points
 - goal created: `a84d388`
 - goal claimed: `5d0f709`
+- goal first verification passed: `837153f`
+- goal last verification passed: `837153f`
