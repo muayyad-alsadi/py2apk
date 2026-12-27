@@ -62,3 +62,5 @@ analysis, verified at commit `0ac31a1`.
 ## Git Pin Points
 - goal created: `ee0452b`
 - goal claimed: `c972b88`
+- goal first verification passed: `409288d`
+- goal last verification passed: `409288d`

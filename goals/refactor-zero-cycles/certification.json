@@ -1,0 +1,24 @@
+{
+  "goal_slug": "refactor-zero-cycles",
+  "certified_at": "2026-12-27T10:16:37.46051863Z",
+  "certified_by": "self",
+  "self_certified": true,
+  "self_certify_reason": "Solo autonomous /goal execution; all verification checks, ripwire 0-cycle report, and jasmin-diff passed.",
+  "evidence_file": "goals/refactor-zero-cycles/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "409288dcac30b8cd35a00ea718b126cc8cf13629",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}
