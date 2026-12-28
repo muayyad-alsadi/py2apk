@@ -165,6 +165,97 @@
   font-weight: 700;
 }
 
+.grmn-hero-lead {
+  font-family: "Chakra Petch", sans-serif;
+  font-size: clamp(1.1rem, 1.45vw, 1.3rem);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-hero-lead {
+  color: #ffffff;
+}
+
+/* Coding-Agent Feedback Loop Band */
+.grmn-agent-band {
+  position: relative;
+  padding: 1.5rem 1.5rem 1.65rem;
+  background: var(--color-light);
+  border: 1px solid var(--color-border);
+  clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px);
+}
+
+.dark .grmn-agent-band {
+  background: var(--color-darkmode-light);
+  border-color: var(--color-darkmode-border);
+}
+
+.grmn-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 0.28rem 0.65rem;
+  border-radius: 0.25rem;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 40%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-primary);
+  white-space: nowrap;
+}
+
+.dark .grmn-agent-chip {
+  border-color: color-mix(in srgb, var(--color-darkmode-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--color-darkmode-primary) 14%, transparent);
+  color: var(--color-darkmode-primary);
+}
+
+.grmn-agent-step {
+  padding: 1.1rem 1.15rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+}
+
+.dark .grmn-agent-step {
+  border-color: var(--color-darkmode-border);
+  background: #0d1016;
+}
+
+.grmn-agent-cmd {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, var(--color-border) 55%, transparent);
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-agent-cmd {
+  background: #171c28;
+  color: #e6ebf4;
+}
+
+.grmn-chamfer-card code,
+.grmn-agent-step p code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  padding: 0.08rem 0.3rem;
+  border-radius: 0.2rem;
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-chamfer-card code,
+.dark .grmn-agent-step p code {
+  background: color-mix(in srgb, var(--color-darkmode-primary) 18%, transparent);
+  color: #ffffff;
+}
+
 /* Dotted Grid Background Overlay */
 .grmn-section-grid {
   position: absolute;
@@ -195,8 +286,8 @@
   position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem 0;
-  padding: 0.85rem 1rem;
+  gap: 0.75rem 0.5rem;
+  padding: 0.8rem 0.9rem;
   background: var(--color-body);
   border: 1px solid var(--color-border);
   clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
@@ -204,7 +295,8 @@
 
 @media (min-width: 640px) {
   .grmn-hud-bar {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(4, max-content);
+    justify-content: space-between;
     gap: 0;
   }
 }
@@ -243,16 +335,20 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 0.1rem 0.65rem;
+  padding: 0.1rem 0.45rem;
 }
 
 @media (min-width: 640px) {
+  .grmn-hud-cell:not(:first-child) {
+    padding-left: 0.95rem;
+  }
+
   .grmn-hud-cell:not(:first-child)::before {
     content: "";
     position: absolute;
-    left: 0;
-    top: 15%;
-    bottom: 15%;
+    left: 0.15rem;
+    top: 14%;
+    bottom: 14%;
     width: 1.5px;
     background: color-mix(in srgb, var(--color-primary) 55%, transparent);
     transform: skewX(-16deg);
@@ -265,10 +361,11 @@
 
 .grmn-hud-label {
   font-family: "Chakra Petch", sans-serif;
-  font-size: 0.68rem;
+  font-size: 0.65rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  white-space: nowrap;
   color: var(--color-text-light);
 }
 
@@ -279,8 +376,10 @@
 .grmn-hud-value {
   margin-top: 0.15rem;
   font-family: "Chakra Petch", sans-serif;
-  font-size: 1.05rem;
+  font-size: 0.95rem;
   font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-dark);
 }
@@ -452,6 +551,38 @@
   text-transform: uppercase;
   color: #94a0b4;
   white-space: nowrap;
+}
+
+.grmn-compile-caption {
+  padding: 0.75rem 1rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--color-text);
+}
+
+.dark .grmn-compile-caption {
+  border-color: var(--color-darkmode-border);
+  background: #0d1016;
+  color: var(--color-darkmode-text);
+}
+
+.grmn-compile-caption code,
+.grmn-hero-inner p code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-compile-caption code,
+.dark .grmn-hero-inner p code {
+  background: color-mix(in srgb, var(--color-darkmode-primary) 18%, transparent);
+  color: #ffffff;
 }
 
 /* Visual APK Footprint Comparison Panel */
@@ -952,4 +1083,319 @@
 
 .py2apk-faq-body {
   padding: 0 1.35rem 1.2rem;
+}
+
+.py2apk-faq-body a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.dark .py2apk-faq-body a {
+  color: var(--color-darkmode-primary);
+}
+
+/* App Showcase Slider Hero */
+.grmn-showcase-well {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-light);
+}
+
+.dark .grmn-showcase-well {
+  border-color: var(--color-darkmode-border);
+  background: var(--color-darkmode-light);
+}
+
+.grmn-showcase-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.5rem 1.75rem 1.25rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.dark .grmn-showcase-header {
+  border-bottom-color: var(--color-darkmode-border);
+}
+
+.grmn-showcase-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.grmn-showcase-counter {
+  margin-right: 0.35rem;
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  color: var(--color-text-light);
+}
+
+.dark .grmn-showcase-counter {
+  color: var(--color-darkmode-text-light);
+}
+
+.grmn-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  color: var(--color-text-dark);
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.grmn-icon-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.dark .grmn-icon-btn {
+  border-color: var(--color-darkmode-border);
+  background: #0d1016;
+  color: #e6ebf4;
+}
+
+.dark .grmn-icon-btn:hover {
+  border-color: var(--color-darkmode-primary);
+  color: var(--color-darkmode-primary);
+}
+
+/* Circular SVG Progress Ring Timer Button */
+.grmn-ring-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-dark);
+  cursor: pointer;
+}
+
+.dark .grmn-ring-btn {
+  color: #ffffff;
+}
+
+.grmn-ring-svg {
+  transform: rotate(-90deg);
+}
+
+.grmn-ring-track {
+  stroke: var(--color-border);
+}
+
+.dark .grmn-ring-track {
+  stroke: #262d3d;
+}
+
+.grmn-ring-progress {
+  stroke: var(--color-primary);
+  stroke-linecap: round;
+}
+
+.dark .grmn-ring-progress {
+  stroke: var(--color-darkmode-primary);
+}
+
+.grmn-ring-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.grmn-showcase-body {
+  padding: 1.75rem 1.75rem 2rem;
+}
+
+@media (min-width: 1024px) {
+  .grmn-showcase-body {
+    padding: 2.25rem 2.75rem;
+  }
+}
+
+.grmn-size-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-size-pill {
+  border-color: var(--color-darkmode-border);
+  background: #0d1016;
+  color: #e6ebf4;
+}
+
+.grmn-feature-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.3rem 0.65rem;
+  border-radius: 0.35rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem;
+  color: var(--color-text);
+}
+
+.dark .grmn-feature-chip {
+  border-color: var(--color-darkmode-border);
+  background: #0d1016;
+  color: #cbd5e1;
+}
+
+.grmn-showcase-cmd {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.85rem;
+  border-radius: 0.45rem;
+  border: 1px solid #262d3d;
+  background: #0d1016;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  color: #e6ebf4;
+}
+
+.grmn-showcase-cmd code {
+  font-family: inherit;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.grmn-showcase-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24rem;
+  padding: 0.75rem;
+  border-radius: 0.65rem;
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--color-primary) 10%, transparent), transparent 72%);
+}
+
+.dark .grmn-showcase-stage {
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--color-darkmode-primary) 14%, transparent), transparent 72%);
+}
+
+.grmn-showcase-img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 28rem;
+  height: auto;
+  object-fit: contain;
+}
+
+.grmn-showcase-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--color-border);
+  background: var(--color-body);
+}
+
+@media (min-width: 768px) {
+  .grmn-showcase-tabs {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.dark .grmn-showcase-tabs {
+  border-top-color: var(--color-darkmode-border);
+  background: #0d1016;
+}
+
+.grmn-showcase-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.9rem 0.75rem;
+  border: 0;
+  border-right: 1px solid var(--color-border);
+  background: transparent;
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-light);
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.grmn-showcase-tab:last-child {
+  border-right: 0;
+}
+
+.dark .grmn-showcase-tab {
+  border-right-color: var(--color-darkmode-border);
+  color: var(--color-darkmode-text-light);
+}
+
+.grmn-showcase-tab:hover {
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-showcase-tab:hover {
+  color: #ffffff;
+}
+
+.grmn-showcase-tab[aria-selected="true"] {
+  color: var(--color-text-dark);
+  background: color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+.dark .grmn-showcase-tab[aria-selected="true"] {
+  color: #ffffff;
+  background: color-mix(in srgb, var(--color-darkmode-primary) 12%, transparent);
+}
+
+.grmn-showcase-tab[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--color-primary);
+}
+
+.dark .grmn-showcase-tab[aria-selected="true"]::before {
+  background: var(--color-darkmode-primary);
+}
+
+.grmn-tab-index {
+  color: var(--color-primary);
+}
+
+.dark .grmn-tab-index {
+  color: var(--color-darkmode-primary);
 }

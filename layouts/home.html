@@ -9,12 +9,17 @@
           <div class="row items-center gap-y-10">
             <!-- Left: Stacked Display Headline + CTAs + Telemetry HUD -->
             <div class="lg:col-5">
-              <h1 class="grmn-hero-title mb-5">
+              <h1 class="grmn-hero-title mb-4">
                 <span class="block">{{ .Params.hero.title_line1 }}</span>
                 <span class="block">{{ .Params.hero.title_line2 }}</span>
                 <span class="block text-primary dark:text-darkmode-primary">{{ .Params.hero.title_accent }}</span>
               </h1>
-              <p class="mb-7 max-w-xl text-base leading-relaxed lg:text-[1.05rem]">
+              {{ with .Params.hero.lead }}
+                <p class="grmn-hero-lead mb-2.5">
+                  {{ . }}
+                </p>
+              {{ end }}
+              <p class="mb-7 max-w-xl text-base leading-relaxed lg:text-[1.02rem]">
                 {{ .Params.hero.subtitle | markdownify }}
               </p>
               <div class="mb-7 flex flex-wrap items-center gap-3">
@@ -107,6 +112,11 @@
                   </div>
                 </div>
               </div>
+              {{ with .Params.hero.compile_caption }}
+                <p class="grmn-compile-caption mt-4">
+                  {{ . | markdownify }}
+                </p>
+              {{ end }}
             </div>
           </div>
         </div>
@@ -169,6 +179,37 @@
           </div>
         </div>
       </div>
+
+      <!-- Coding-Agent Feedback Loop Band -->
+      {{ with .Params.agent_loop }}
+        <div class="grmn-agent-band mt-10">
+          <div class="mb-6 flex flex-col justify-between gap-2 md:flex-row md:items-end">
+            <div>
+              <h2 class="h3 uppercase tracking-tight">{{ .title }}</h2>
+              <p class="mt-1 max-w-2xl text-sm leading-relaxed text-text-light dark:text-darkmode-text-light">
+                {{ .subtitle | markdownify }}
+              </p>
+            </div>
+            <span class="grmn-agent-chip">Python-Native · Zero Gradle</span>
+          </div>
+          <div class="grid gap-4 md:grid-cols-3">
+            {{ range $i, $step := .steps }}
+              <div class="grmn-agent-step">
+                <div class="mb-3 flex items-center justify-between gap-2">
+                  <span class="grmn-stage-num">0{{ add $i 1 }}</span>
+                  <code class="grmn-agent-cmd">$ {{ $step.cmd }}</code>
+                </div>
+                <h3 class="font-secondary mb-1.5 text-base font-bold uppercase tracking-tight text-text-dark dark:text-darkmode-text-dark">
+                  {{ $step.title }}
+                </h3>
+                <p class="text-sm leading-relaxed text-text-light dark:text-darkmode-text-light">
+                  {{ $step.desc | markdownify }}
+                </p>
+              </div>
+            {{ end }}
+          </div>
+        </div>
+      {{ end }}
 
       <!-- Engineering Advantages Row -->
       <div class="mt-10 grid gap-5 md:grid-cols-3">
@@ -460,8 +501,17 @@
   </section>
 
   <!-- Compilation Pipeline -->
-  <section id="pipeline" class="section-sm py2apk-anchor">
-    <div class="container">
+  <section id="pipeline" class="section-sm py2apk-anchor relative overflow-hidden">
+    <svg class="grmn-section-grid" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="grmn-grid-pattern-pipeline" width="36" height="36" patternUnits="userSpaceOnUse">
+          <path d="M 36 0 L 0 0 0 36" fill="none" class="grmn-grid-line" stroke-width="1" />
+          <circle cx="0" cy="0" r="1.4" class="grmn-grid-dot" />
+        </pattern>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#grmn-grid-pattern-pipeline)" />
+    </svg>
+    <div class="container relative z-10">
       <div class="mx-auto mb-8 max-w-3xl text-center">
         <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.pipeline.title }}</h2>
         <p class="text-base leading-relaxed">{{ .Params.pipeline.subtitle | markdownify }}</p>
@@ -474,7 +524,7 @@
               <span class="font-mono text-xs text-primary dark:text-darkmode-primary">{{ $step.ext }}</span>
             </div>
             <h3 class="h6 mb-1.5 uppercase">{{ $step.name }}</h3>
-            <p class="text-xs leading-relaxed text-text-light dark:text-darkmode-text-light">{{ $step.desc }}</p>
+            <p class="text-xs leading-relaxed text-text-light dark:text-darkmode-text-light">{{ $step.desc | markdownify }}</p>
           </div>
         {{ end }}
       </div>
@@ -484,9 +534,26 @@
   <!-- Quick Start -->
   <section id="quick-start" class="section-sm py2apk-anchor">
     <div class="container">
-      <div class="mx-auto mb-8 max-w-3xl text-center">
-        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.quickstart.title }}</h2>
-        <p class="text-base leading-relaxed">{{ .Params.quickstart.subtitle | markdownify }}</p>
+      <div class="mx-auto mb-8 flex max-w-4xl flex-col items-center justify-center gap-6 text-center md:flex-row md:text-left">
+        {{ with resources.Get "images/quickstart-emblem.png" }}
+          {{ $emblemWebp := .Resize "440x webp q90" }}
+          {{ $emblemPng := .Resize "440x png" }}
+          <picture class="grmn-quickstart-emblem shrink-0">
+            <source srcset="{{ $emblemWebp.RelPermalink }}" type="image/webp" />
+            <img
+              src="{{ $emblemPng.RelPermalink }}"
+              alt="Py2APK motorsport launch emblem"
+              width="196"
+              height="127"
+              loading="lazy"
+              decoding="async"
+              class="h-auto w-[168px] sm:w-[196px]" />
+          </picture>
+        {{ end }}
+        <div>
+          <h2 class="h2 mb-2 uppercase tracking-tight">{{ .Params.quickstart.title }}</h2>
+          <p class="text-base leading-relaxed">{{ .Params.quickstart.subtitle | markdownify }}</p>
+        </div>
       </div>
       <div class="grid gap-4 md:grid-cols-2">
         {{ range $i, $step := .Params.quickstart.steps }}
@@ -504,6 +571,144 @@
       </div>
     </div>
   </section>
+
+  <!-- App Showcase Slider Hero -->
+  {{ with .Params.showcase }}
+    <section id="showcase" class="section-sm py2apk-anchor">
+      <div class="container">
+        <div class="grmn-showcase-well" data-showcase-interval="6500">
+          <div class="grmn-stripe"></div>
+
+          <!-- Top Header + Circular Progress Timer & Controls -->
+          <div class="grmn-showcase-header">
+            <div>
+              <h2 class="h3 uppercase tracking-tight">{{ .title }}</h2>
+              <p class="mt-1 text-sm text-text-light dark:text-darkmode-text-light">
+                {{ .subtitle }}
+              </p>
+            </div>
+
+            <div class="grmn-showcase-controls">
+              <span class="grmn-showcase-counter" aria-live="polite">
+                <span data-showcase-current>01</span> / 0{{ len .slides }}
+              </span>
+
+              <button
+                type="button"
+                class="grmn-icon-btn"
+                data-showcase-prev
+                aria-label="Previous app slide">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+              </button>
+
+              <!-- Circular SVG Timer Ring + Play/Pause -->
+              <button
+                type="button"
+                class="grmn-ring-btn"
+                data-showcase-toggle
+                aria-label="Pause auto-advance"
+                aria-pressed="false">
+                <svg class="grmn-ring-svg" width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
+                  <circle class="grmn-ring-track" cx="19" cy="19" r="16" fill="none" stroke-width="2.5" />
+                  <circle class="grmn-ring-progress" cx="19" cy="19" r="16" fill="none" stroke-width="2.5" stroke-dasharray="100.53" stroke-dashoffset="0" />
+                </svg>
+                <span class="grmn-ring-icon grmn-icon-pause" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="1.5" width="2.8" height="9" rx="0.6"/><rect x="7.2" y="1.5" width="2.8" height="9" rx="0.6"/></svg>
+                </span>
+                <span class="grmn-ring-icon grmn-icon-play hidden" aria-hidden="true">
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M3 1.8l7.5 4.2L3 10.2V1.8z"/></svg>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="grmn-icon-btn"
+                data-showcase-next
+                aria-label="Next app slide">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Slides -->
+          <div class="grmn-showcase-body">
+            {{ range $idx, $slide := .slides }}
+              {{ $img := resources.Get $slide.image }}
+              {{ $imgWebp := $img.Resize "x720 webp q88" }}
+              {{ $imgPng := $img.Resize "x720 png" }}
+              <div
+                class="grmn-showcase-slide"
+                data-showcase-slide="{{ $idx }}"
+                role="tabpanel"
+                aria-label="{{ $slide.title }}"
+                {{ if ne $idx 0 }}hidden{{ end }}>
+                <div class="row items-center gap-y-8">
+                  <div class="lg:col-6">
+                    <div class="mb-3 flex flex-wrap items-center gap-2">
+                      <span class="grmn-agent-chip">{{ $slide.badge }}</span>
+                      <span class="grmn-size-pill">{{ $slide.apk_size }}</span>
+                    </div>
+                    <h3 class="h2 mb-3 uppercase tracking-tight">
+                      {{ $slide.title }}
+                    </h3>
+                    <p class="mb-5 text-base leading-relaxed text-text dark:text-darkmode-text">
+                      {{ $slide.summary }}
+                    </p>
+                    <div class="mb-6 flex flex-wrap gap-2">
+                      {{ range $slide.features }}
+                        <span class="grmn-feature-chip">{{ . }}</span>
+                      {{ end }}
+                    </div>
+                    {{ if $slide.command }}
+                      <div class="grmn-showcase-cmd">
+                        <code>$ {{ $slide.command }}</code>
+                        <button type="button" class="grmn-copy-btn" data-copy="{{ $slide.command }}">Copy</button>
+                      </div>
+                    {{ else if $slide.note }}
+                      <p class="text-xs font-medium text-text-light dark:text-darkmode-text-light">
+                        {{ $slide.note }}
+                      </p>
+                    {{ end }}
+                  </div>
+
+                  <div class="lg:col-6">
+                    <div class="grmn-showcase-stage">
+                      <picture>
+                        <source srcset="{{ $imgWebp.RelPermalink }}" type="image/webp" />
+                        <img
+                          src="{{ $imgPng.RelPermalink }}"
+                          alt="{{ $slide.alt }}"
+                          width="{{ $imgPng.Width }}"
+                          height="{{ $imgPng.Height }}"
+                          loading="lazy"
+                          decoding="async"
+                          class="grmn-showcase-img" />
+                      </picture>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            {{ end }}
+          </div>
+
+          <!-- Bottom App Selector Tabs -->
+          <div class="grmn-showcase-tabs" role="tablist" aria-label="Showcase applications">
+            {{ range $idx, $slide := .slides }}
+              <button
+                type="button"
+                class="grmn-showcase-tab"
+                role="tab"
+                aria-selected="{{ if eq $idx 0 }}true{{ else }}false{{ end }}"
+                data-showcase-goto="{{ $idx }}">
+                <span class="grmn-tab-index">0{{ add $idx 1 }}</span>
+                <span>{{ $slide.tab }}</span>
+              </button>
+            {{ end }}
+          </div>
+        </div>
+      </div>
+    </section>
+  {{ end }}
 
   <!-- FAQ -->
   <section id="faq" class="section-sm py2apk-anchor">
@@ -555,6 +760,80 @@
           }
         });
       });
+
+      // App Showcase Slider with Circular SVG Progress Timer
+      var well = document.querySelector(".grmn-showcase-well");
+      if (well) {
+        var slides = well.querySelectorAll("[data-showcase-slide]");
+        var navTabs = well.querySelectorAll("[data-showcase-goto]");
+        var counterEl = well.querySelector("[data-showcase-current]");
+        var ringEl = well.querySelector(".grmn-ring-progress");
+        var toggleBtn = well.querySelector("[data-showcase-toggle]");
+        var pauseIcon = well.querySelector(".grmn-icon-pause");
+        var playIcon = well.querySelector(".grmn-icon-play");
+        var prevBtn = well.querySelector("[data-showcase-prev]");
+        var nextBtn = well.querySelector("[data-showcase-next]");
+        var duration = parseInt(well.getAttribute("data-showcase-interval"), 10) || 6500;
+        var circumference = 2 * Math.PI * 16;
+        var current = 0;
+        var elapsed = 0;
+        var lastTs = null;
+        var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var userPaused = reducedMotion;
+        var hovering = false;
+
+        function syncToggleUi() {
+          if (!toggleBtn) return;
+          toggleBtn.setAttribute("aria-pressed", userPaused ? "true" : "false");
+          toggleBtn.setAttribute("aria-label", userPaused ? "Resume auto-advance" : "Pause auto-advance");
+          if (pauseIcon) pauseIcon.classList.toggle("hidden", userPaused);
+          if (playIcon) playIcon.classList.toggle("hidden", !userPaused);
+        }
+
+        function showSlide(index) {
+          current = (index + slides.length) % slides.length;
+          slides.forEach(function (s, i) { s.hidden = i !== current; });
+          navTabs.forEach(function (t, i) { t.setAttribute("aria-selected", i === current ? "true" : "false"); });
+          if (counterEl) counterEl.textContent = "0" + (current + 1);
+          elapsed = 0;
+          lastTs = null;
+          if (ringEl) ringEl.style.strokeDashoffset = "0";
+        }
+
+        function tick(ts) {
+          if (lastTs === null) lastTs = ts;
+          var dt = ts - lastTs;
+          lastTs = ts;
+          if (!userPaused && !hovering && !document.hidden) {
+            elapsed += dt;
+            var pct = Math.min(elapsed / duration, 1);
+            if (ringEl) ringEl.style.strokeDashoffset = String(circumference * pct);
+            if (elapsed >= duration) {
+              showSlide(current + 1);
+            }
+          }
+          window.requestAnimationFrame(tick);
+        }
+
+        if (prevBtn) prevBtn.addEventListener("click", function () { showSlide(current - 1); });
+        if (nextBtn) nextBtn.addEventListener("click", function () { showSlide(current + 1); });
+        navTabs.forEach(function (tab) {
+          tab.addEventListener("click", function () {
+            showSlide(parseInt(tab.getAttribute("data-showcase-goto"), 10) || 0);
+          });
+        });
+        if (toggleBtn) {
+          toggleBtn.addEventListener("click", function () {
+            userPaused = !userPaused;
+            lastTs = null;
+            syncToggleUi();
+          });
+        }
+        well.addEventListener("mouseenter", function () { hovering = true; });
+        well.addEventListener("mouseleave", function () { hovering = false; lastTs = null; });
+        syncToggleUi();
+        window.requestAnimationFrame(tick);
+      }
     })();
   </script>
 {{ end }}
