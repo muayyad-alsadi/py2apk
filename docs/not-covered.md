@@ -28,19 +28,12 @@ These are not in the module:
 - One base class per exception: `ServerTimeoutError` extends `TimeoutError`
   so `except TimeoutError` catches it, and `except aiohttp.ClientError`
   does not. `InvalidURL` extends `ClientError` and is not a `ValueError`.
-- The full response body is read before `__aenter__` returns. `resp.content`
-  (`read`, `readline`, `iter_chunked`, `iter_any`) reads from memory, not
-  streamed network chunks.
-- One blocked read can go past `ClientTimeout.total` by at most the time
-  left when that read started.
-- A cancel of a request that waits for an I/O thread sends nothing. A cancel
-  that comes later closes the connection, but the server can already have the
-  request.
-- Not supported: `ws_connect`,
-  `TCPConnector(limit=...)`, module-level `get`/`post` (not in CPython
-  either), HTTP servers, `ssl=False`, `GET` with a body, proxy
-  authentication, `yarl.URL` (`resp.url` is `str`), `RequestInfo`,
-  `TraceConfig`, and Python traceback objects.
+- A cancel before connect sends nothing. A cancel after the request bytes
+  are sent closes the socket, but the server can already have the request.
+- Not supported: module-level `get`/`post` (not in CPython either), HTTP
+  servers, `ssl=False`, `GET` with a body, proxy authentication, `yarl.URL`
+  (`resp.url` is `str`), `RequestInfo`, `TraceConfig`, and Python traceback
+  objects.
 
 ## Results that differ from CPython
 
@@ -80,43 +73,33 @@ These forms compile, but the result is not the same. Read this list first.
 - `json.dumps` of a dataclass uses the text form of `org.json`, with no space
   after `:` and `,`.
 - A `dict` from a Java library can have no fixed order.
-- Passing a grown local `list[T]` (`ArrayList`) to a `list[T]` parameter
-  copies the elements to a Java array; mutations inside the callee do not
-  affect the caller's list, and mutating a `list[T]` parameter raises
-  `this list is an array and cannot be changed`.
 
 ## Functions
 
 ```python
-def total(*numbers: int) -> int: ...
-def make(**options: str) -> None: ...
-def move(x: int, *, fast: bool = False) -> None: ...
+def only_pos(x: int, /) -> None: ...
 def show(value: int | str) -> None: ...
 ```
 
-- `*args`, `**kwargs`, keyword-only, and positional-only parameters.
-- A union of two types. `T | None` compiles. Use `object` and `isinstance`
-  for a value of any type.
+- Positional-only parameters (`/`). (`*args`, `**kwargs`, and keyword-only
+  `*` parameters compile.)
+- A union of two non-`None` types. `T | None` compiles. Use `object` and
+  `isinstance` for a value of any type.
 - Decorators on nested functions, local classes inside functions, default
-  arguments on nested functions used as values, and `lambda i=i:` defaults.
+  arguments on nested functions used as values, and `lambda` with
+  `*args`, `**kwargs`, or defaults (`lambda i=i:`).
 - Cross-module mutable `global` (`from other import count`) and module
   `global` variables whose type is not `int`, `str`, or `float` (such as
   objects or `None`).
-- A default value that is not a literal, such as `(1, 2)` or a call. Use
-  `None`, and test for it.
-- `f(*items)` when more than one number of arguments fits the function, and
-  `f(**options)`.
-
-A parameter that is a list is an array, so the function cannot change it:
-
-```python
-def add(items: list[int]) -> None:
-    items.append(1)
-```
-
-The error is `this list is an array and cannot be changed`. Return a new list,
-or keep the list in a field. A list in a dict, such as `groups["a"].append(1)`,
-has the same limit.
+- A default value that is not a literal or module constant, such as a
+  function call. Use `None`, and test for it.
+- `f(*items)` into a fixed-arity function with omitted required parameters,
+  `f(**options)` when the callee has no `**kwargs`, and Java varargs.
+- Passing a fixed Java array (such as `main`'s `args` or a Java array
+  method result) to a mutating `list[T]` parameter; pass `list(arr)` to
+  copy explicitly. A list inside a dict (`groups["a"].append(1)`) or an
+  inner list (`matrix[0].append(1)`) is also stored as an array and cannot
+  be grown in place.
 
 ## Lambda
 
@@ -142,10 +125,8 @@ keyword call of a function value do not compile.
 
 - Stepped slice assignment (`items[::2] = [1]`), `slice()`, and `a[1, 2]`.
 - `bytearray`.
-- A `yield` that receives a sent value, `yield` in a `lambda`, `yield`
-  inside a `finally` block (in generators, async generators, and
-  `@contextmanager` functions), and `yield from` in an `async def`,
-  which CPython also rejects.
+- A `yield` that receives a sent value, `yield` in a `lambda`, and
+  `yield from` in an `async def` (which CPython also rejects).
 - Generator `send()`. A named generator that is not closed does not run
   its `finally` when it is garbage-collected. Call `close()`.
 - Two starred targets. CPython also rejects them.
@@ -154,16 +135,17 @@ keyword call of a function value do not compile.
 
 ```python
 text = f"{count:n}"
-text = format(count, dyn_spec)
-text = tmpl.format(count)
-text = tmpl % count
+text = local_tmpl.format(count)
+text = local_tmpl % count
 ```
 
-A non-literal template (`tmpl.format(...)`, `tmpl.format_map(m)`, or
-`tmpl % x`), a non-literal `format(x, spec)` spec, `*args`/`**kwargs` in
-`str.format`, `"%d %s" % tuple_var`, the `z` and `n` options, `%b`,
-`%.*d`, literal negative `%0*d` width, and `bytes` with numeric specs do
-not compile. Dynamic negative `%0*d` width raises at run time.
+A runtime, local, class, or cross-module non-literal template
+(`local_tmpl.format(...)`, `local_tmpl.format_map(m)`, or
+`local_tmpl % x`), `*args`/`**kwargs` in `str.format`, `"%d %s" % tuple_var`,
+the `z` and `n` options, `%b`, `%.*d`, literal negative `%0*d` width, and
+`bytes` with numeric specs do not compile. (Module-constant templates and
+dynamic/composed format specs in `f"{x:{spec}}"` and `format(x, spec)`
+compile.) Dynamic negative `%0*d` width raises at run time.
 
 A literal width or precision above 1000000 is rejected at compile time. A
 nested width or precision above 1000000 raises `IllegalArgumentException` at
@@ -259,7 +241,7 @@ not call `__aiter__` on each step. `async with` compiles for classes
 with an async `__aenter__` and `__aexit__`; `asynccontextmanager`
 stays rejected (`aclosing` and `__aexit__(self, *args)` are supported), and
 there is no traceback object.
-`Promise`, awaiting a plain `Callable` value, `async def __init__`,
+Awaiting a raw `Promise`, awaiting a plain `Callable` value, `async def __init__`,
 decorated async definitions, `yield from` in
 an async generator, `-> None` with `yield`, and a return value from an
 async generator stay rejected.
@@ -302,16 +284,19 @@ all threads at once:
 `contextlib.aclosing` also support `async with`. The rest does not exist.
 
 - Tasks run on threads. There is no event loop.
-  [Why our asyncio uses threads](asyncio-threads.md) says why we do not use
-  `java.nio` or virtual threads. A call to an `async def` starts at once on
+  [Why our asyncio uses threads](asyncio-threads.md) says why tasks use a
+  bounded thread pool instead of virtual threads (network streams and
+  `aiohttp` share one `java.nio.channels.Selector` thread). A call to an
+  `async def` starts at once on
   a thread of the pool, and not at the `await`. Two tasks can run at the
   same moment, so two tasks that change the same object can lose a change.
   In CPython, only one task runs between two `await`s.
 - Two threads can finish a task and cancel it at the same moment. So
   `sem.release()` and then `task.cancel()` can still give the permit to the
   task. In CPython, the cancel always comes first there.
-- `asyncio.to_thread(f)` works, but not `from asyncio import to_thread`, and
-  not a function `f` that returns `str` or another object.
+- `asyncio.to_thread(f)` works, but not `from asyncio import to_thread`. A
+  function `f` that returns a non-primitive class or list must be annotated
+  `-> object` with a typed target at the `await` site.
 - `asyncio.Queue[int]` does not compile. Write `asyncio.Queue`.
 - No `except*` syntax (`except ExceptionGroup as eg:` works), no event loop
   objects, transports, `start_server`, or subprocesses.
@@ -375,8 +360,7 @@ the whole module at compile time (not when the line or branch runs), and
 if two functions bind the same local alias to different targets, the
 later binding wins. A project file of the same
 name wins. The host `.py` is used only when neither of those exists.
-`*args` does not compile, so those modules are the subset that
-does. `functools` has only `total_ordering`. `json` reads and writes `dict`, `list`, text, numbers, `bool`, and
+`functools` has only `total_ordering`. `json` reads and writes `dict`, `list`, text, numbers, `bool`, and
 `None`. A dataclass with a list field or with another dataclass does not go
 to JSON. `heapq`, `difflib`, `argparse`, and
 `pprint` are not bundled.
@@ -384,7 +368,8 @@ to JSON. `heapq`, `difflib`, `argparse`, and
 `contextlib` covers `@contextmanager`, `closing`, `nullcontext`, and
 `suppress`. These stay rejected:
 
-- `@dec()`, more than one decorator, and a decorator on a class.
+- Custom decorators (`@dec()`), stacking multiple decorators, and class
+  decorators other than `@dataclass` and `@total_ordering`.
 - Two yields, or a yield inside a loop, under `@contextmanager`.
 - `suppress` given a value that is not a type name, and `ExceptionGroup`.
 - `closing` on a value that is not `AutoCloseable`.
@@ -397,20 +382,11 @@ to JSON. `heapq`, `difflib`, `argparse`, and
   default (`0`/`None`) instead of raising `UnboundLocalError`; the compiler
   emits a compile-time warning.
 - `a += (len(a) for ...)` reading a list while growing is unsupported.
-  Passing a named Java array (such as `main`'s `args` or a local from a Java
-  array method) to a mutating `list[T]` parameter is rejected; pass
-  `list(arr)` to copy explicitly.
 - `dict |= [("a", 1)]` (iterable-of-pairs RHS), unannotated `a = {}; a |= {...}`,
   and custom `__or__`/`__ior__` on user classes are unsupported. Mixing
   `int` and `float` values in `d1 | d2` widens to `float`.
-- `gen.send(val)`, GC-time finalization of unclosed named generators,
-  cross-thread `close()`, and early-exit cleanup for `islice(gen(), 1)` or
-  `any(... for x in gen())` are unsupported.
-- `f(*items)` into a fixed-arity function with omitted required parameters,
-  `f(**options)` without `**kwargs`, Java varargs, and `lambda` with
-  `*args`/`**kwargs`/defaults are unsupported.
-- Cross-module constant format templates and class/local constant templates
-  are unsupported (runtime dynamic and composed format specs are supported).
+- Cross-thread `gen.close()`, and early-exit cleanup for `islice(gen(), 1)`
+  or `any(... for x in gen())` are unsupported.
 - Tuple keys in `KeyError`, Java-backed `e.args` on mapped Java exceptions
   (`ValueError`, `IndexError`, `StopIteration`), and `RuntimeException`
   hierarchy differences remain limited by the JVM exception model.
