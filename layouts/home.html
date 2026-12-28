@@ -54,22 +54,24 @@
                     <span class="grmn-dot-white"></span>
                     <span class="grmn-dot-dark"></span>
                   </span>
-                  <span>main_activity.py → app.signed.apk</span>
-                  <span style="color:#ff4d5e;font-weight:700;">4 KB</span>
+                  <span>main_activity.py → blank.apk</span>
+                  <span style="color:#ff4d5e;font-weight:700;">1.3 KB .dex · 3.2 KB .apk</span>
                 </div>
                 <pre class="grmn-code-body"><code><span class="tok-kw">from</span> android.app <span class="tok-kw">import</span> <span class="tok-ty">Activity</span>
 <span class="tok-kw">from</span> android.os <span class="tok-kw">import</span> <span class="tok-ty">Bundle</span>
+<span class="tok-kw">from</span> android.view <span class="tok-kw">import</span> <span class="tok-ty">Gravity</span>
 <span class="tok-kw">from</span> android.widget <span class="tok-kw">import</span> <span class="tok-ty">TextView</span>
 
 <span class="tok-kw">class</span> <span class="tok-ty">MainActivity</span>(<span class="tok-ty">Activity</span>):
     <span class="tok-kw">def</span> <span class="tok-fn">onCreate</span>(self, state: <span class="tok-ty">Bundle</span>) -&gt; <span class="tok-kw">None</span>:
         <span class="tok-fn">super</span>().onCreate(state)
-        view = <span class="tok-ty">TextView</span>(self)
-        view.setText(<span class="tok-str">"Hello from 4 KB Python!"</span>)
-        view.setTextSize(<span class="tok-num">24</span>)
-        self.setContentView(view)
+        welcome = <span class="tok-ty">TextView</span>(self)
+        welcome.setText(<span class="tok-str">"Welcome to my first app"</span>)
+        welcome.setTextSize(<span class="tok-num">24</span>)
+        welcome.setGravity(<span class="tok-ty">Gravity</span>.CENTER)
+        self.setContentView(welcome)
 
-<span class="tok-cmt"># Python AST → Jasmin (.j) → R8 (.dex) → 4 KB APK</span></code></pre>
+<span class="tok-cmt"># Python AST → Jasmin (.j) → R8 (.dex 1.3 KB) → (.apk 3.2 KB)</span></code></pre>
               </div>
             </div>
           </div>
@@ -131,7 +133,7 @@
 
       <div class="mb-5 flex flex-wrap justify-center gap-2.5" role="tablist" aria-label="Py2APK code snippets">
         <button type="button" class="grmn-tab-btn" role="tab" aria-selected="true" aria-controls="panel-hello" data-tab="panel-hello">
-          01 · Hello Android (4 KB)
+          01 · Hello Android
         </button>
         <button type="button" class="grmn-tab-btn" role="tab" aria-selected="false" aria-controls="panel-asyncio" data-tab="panel-asyncio">
           02 · True AsyncIO + aiohttp
@@ -140,7 +142,7 @@
           03 · Async GPS Promise
         </button>
         <button type="button" class="grmn-tab-btn" role="tab" aria-selected="false" aria-controls="panel-jasmin" data-tab="panel-jasmin">
-          04 · Direct Jasmin Output
+          04 · 1.3 KB DEX / Smali
         </button>
       </div>
 
@@ -274,34 +276,37 @@
         </div>
       </div>
 
-      <!-- Panel 4: Direct Jasmin Output -->
+      <!-- Panel 4: R8-Optimized 1.3 KB DEX / Smali Output -->
       <div id="panel-jasmin" class="grmn-tab-panel" role="tabpanel" hidden>
         <div class="grmn-code-deck">
           <div class="grmn-code-header">
-            <span>.py2apk/j/MainActivity.j — Direct Jasmin Assembly</span>
-            <span style="color:#7dd3fc;">Inspectable · Zero Interpreter Overhead</span>
+            <span>smali/com/example/blank/MainActivity.smali — Actual Disassembled DEX</span>
+            <span style="color:#7dd3fc;">1.3 KB classes.dex · 3.2 KB APK · 1 Class Total</span>
           </div>
-          <pre class="grmn-code-body"><code><span class="tok-kw">.class public</span> com/example/app/MainActivity
-<span class="tok-kw">.super</span> android/app/Activity
+          <pre class="grmn-code-body"><code><span class="tok-kw">.class public</span> <span class="tok-ty">Lcom/example/blank/MainActivity;</span>
+<span class="tok-kw">.super</span> <span class="tok-ty">Landroid/app/Activity;</span>
 
-<span class="tok-kw">.method public</span> onCreate(Landroid/os/Bundle;)V
-    <span class="tok-kw">.limit stack</span> 3
-    <span class="tok-kw">.limit locals</span> 3
-    aload_0
-    aload_1
-    invokespecial android/app/Activity/onCreate(Landroid/os/Bundle;)V
-    <span class="tok-kw">new</span> android/widget/TextView
-    dup
-    aload_0
-    invokespecial android/widget/TextView/&lt;init&gt;(Landroid/content/Context;)V
-    astore_2
-    aload_2
-    ldc <span class="tok-str">"Hello from 4 KB Python!"</span>
-    invokevirtual android/widget/TextView/setText(Ljava/lang/CharSequence;)V
-    aload_0
-    aload_2
-    invokevirtual com/example/app/MainActivity/setContentView(Landroid/view/View;)V
-    return
+<span class="tok-cmt"># direct methods</span>
+<span class="tok-kw">.method public constructor</span> <span class="tok-fn">&lt;init&gt;</span>()V
+    <span class="tok-kw">.locals</span> <span class="tok-num">0</span>
+    invoke-direct {p0}, Landroid/app/Activity;-&gt;&lt;init&gt;()V
+    return-void
+<span class="tok-kw">.end method</span>
+
+<span class="tok-cmt"># virtual methods</span>
+<span class="tok-kw">.method public</span> <span class="tok-fn">onCreate</span>(Landroid/os/Bundle;)V
+    <span class="tok-kw">.locals</span> <span class="tok-num">1</span>
+    invoke-super {p0, p1}, Landroid/app/Activity;-&gt;onCreate(Landroid/os/Bundle;)V
+    new-instance p1, Landroid/widget/TextView;
+    invoke-direct {p1, p0}, Landroid/widget/TextView;-&gt;&lt;init&gt;(Landroid/content/Context;)V
+    const-string v0, <span class="tok-str">"Welcome to my first app"</span>
+    invoke-virtual {p1, v0}, Landroid/widget/TextView;-&gt;setText(Ljava/lang/CharSequence;)V
+    const/high16 v0, <span class="tok-num">0x41c00000</span>    <span class="tok-cmt"># 24.0f</span>
+    invoke-virtual {p1, v0}, Landroid/widget/TextView;-&gt;setTextSize(F)V
+    sget v0, Landroid/view/Gravity;-&gt;CENTER:I
+    invoke-virtual {p1, v0}, Landroid/widget/TextView;-&gt;setGravity(I)V
+    invoke-virtual {p0, p1}, Landroid/app/Activity;-&gt;setContentView(Landroid/view/View;)V
+    return-void
 <span class="tok-kw">.end method</span></code></pre>
         </div>
       </div>
