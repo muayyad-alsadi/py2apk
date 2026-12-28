@@ -76,7 +76,7 @@ benefits:
       title: "Direct Android & Maven APIs"
       description: "Import `android.app.Activity`, `android.widget.*`, or Maven `.jar`/`.aar` libraries with full signature lookup via `jars.db`."
     - tag: "Lean Toolchain"
-      title: "No Android Studio Needed"
+      title: "Self-Contained CLI Toolchain"
       description: "Pure Python + Java + cached Jasmin, R8, apktool, and uber-apk-signer. Build signed APKs straight from your terminal."
 
 snippets:

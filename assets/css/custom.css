@@ -240,18 +240,19 @@
   color: #e6ebf4;
 }
 
-.grmn-chamfer-card code,
-.grmn-agent-step p code {
+/* Shared Inline Code Pill for Prose & FAQ */
+main p code:not(.grmn-agent-cmd),
+.py2apk-faq-body code {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.88em;
-  padding: 0.08rem 0.3rem;
-  border-radius: 0.2rem;
+  font-size: 0.87em;
+  padding: 0.06rem 0.28rem;
+  border-radius: 0.22rem;
   background: color-mix(in srgb, var(--color-primary) 10%, transparent);
   color: var(--color-text-dark);
 }
 
-.dark .grmn-chamfer-card code,
-.dark .grmn-agent-step p code {
+.dark main p code:not(.grmn-agent-cmd),
+.dark .py2apk-faq-body code {
   background: color-mix(in srgb, var(--color-darkmode-primary) 18%, transparent);
   color: #ffffff;
 }
@@ -569,22 +570,6 @@
   color: var(--color-darkmode-text);
 }
 
-.grmn-compile-caption code,
-.grmn-hero-inner p code {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.88em;
-  padding: 0.1rem 0.35rem;
-  border-radius: 0.25rem;
-  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
-  color: var(--color-text-dark);
-}
-
-.dark .grmn-compile-caption code,
-.dark .grmn-hero-inner p code {
-  background: color-mix(in srgb, var(--color-darkmode-primary) 18%, transparent);
-  color: #ffffff;
-}
-
 /* Visual APK Footprint Comparison Panel */
 .grmn-footprint-panel {
   position: relative;
@@ -711,66 +696,6 @@
 
 .dark .grmn-chamfer-card:hover {
   border-color: var(--color-darkmode-primary);
-}
-
-/* Motorsport Badge */
-.grmn-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.3rem 0.8rem;
-  border-radius: 0.25rem;
-  font-family: "Chakra Petch", sans-serif;
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  background: #0c0e12;
-  color: #ffffff;
-  border-left: 4px solid #eb0a1e;
-}
-
-.dark .grmn-badge {
-  background: #1b202c;
-  color: #ffffff;
-  border-left-color: #ff2438;
-}
-
-/* Telemetry Spec Strip */
-.grmn-telemetry-card {
-  position: relative;
-  border-radius: 0.625rem;
-  border: 1px solid var(--color-border);
-  background: var(--color-body);
-  padding: 1.25rem 1.35rem;
-  border-top: 3px solid var(--color-primary);
-}
-
-.dark .grmn-telemetry-card {
-  border-color: var(--color-darkmode-border);
-  background: var(--color-darkmode-light);
-  border-top-color: var(--color-darkmode-primary);
-}
-
-.grmn-stat-value {
-  font-family: "Chakra Petch", sans-serif;
-  font-size: clamp(1.7rem, 2.8vw, 2.25rem);
-  font-weight: 700;
-  line-height: 1.05;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-dark);
-}
-
-.dark .grmn-stat-value {
-  color: var(--color-darkmode-text-dark);
-}
-
-.grmn-stat-unit {
-  color: var(--color-primary);
-}
-
-.dark .grmn-stat-unit {
-  color: var(--color-darkmode-primary);
 }
 
 /* Standard Cards */
@@ -1313,6 +1238,21 @@
   object-fit: contain;
 }
 
+@keyframes grmnFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.grmn-showcase-slide:not([hidden]) {
+  animation: grmnFadeIn 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grmn-showcase-slide:not([hidden]) {
+    animation: none;
+  }
+}
+
 .grmn-showcase-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1340,6 +1280,7 @@
   padding: 0.9rem 0.75rem;
   border: 0;
   border-right: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
   background: transparent;
   font-family: "Chakra Petch", sans-serif;
   font-size: 0.8rem;
@@ -1351,12 +1292,31 @@
   transition: color 140ms ease, background-color 140ms ease;
 }
 
-.grmn-showcase-tab:last-child {
-  border-right: 0;
+@media (max-width: 767px) {
+  .grmn-showcase-tab:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .grmn-showcase-tab:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    border-right: 0;
+    border-bottom: 0;
+  }
+}
+
+@media (min-width: 768px) {
+  .grmn-showcase-tab {
+    border-bottom: 0;
+  }
+
+  .grmn-showcase-tab:last-child {
+    border-right: 0;
+  }
 }
 
 .dark .grmn-showcase-tab {
   border-right-color: var(--color-darkmode-border);
+  border-bottom-color: var(--color-darkmode-border);
   color: var(--color-darkmode-text-light);
 }
 

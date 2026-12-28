@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-28T15:00:00+03:00",
+  "title": "Design System: Py2APK",
+  "extensions": {
+    "colorMeta": {
+      "crimson-light": {
+        "role": "primary",
+        "displayName": "GRMN Crimson Light",
+        "canonical": "#D60A1C",
+        "tonalRamp": [
+          "#3B0308",
+          "#61050D",
+          "#8A0712",
+          "#B30918",
+          "#D60A1C",
+          "#EB2E3E",
+          "#F5707B",
+          "#FDE4E6"
+        ]
+      },
+      "crimson-accent": {
+        "role": "accent",
+        "displayName": "GRMN Racing Red",
+        "canonical": "#EB0A1E",
+        "tonalRamp": [
+          "#400308",
+          "#6B050E",
+          "#990714",
+          "#C40819",
+          "#EB0A1E",
+          "#FF3B4E",
+          "#FF8591",
+          "#FFE8EA"
+        ]
+      },
+      "crimson-dark": {
+        "role": "primary",
+        "displayName": "GRMN Crimson Dark",
+        "canonical": "#FF2438",
+        "tonalRamp": [
+          "#4A040B",
+          "#780712",
+          "#A80B1A",
+          "#D91427",
+          "#FF2438",
+          "#FF5C6B",
+          "#FF99A3",
+          "#FFEBEF"
+        ]
+      },
+      "carbon-body": {
+        "role": "neutral",
+        "displayName": "Carbon Obsidian",
+        "canonical": "#0B0D11",
+        "tonalRamp": [
+          "#0B0D11",
+          "#131720",
+          "#1E2430",
+          "#2F3747",
+          "#525A66",
+          "#94A0B4",
+          "#D8DCE2",
+          "#F4F5F7"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Hero 3-line stacked headline."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Section H2/H3 uppercase titles."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Prose, descriptions, and FAQ answers."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Code panes, CLI commands, and inline code pills."
+      }
+    },
+    "shadows": [
+      {
+        "name": "code-deck",
+        "value": "0 14px 36px -18px rgba(12, 14, 18, 0.45)",
+        "purpose": "Subtle downward lift on dark code decks."
+      },
+      {
+        "name": "compile-chassis",
+        "value": "0 18px 40px -22px rgba(12, 14, 18, 0.55)",
+        "purpose": "Lift on the hero split compilation chassis."
+      }
+    ],
+    "motion": [
+      {
+        "name": "hover-fast",
+        "value": "150ms ease",
+        "purpose": "Border, color, and -2px card hover transitions."
+      },
+      {
+        "name": "slide-fade",
+        "value": "180ms ease-out",
+        "purpose": "App showcase slide fade-in."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary GRMN crimson CTA button.",
+      "html": "<button class=\"ds-btn-primary\">Get Started →</button>",
+      "css": ".ds-btn-primary{background:#D60A1C;color:#fff;font-family:'Inter',sans-serif;font-weight:600;font-size:14px;padding:10px 22px;border:1px solid #D60A1C;border-radius:7px;cursor:pointer;transition:background .15s ease}.ds-btn-primary:hover{background:#EB0A1E}.ds-btn-primary:focus-visible{outline:2px solid #D60A1C;outline-offset:2px}"
+    },
+    {
+      "name": "Navbar Install Pill",
+      "kind": "button",
+      "refersTo": "install-pill-dark",
+      "description": "One-click copyable pip install terminal pill.",
+      "html": "<button class=\"ds-install-pill\"><span class=\"ds-prompt\">&gt;_</span><code>pip install py2apk-compiler</code></button>",
+      "css": ".ds-install-pill{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:6px;border:1px solid #232833;background:#131720;color:#e6ebf4;font-family:'JetBrains Mono',monospace;font-size:12px;cursor:pointer}.ds-install-pill:hover{border-color:#FF2438}.ds-prompt{color:#FF2438;font-weight:700}"
+    },
+    {
+      "name": "Telemetry HUD Bar",
+      "kind": "custom",
+      "refersTo": "install-pill-dark",
+      "description": "Chamfered 4-metric HUD strip with slanted crimson dividers.",
+      "html": "<div class=\"ds-hud\"><div class=\"ds-hud-cell\"><span>APK SIZE</span><strong>3.2 KB</strong></div><div class=\"ds-hud-cell ds-div\"><span>DEX SIZE</span><strong>1.3 KB</strong></div><div class=\"ds-hud-cell ds-div\"><span>TOOLING</span><strong>ty + ruff</strong></div><div class=\"ds-hud-cell ds-div\"><span>BUILDS</span><strong>Incremental</strong></div></div>",
+      "css": ".ds-hud{display:grid;grid-template-columns:repeat(4,max-content);justify-content:space-between;padding:12px 14px;background:#0d1016;border:1px solid #262c3a;clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);font-family:'Chakra Petch',sans-serif}.ds-hud-cell{position:relative;display:flex;flex-direction:column;padding:0 8px}.ds-div{padding-left:14px}.ds-div::before{content:'';position:absolute;left:2px;top:14%;bottom:14%;width:1.5px;background:rgba(255,36,56,.65);transform:skewX(-16deg)}.ds-hud-cell span{font-size:10px;font-weight:700;color:#94a0b4;letter-spacing:.08em}.ds-hud-cell strong{font-size:15px;color:#fff;font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Chamfered Pillar Card",
+      "kind": "card",
+      "refersTo": "install-pill-dark",
+      "description": "45-degree chamfered card with diagonal crimson corner slashes.",
+      "html": "<div class=\"ds-card\"><h3>Coding-Agent Ready</h3><p>Post-trained on Python with Rust-based <code>ty</code> and <code>ruff</code> checks.</p></div>",
+      "css": ".ds-card{position:relative;padding:20px;background:#131720;border:1px solid #232833;color:#d7dce5;clip-path:polygon(12px 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%,0 12px);font-family:'Inter',sans-serif}.ds-card::before{content:'';position:absolute;top:0;left:0;width:24px;height:24px;background:linear-gradient(135deg,#FF2438 0 12px,transparent 12px)}.ds-card::after{content:'';position:absolute;bottom:0;right:0;width:24px;height:24px;background:linear-gradient(315deg,#FF2438 0 12px,transparent 12px)}.ds-card h3{margin:0 0 8px;font-family:'Chakra Petch',sans-serif;font-size:16px;color:#fff}.ds-card p{margin:0;font-size:13px;line-height:1.5}.ds-card code{font-family:'JetBrains Mono',monospace;background:rgba(255,36,56,.18);color:#fff;padding:1px 5px;border-radius:3px}"
+    },
+    {
+      "name": "Inline Code Pill",
+      "kind": "chip",
+      "refersTo": "install-pill-dark",
+      "description": "Consistent crimson-tinted monospace pill for prose and FAQ.",
+      "html": "<span class=\"ds-code\">java.nio</span>",
+      "css": ".ds-code{font-family:'JetBrains Mono',monospace;font-size:13px;padding:2px 6px;border-radius:4px;background:rgba(255,36,56,.18);color:#fff}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Track-Tuned Telemetry Chassis",
+    "overview": "Py2APK's visual language draws from Toyota Yaris GRMN motorsport instrument clusters and pit-wall telemetry: crisp hairline borders, 45° chamfered corners, diagonal crimson racing stripes, and high-contrast carbon-obsidian code decks. Both light and dark themes share the same engineered discipline — never soft consumer gradients or decorative neon glow.",
+    "keyCharacteristics": [
+      "Dual-theme parity (crisp white/slate light mode and carbon-obsidian dark mode).",
+      "45° chamfered chassis geometry with diagonal crimson corner slashes.",
+      "Real code, real bytecode, and real Android screenshots as primary visual anchors.",
+      "Restrained motion (180ms fade, smooth SVG timer ring, full prefers-reduced-motion respect)."
+    ],
+    "rules": [
+      {
+        "name": "The Single-Accent Rule",
+        "body": "Crimson is reserved strictly for primary actions, active states, telemetry callouts, and corner slashes — never for large background fills.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do use Chakra Petch uppercase for headings, Inter for prose, and JetBrains Mono strictly for code, commands, and file/package identifiers.",
+      "Do pair tabular-nums with every size metric, table column, and slide counter.",
+      "Do keep both light (#FFFFFF) and dark (#0B0D11) themes verified whenever adding a surface or asset.",
+      "Do serve raster assets via Hugo resources.Get as 2x WebP with PNG fallback."
+    ],
+    "donts": [
+      "Don't add eyebrow/kicker badges above section headings or use emojis as UI icons.",
+      "Don't use zero-offset colored neon glows (box-shadow: 0 0 20px red) or gradient text.",
+      "Don't hardcode equal 1fr tracks on the HUD bar when metric labels/values vary in width — use max-content with justify-content: space-between."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "0ed236696cfb2aa680d7f474a64fc718a3a12f7347f76d71a58d449bd08da16b"
+  }
+}

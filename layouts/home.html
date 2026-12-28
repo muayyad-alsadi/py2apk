@@ -434,9 +434,6 @@
         <div class="p-6 md:p-10">
           <div class="row items-center gap-y-8">
             <div class="lg:col-6">
-              <div class="grmn-badge mb-4">
-                <span>{{ .Params.asyncio.badge }}</span>
-              </div>
               <h2 class="h2 mb-4 uppercase tracking-tight">{{ .Params.asyncio.title }}</h2>
               <p class="mb-4 text-base leading-relaxed">{{ .Params.asyncio.summary | markdownify }}</p>
               <p class="text-sm leading-relaxed text-text-light dark:text-darkmode-text-light">
@@ -560,7 +557,7 @@
           <div class="grmn-code-deck">
             <div class="grmn-code-header">
               <span>0{{ add $i 1 }} · {{ $step.title }}</span>
-              <button type="button" class="grmn-copy-btn" data-copy="{{ $step.command }}">Copy</button>
+              <button type="button" class="grmn-copy-btn" data-copy="{{ $step.command }}" aria-label="Copy command: {{ $step.command }}">Copy</button>
             </div>
             <div class="px-5 pt-4 pb-1 text-xs text-slate-300">
               {{ $step.description | markdownify }}
@@ -637,6 +634,7 @@
               {{ $imgWebp := $img.Resize "x720 webp q88" }}
               {{ $imgPng := $img.Resize "x720 png" }}
               <div
+                id="showcase-slide-{{ $idx }}"
                 class="grmn-showcase-slide"
                 data-showcase-slide="{{ $idx }}"
                 role="tabpanel"
@@ -662,7 +660,7 @@
                     {{ if $slide.command }}
                       <div class="grmn-showcase-cmd">
                         <code>$ {{ $slide.command }}</code>
-                        <button type="button" class="grmn-copy-btn" data-copy="{{ $slide.command }}">Copy</button>
+                        <button type="button" class="grmn-copy-btn" data-copy="{{ $slide.command }}" aria-label="Copy command: {{ $slide.command }}">Copy</button>
                       </div>
                     {{ else if $slide.note }}
                       <p class="text-xs font-medium text-text-light dark:text-darkmode-text-light">
@@ -698,6 +696,7 @@
                 type="button"
                 class="grmn-showcase-tab"
                 role="tab"
+                aria-controls="showcase-slide-{{ $idx }}"
                 aria-selected="{{ if eq $idx 0 }}true{{ else }}false{{ end }}"
                 data-showcase-goto="{{ $idx }}">
                 <span class="grmn-tab-index">0{{ add $idx 1 }}</span>
@@ -831,6 +830,10 @@
         }
         well.addEventListener("mouseenter", function () { hovering = true; });
         well.addEventListener("mouseleave", function () { hovering = false; lastTs = null; });
+        well.addEventListener("keydown", function (e) {
+          if (e.key === "ArrowLeft") { showSlide(current - 1); }
+          else if (e.key === "ArrowRight") { showSlide(current + 1); }
+        });
         syncToggleUi();
         window.requestAnimationFrame(tick);
       }
