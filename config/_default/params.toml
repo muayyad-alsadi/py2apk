@@ -59,7 +59,7 @@ keywords = ["Py2APK", "Python to Android", "Jasmin assembly", "3.2KB APK", "Andr
 description = "Py2APK compiles Python directly into Jasmin assembly and native Android APKs as small as 3.2 KB (1.3 KB classes.dex) — with true AsyncIO and zero bundled runtime."
 author = "Py2APK"
 twitter = ""
-image = "images/og-image.png"
+image = "images/og-card.png"
 
 # cookies (disabled; site ships no cookies or trackers)
 [cookies]
