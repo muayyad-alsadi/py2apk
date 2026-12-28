@@ -1,10 +1,10 @@
 #################### default parameters ################################
 favicon = "images/favicon.png"
-logo = "images/logo.svg"
-logo_darkmode = "images/logo-dark.svg"
-logo_width = "148px"
-logo_height = "36px"
-logo_webp = false
+logo = "images/logo.png"
+logo_darkmode = "images/logo-dark.png"
+logo_width = "106px"
+logo_height = "48px"
+logo_webp = true
 logo_text = "Py2APK"
 
 # navbar fixed to top

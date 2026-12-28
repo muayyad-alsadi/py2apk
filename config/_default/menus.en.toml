@@ -1,12 +1,12 @@
 ############# English navigation ##############
 
 [[main]]
-name = "Why Py2APK"
+name = "Why"
 url = "#why-py2apk"
 weight = 1
 
 [[main]]
-name = "Code Snippets"
+name = "Snippets"
 url = "#snippets"
 weight = 2
 
@@ -29,6 +29,11 @@ weight = 5
 name = "FAQ"
 url = "#faq"
 weight = 6
+
+[[main]]
+name = "GitHub"
+url = "https://github.com/muayyad-alsadi/py2apk"
+weight = 7
 
 # footer menu
 [[footer]]

@@ -1,5 +1,24 @@
 /* Py2APK — Toyota Yaris GRMN Motorsport Theme */
 
+::selection {
+  background: color-mix(in srgb, var(--color-primary) 24%, transparent);
+  color: var(--color-text-dark);
+}
+
+.dark ::selection {
+  background: color-mix(in srgb, var(--color-darkmode-primary) 34%, transparent);
+  color: #ffffff;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.dark :focus-visible {
+  outline-color: var(--color-darkmode-primary);
+}
+
 .py2apk-anchor {
   scroll-margin-top: 5.5rem;
 }
@@ -11,6 +30,78 @@
 
 .dark .header {
   border-bottom-color: color-mix(in srgb, var(--color-darkmode-border) 85%, transparent);
+}
+
+/* Navbar Copyable Install Pill */
+.grmn-nav-install {
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.72rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-light);
+  color: var(--color-text-dark);
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.grmn-nav-install code {
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.grmn-nav-install:hover {
+  border-color: var(--color-primary);
+}
+
+.grmn-nav-install.is-copied {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.dark .grmn-nav-install {
+  border-color: var(--color-darkmode-border);
+  background: #131720;
+  color: #e6ebf4;
+}
+
+.dark .grmn-nav-install:hover,
+.dark .grmn-nav-install.is-copied {
+  border-color: var(--color-darkmode-primary);
+}
+
+.grmn-nav-prompt {
+  color: var(--color-primary);
+  font-weight: 700;
+}
+
+.dark .grmn-nav-prompt {
+  color: var(--color-darkmode-primary);
+}
+
+.grmn-nav-copy-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-text-light);
+}
+
+.grmn-nav-install:hover .grmn-nav-copy-icon {
+  color: var(--color-primary);
+}
+
+.dark .grmn-nav-copy-icon {
+  color: #94a0b4;
+}
+
+.dark .grmn-nav-install:hover .grmn-nav-copy-icon {
+  color: var(--color-darkmode-primary);
 }
 
 /* GRMN Diagonal Racing Stripe Accent Bar */
@@ -57,23 +148,25 @@
 .grmn-hero-inner {
   position: relative;
   z-index: 1;
-  padding: 2.25rem 1.75rem 2.5rem;
+  padding: 2rem 1.5rem 2.25rem;
 }
 
 @media (min-width: 1024px) {
   .grmn-hero-inner {
-    padding: 3.25rem 3.5rem 3.5rem;
+    padding: 2.75rem 2.75rem 3rem;
   }
 }
 
 .grmn-hero-title {
-  font-size: clamp(2.25rem, 4.6vw, 3.85rem);
-  line-height: 1.04;
-  letter-spacing: -0.02em;
+  font-size: clamp(2.15rem, 3.8vw, 3.35rem);
+  line-height: 0.98;
+  letter-spacing: -0.025em;
   text-transform: uppercase;
+  font-weight: 700;
 }
 
-.grmn-hero-grid {
+/* Dotted Grid Background Overlay */
+.grmn-section-grid {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -95,6 +188,398 @@
 
 .dark .grmn-grid-dot {
   fill: color-mix(in srgb, var(--color-darkmode-primary) 34%, transparent);
+}
+
+/* Integrated Horizontal Telemetry HUD Bar */
+.grmn-hud-bar {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 0;
+  padding: 0.85rem 1rem;
+  background: var(--color-body);
+  border: 1px solid var(--color-border);
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+}
+
+@media (min-width: 640px) {
+  .grmn-hud-bar {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0;
+  }
+}
+
+.grmn-hud-bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: 3px;
+  background: var(--color-primary);
+}
+
+.grmn-hud-bar::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 36px;
+  height: 3px;
+  background: var(--color-primary);
+}
+
+.dark .grmn-hud-bar {
+  background: #0d1016;
+  border-color: #262c3a;
+}
+
+.dark .grmn-hud-bar::before,
+.dark .grmn-hud-bar::after {
+  background: var(--color-darkmode-primary);
+}
+
+.grmn-hud-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0.1rem 0.65rem;
+}
+
+@media (min-width: 640px) {
+  .grmn-hud-cell:not(:first-child)::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 15%;
+    bottom: 15%;
+    width: 1.5px;
+    background: color-mix(in srgb, var(--color-primary) 55%, transparent);
+    transform: skewX(-16deg);
+  }
+
+  .dark .grmn-hud-cell:not(:first-child)::before {
+    background: color-mix(in srgb, var(--color-darkmode-primary) 65%, transparent);
+  }
+}
+
+.grmn-hud-label {
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-light);
+}
+
+.dark .grmn-hud-label {
+  color: #94a0b4;
+}
+
+.grmn-hud-value {
+  margin-top: 0.15rem;
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-hud-value {
+  color: #ffffff;
+}
+
+/* Split Compilation Chassis (app.py -> MainActivity.j) */
+.grmn-compile-chassis {
+  position: relative;
+  padding: 0.85rem 0.75rem;
+  background: #0d1016;
+  border: 1px solid #2b3140;
+  clip-path: polygon(
+    14px 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0 calc(100% - 14px),
+    0 14px
+  );
+  box-shadow: 0 18px 40px -22px rgba(12, 14, 18, 0.55);
+}
+
+/* Crisp Diagonal Red Corner Slashes */
+.grmn-compile-chassis::before,
+.grmn-compile-chassis::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.grmn-compile-chassis::before {
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  background: linear-gradient(135deg, #eb0a1e 0 14px, transparent 14px);
+}
+
+.grmn-compile-chassis::after {
+  bottom: 0;
+  right: 0;
+  width: 44px;
+  height: 44px;
+  background: linear-gradient(315deg, #eb0a1e 0 14px, transparent 14px);
+}
+
+.grmn-compile-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.85rem;
+  align-items: center;
+}
+
+@media (min-width: 768px) {
+  .grmn-compile-grid {
+    grid-template-columns: minmax(0, 0.92fr) auto minmax(0, 1.24fr);
+    gap: 0.55rem;
+  }
+}
+
+.grmn-code-pane {
+  min-width: 0;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  border: 1px solid #262d3d;
+  background: #121620;
+}
+
+.grmn-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.8rem;
+  background: #181e2c;
+  border-bottom: 1px solid #262d3d;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.grmn-pane-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #94a0b4;
+}
+
+.grmn-pane-tag-red {
+  color: #ff4d5e;
+}
+
+.grmn-pane-body {
+  margin: 0;
+  padding: 0.7rem 0.65rem;
+  overflow-x: auto;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.64rem;
+  line-height: 1.54;
+  color: #e6ebf4;
+  background: #121620;
+}
+
+.grmn-pane-body code {
+  font-family: inherit;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.grmn-compile-bridge {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 0.25rem 0.15rem;
+  color: #cbd5e1;
+  text-align: center;
+}
+
+@media (min-width: 768px) {
+  .grmn-compile-bridge {
+    flex-direction: column;
+    gap: 0.35rem;
+    min-width: 5.1rem;
+  }
+}
+
+.grmn-bridge-cmd {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #e6ebf4;
+  white-space: nowrap;
+}
+
+.grmn-bridge-gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: #e6ebf4;
+}
+
+.grmn-bridge-arrow {
+  color: #ff4d5e;
+  transform: rotate(90deg);
+}
+
+@media (min-width: 768px) {
+  .grmn-bridge-arrow {
+    transform: none;
+  }
+}
+
+.grmn-bridge-meta {
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #94a0b4;
+  white-space: nowrap;
+}
+
+/* Visual APK Footprint Comparison Panel */
+.grmn-footprint-panel {
+  position: relative;
+  padding: 1.25rem 1.35rem;
+  background: var(--color-body);
+  border: 1px solid var(--color-border);
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+}
+
+.dark .grmn-footprint-panel {
+  background: var(--color-darkmode-light);
+  border-color: var(--color-darkmode-border);
+}
+
+.grmn-bar-row {
+  display: grid;
+  grid-template-columns: 6.6rem minmax(0, 1fr) 4.4rem;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.78rem;
+}
+
+.grmn-bar-name {
+  color: var(--color-text-light);
+  white-space: nowrap;
+}
+
+.dark .grmn-bar-name {
+  color: var(--color-darkmode-text-light);
+}
+
+.grmn-bar-track {
+  height: 0.6rem;
+  border-radius: 0.15rem;
+  background: color-mix(in srgb, var(--color-border) 65%, transparent);
+  overflow: hidden;
+}
+
+.dark .grmn-bar-track {
+  background: #1b202c;
+}
+
+.grmn-bar-fill {
+  height: 100%;
+  border-radius: 0.15rem;
+  background: #64748b;
+}
+
+.dark .grmn-bar-fill {
+  background: #475569;
+}
+
+.grmn-bar-fill-primary {
+  min-width: 6px;
+  background: var(--color-primary);
+}
+
+.dark .grmn-bar-fill-primary {
+  background: var(--color-darkmode-primary);
+}
+
+.grmn-bar-size {
+  text-align: right;
+  font-family: "Chakra Petch", sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.dark .grmn-bar-size {
+  color: var(--color-darkmode-text);
+}
+
+/* Chamfered GRMN Pillar / Feature Cards */
+.grmn-chamfer-card {
+  position: relative;
+  background: var(--color-body);
+  border: 1px solid var(--color-border);
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.grmn-chamfer-card::before,
+.grmn-chamfer-card::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.grmn-chamfer-card::before {
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: 24px;
+  background: linear-gradient(135deg, var(--color-primary) 0 12px, transparent 12px);
+}
+
+.grmn-chamfer-card::after {
+  bottom: 0;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  background: linear-gradient(315deg, var(--color-primary) 0 12px, transparent 12px);
+}
+
+.grmn-chamfer-card:hover {
+  border-color: var(--color-primary);
+  transform: translateY(-2px);
+}
+
+.dark .grmn-chamfer-card {
+  background: var(--color-darkmode-light);
+  border-color: var(--color-darkmode-border);
+}
+
+.dark .grmn-chamfer-card::before {
+  background: linear-gradient(135deg, var(--color-darkmode-primary) 0 12px, transparent 12px);
+}
+
+.dark .grmn-chamfer-card::after {
+  background: linear-gradient(315deg, var(--color-darkmode-primary) 0 12px, transparent 12px);
+}
+
+.dark .grmn-chamfer-card:hover {
+  border-color: var(--color-darkmode-primary);
 }
 
 /* Motorsport Badge */

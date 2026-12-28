@@ -1,50 +1,61 @@
 ---
 hero:
-  badge: "Direct Python → Jasmin → R8 DEX"
-  title: "Python to <span class=\"text-primary dark:text-darkmode-primary\">3.2 KB</span> Android APKs."
-  subtitle: "Py2APK compiles Python directly into Jasmin assembly and R8-optimized Dalvik bytecode (1.3 KB classes.dex). Fast, compact, true AsyncIO — with zero bundled runtime."
+  title_line1: "Python to"
+  title_line2: "Native Android."
+  title_accent: "Zero Bloat."
+  subtitle: "Compiles Python directly into Jasmin JVM assembly and R8-optimized Dalvik bytecode. True AsyncIO support, zero heavy runtimes — ship production APKs as small as 3.2 KB (1.3 KB classes.dex)."
   primary_button:
-    label: "Quick Start"
+    label: "Get Started"
     link: "#quick-start"
   secondary_button:
-    label: "Explore Code Snippets"
+    label: "View 3.2 KB Bytecode"
     link: "#snippets"
-  note: "Python AST → Jasmin (.j) → R8 (.dex 1.3 KB) → (.apk 3.2 KB). No CPython, no Flutter engine, no Android Studio."
 
 telemetry:
-  - value: "3.2"
-    unit: " KB"
-    label: "Minimal APK Size"
-    detail: "The blank Android template compiles down to a 3.2 KB APK — smaller than a single icon."
-  - value: "1.3"
-    unit: " KB"
-    label: "classes.dex Size"
-    detail: "R8 strips every unused helper, leaving one clean MainActivity class in Dalvik bytecode."
-  - value: "0"
-    unit: " MB"
-    label: "Bundled Runtime"
-    detail: "Compiles directly to Jasmin assembly and DEX instead of shipping a megabyte runtime."
-  - value: "True"
-    unit: " async"
-    label: "Native AsyncIO"
-    detail: "Real async/await, asyncio.gather, wait_for, and aiohttp off the Android UI thread."
+  - label: "APK Size"
+    value: "3.2 KB"
+  - label: "DEX Size"
+    value: "1.3 KB"
+  - label: "Runtime"
+    value: "0 MB"
+  - label: "AsyncIO"
+    value: "Native"
+
+footprint:
+  title: "APK Footprint Comparison"
+  bars:
+    - name: "Py2APK"
+      size: "3.2 KB"
+      width: "3%"
+      highlight: true
+    - name: "Java / Kotlin"
+      size: "1.8 MB"
+      width: "16%"
+      highlight: false
+    - name: "Flutter"
+      size: "18.5 MB"
+      width: "74%"
+      highlight: false
+    - name: "Kivy / BeeWare"
+      size: "~25 MB"
+      width: "100%"
+      highlight: false
+
+pillars:
+  - title: "Direct Jasmin Compilation"
+    description: "Bypasses heavy interpreters by emitting clean Jasmin JVM assembly directly from your Python AST."
+  - title: "True AsyncIO"
+    description: "Non-blocking coroutines, asyncio.gather, and aiohttp mapped cleanly off the Android UI thread."
+  - title: "3.2 KB Featherweight"
+    description: "Leave megabyte runtimes behind. Blank template compiles to a 1.3 KB classes.dex and 3.2 KB APK."
 
 benefits:
   title: "Built Like a Track-Tuned Hot Hatch"
   subtitle: "Strip every gram of runtime dead weight. Keep only the metal that makes your Android app fast."
   items:
-    - tag: "Direct Compilation"
-      title: "Python to Jasmin Assembly"
-      description: "Py2APK parses your Python AST and emits Jasmin (`.j`) assembly directly. Every stage is inspectable under `.py2apk/`."
-    - tag: "Featherweight Output"
-      title: "3.2 KB APK · 1.3 KB DEX"
-      description: "Nothing extra rides along: the blank template compiles to a 1.3 KB `classes.dex` and a 3.2 KB APK for instant cold starts."
     - tag: "Zero Bloat"
       title: "No Embedded Runtime"
       description: "Unlike Flutter, React Native, or Kivy, Py2APK does not bundle a CPython interpreter, Skia engine, or JS VM."
-    - tag: "Concurrency"
-      title: "True Python AsyncIO"
-      description: "Write `async def`, `await`, `asyncio.gather`, and `async with aiohttp.ClientSession()` while keeping the UI thread responsive."
     - tag: "Native Ecosystem"
       title: "Direct Android & Maven APIs"
       description: "Import `android.app.Activity`, `android.widget.*`, or Maven `.jar`/`.aar` libraries with full signature lookup via `jars.db`."

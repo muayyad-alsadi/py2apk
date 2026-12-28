@@ -30,7 +30,7 @@
     <!-- main navbar -->
     <ul
       id="nav-menu"
-      class="navbar-nav order-3 hidden lg:flex w-full pb-6 lg:order-1 lg:w-auto lg:space-x-2 lg:pb-0 xl:space-x-8">
+      class="navbar-nav order-3 hidden lg:flex w-full pb-6 lg:order-1 lg:w-auto lg:space-x-1 lg:pb-0 xl:space-x-4">
       {{ $currentPage := . }}
       {{ range site.Menus.main }}
         {{ $active := partial "nav-is-active" (dict "Page" $currentPage "URL" .URL) }}
@@ -101,18 +101,19 @@
           </li>
         {{ end }}
       {{ end }}
-      {{ if site.Params.navigation_button.enable }}
-        <li class="mt-4 inline-block lg:hidden">
-          <a
-            class="btn btn-outline-primary btn-sm"
-            href="{{ site.Params.navigation_button.link | relLangURL }}"
-            {{ if (hasPrefix site.Params.navigation_button.link `http`) }}
-              target="_blank" rel="noopener"
-            {{ end }}>
-            {{ site.Params.navigation_button.label }}
-          </a>
-        </li>
-      {{ end }}
+      <li class="mt-4 inline-block lg:hidden">
+        <button
+          type="button"
+          class="grmn-nav-install grmn-copy-btn-inline inline-flex"
+          data-copy="pip install py2apk-compiler"
+          aria-label="Copy pip install py2apk-compiler">
+          <span class="grmn-nav-prompt" aria-hidden="true">&gt;_</span>
+          <code>pip install py2apk-compiler</code>
+          <span class="grmn-nav-copy-icon" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </span>
+        </button>
+      </li>
     </ul>
 
     <div class="order-1 ml-auto flex items-center md:order-2 lg:ml-0">
@@ -133,18 +134,42 @@
       {{ end }}
 
       {{ partial "components/language-switcher" (dict "Context" . "Class" "mr-5 pl-2 py-1 dark:bg-darkmode-light rounded") }}
-      {{ partial "components/theme-switcher" (dict "Class" "mr-5") }}
+      {{ partial "components/theme-switcher" (dict "Class" "mr-4") }}
 
-
-      <!-- navigation btn -->
-      {{ if site.Params.navigation_button.enable }}
-        <a
-          href="{{ site.Params.navigation_button.link | relLangURL }}"
-          class="btn btn-outline-primary btn-sm hidden lg:inline-block"
-          {{ if (hasPrefix site.Params.navigation_button.link `http`) }}target="_blank" rel="noopener"{{ end }}>
-          {{ site.Params.navigation_button.label }}
-        </a>
-      {{ end }}
+      <!-- Copyable pip install command pill -->
+      <button
+        type="button"
+        class="grmn-nav-install grmn-copy-btn-inline hidden lg:inline-flex"
+        data-copy="pip install py2apk-compiler"
+        aria-label="Copy pip install py2apk-compiler">
+        <span class="grmn-nav-prompt" aria-hidden="true">&gt;_</span>
+        <code>pip install py2apk-compiler</code>
+        <span class="grmn-nav-copy-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </span>
+      </button>
     </div>
   </nav>
 </header>
+<script>
+  (function () {
+    document.querySelectorAll(".grmn-copy-btn-inline").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var cmd = btn.getAttribute("data-copy");
+        if (!navigator.clipboard || !cmd) return;
+        navigator.clipboard.writeText(cmd).then(function () {
+          btn.classList.add("is-copied");
+          var codeEl = btn.querySelector("code");
+          if (codeEl) {
+            var orig = codeEl.textContent;
+            codeEl.textContent = "Copied to clipboard";
+            setTimeout(function () {
+              codeEl.textContent = orig;
+              btn.classList.remove("is-copied");
+            }, 1300);
+          }
+        });
+      });
+    });
+  })();
+</script>

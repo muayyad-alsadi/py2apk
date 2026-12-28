@@ -1,32 +1,23 @@
 {{ define "main" }}
   <!-- Hero Well -->
-  <section class="pt-6 pb-8 lg:pt-10 lg:pb-12">
+  <section class="pt-6 pb-8 lg:pt-8 lg:pb-10">
     <div class="container">
       <div class="grmn-hero-well">
         <div class="grmn-stripe"></div>
-        <svg class="grmn-hero-grid" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <pattern id="grmn-grid-pattern" width="36" height="36" patternUnits="userSpaceOnUse">
-              <path d="M 36 0 L 0 0 0 36" fill="none" class="grmn-grid-line" stroke-width="1" />
-              <circle cx="0" cy="0" r="1.4" class="grmn-grid-dot" />
-            </pattern>
-          </defs>
-          <rect width="100%" height="100%" fill="url(#grmn-grid-pattern)" />
-        </svg>
 
         <div class="grmn-hero-inner">
           <div class="row items-center gap-y-10">
-            <div class="lg:col-7">
-              <div class="grmn-badge mb-5">
-                <span>{{ .Params.hero.badge }}</span>
-              </div>
+            <!-- Left: Stacked Display Headline + CTAs + Telemetry HUD -->
+            <div class="lg:col-5">
               <h1 class="grmn-hero-title mb-5">
-                {{ .Params.hero.title | markdownify }}
+                <span class="block">{{ .Params.hero.title_line1 }}</span>
+                <span class="block">{{ .Params.hero.title_line2 }}</span>
+                <span class="block text-primary dark:text-darkmode-primary">{{ .Params.hero.title_accent }}</span>
               </h1>
-              <p class="mb-7 max-w-2xl text-lg leading-relaxed">
+              <p class="mb-7 max-w-xl text-base leading-relaxed lg:text-[1.05rem]">
                 {{ .Params.hero.subtitle | markdownify }}
               </p>
-              <div class="flex flex-wrap items-center gap-3">
+              <div class="mb-7 flex flex-wrap items-center gap-3">
                 {{ with .Params.hero.primary_button }}
                   <a class="btn btn-primary" href="{{ .link }}">
                     {{ .label }}
@@ -39,39 +30,82 @@
                   </a>
                 {{ end }}
               </div>
-              {{ with .Params.hero.note }}
-                <p class="text-text-light dark:text-darkmode-text-light mt-5 text-sm font-medium">
-                  {{ . | markdownify }}
-                </p>
-              {{ end }}
+
+              <!-- Integrated Telemetry HUD Bar -->
+              <div class="grmn-hud-bar" aria-label="Key compiler metrics">
+                {{ range .Params.telemetry }}
+                  <div class="grmn-hud-cell">
+                    <span class="grmn-hud-label">{{ .label }}</span>
+                    <span class="grmn-hud-value">{{ .value }}</span>
+                  </div>
+                {{ end }}
+              </div>
             </div>
 
-            <div class="lg:col-5">
-              <div class="grmn-code-deck">
-                <div class="grmn-code-header">
-                  <span class="grmn-code-dots">
-                    <span class="grmn-dot-red"></span>
-                    <span class="grmn-dot-white"></span>
-                    <span class="grmn-dot-dark"></span>
-                  </span>
-                  <span>main_activity.py → blank.apk</span>
-                  <span style="color:#ff4d5e;font-weight:700;">1.3 KB .dex · 3.2 KB .apk</span>
-                </div>
-                <pre class="grmn-code-body"><code><span class="tok-kw">from</span> android.app <span class="tok-kw">import</span> <span class="tok-ty">Activity</span>
-<span class="tok-kw">from</span> android.os <span class="tok-kw">import</span> <span class="tok-ty">Bundle</span>
-<span class="tok-kw">from</span> android.view <span class="tok-kw">import</span> <span class="tok-ty">Gravity</span>
+            <!-- Right: Split Compilation Chassis (main_activity.py -> MainActivity.j) -->
+            <div class="lg:col-7">
+              <div class="grmn-compile-chassis">
+                <div class="grmn-compile-grid">
+                  <!-- Left Pane: Python -->
+                  <div class="grmn-code-pane">
+                    <div class="grmn-pane-header">
+                      <span>main_activity.py</span>
+                      <span class="grmn-pane-tag">Python</span>
+                    </div>
+                    <pre class="grmn-pane-body"><code><span class="tok-kw">from</span> android.app <span class="tok-kw">import</span> <span class="tok-ty">Activity</span>
 <span class="tok-kw">from</span> android.widget <span class="tok-kw">import</span> <span class="tok-ty">TextView</span>
 
 <span class="tok-kw">class</span> <span class="tok-ty">MainActivity</span>(<span class="tok-ty">Activity</span>):
-    <span class="tok-kw">def</span> <span class="tok-fn">onCreate</span>(self, state: <span class="tok-ty">Bundle</span>) -&gt; <span class="tok-kw">None</span>:
+    <span class="tok-kw">def</span> <span class="tok-fn">onCreate</span>(self, state):
         <span class="tok-fn">super</span>().onCreate(state)
-        welcome = <span class="tok-ty">TextView</span>(self)
-        welcome.setText(<span class="tok-str">"Welcome to my first app"</span>)
-        welcome.setTextSize(<span class="tok-num">24</span>)
-        welcome.setGravity(<span class="tok-ty">Gravity</span>.CENTER)
-        self.setContentView(welcome)
+        tv = <span class="tok-ty">TextView</span>(self)
+        tv.setText(<span class="tok-str">"Hello Py2APK"</span>)
+        self.setContentView(tv)</code></pre>
+                  </div>
 
-<span class="tok-cmt"># Python AST → Jasmin (.j) → R8 (.dex 1.3 KB) → (.apk 3.2 KB)</span></code></pre>
+                  <!-- Center Bridge: py2apk build + Tachometer + Arrow -->
+                  <div class="grmn-compile-bridge" aria-hidden="true">
+                    <span class="grmn-bridge-cmd">py2apk build</span>
+                    <div class="grmn-bridge-gauge">
+                      <svg class="grmn-tach-svg" width="34" height="34" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <circle cx="20" cy="20" r="17" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5"/>
+                        <path d="M8.5 26.5A13 13 0 1 1 31.5 26.5" stroke="currentColor" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+                        <path d="M27.5 10.2A13 13 0 0 1 31.5 26.5" stroke="#EB0A1E" stroke-width="2.4" stroke-linecap="round"/>
+                        <line x1="20" y1="21" x2="29" y2="14.5" stroke="#EB0A1E" stroke-width="2.2" stroke-linecap="round"/>
+                        <circle cx="20" cy="21" r="2.2" fill="#EB0A1E"/>
+                      </svg>
+                      <svg class="grmn-bridge-arrow" width="16" height="12" viewBox="0 0 18 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M1 7H16M16 7L10.5 1.5M16 7L10.5 12.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                      </svg>
+                    </div>
+                    <span class="grmn-bridge-meta">Jasmin (.j) → DEX</span>
+                  </div>
+
+                  <!-- Right Pane: Jasmin Assembly -->
+                  <div class="grmn-code-pane">
+                    <div class="grmn-pane-header">
+                      <span>MainActivity.j</span>
+                      <span class="grmn-pane-tag grmn-pane-tag-red">1.3 KB .dex</span>
+                    </div>
+                    <pre class="grmn-pane-body"><code><span class="tok-kw">.class public</span> <span class="tok-ty">MainActivity</span>
+<span class="tok-kw">.super</span> <span class="tok-ty">android/app/Activity</span>
+
+<span class="tok-kw">.method public</span> <span class="tok-fn">onCreate</span>(Landroid/os/Bundle;)V
+  <span class="tok-kw">.limit stack</span> <span class="tok-num">3</span>
+  aload_0
+  aload_1
+  invokespecial Activity/onCreate(LBundle;)V
+  new android/widget/TextView
+  dup
+  aload_0
+  invokespecial TextView/&lt;init&gt;(LContext;)V
+  ldc <span class="tok-str">"Hello Py2APK"</span>
+  invokevirtual TextView/setText(LCharSeq;)V
+  invokevirtual Activity/setContentView(LView;)V
+  <span class="tok-kw">return</span>
+<span class="tok-kw">.end method</span></code></pre>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -80,39 +114,68 @@
     </div>
   </section>
 
-  <!-- Telemetry Spec Strip -->
-  <section class="pb-10 lg:pb-14">
+  <!-- Above-the-fold Footprint Comparison + 3 Core Pillars Dock -->
+  <section id="why-py2apk" class="pb-10 lg:pb-14 py2apk-anchor">
     <div class="container">
-      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {{ range .Params.telemetry }}
-          <div class="grmn-telemetry-card">
-            <div class="grmn-stat-value">
-              {{ .value }}<span class="grmn-stat-unit">{{ .unit }}</span>
+      <div class="row items-stretch gap-y-5">
+        <!-- Left: Visual APK Footprint Bar Chart -->
+        <div class="lg:col-4">
+          <div class="grmn-footprint-panel h-full">
+            <div class="mb-4 flex items-center gap-2.5 border-b border-border pb-3 dark:border-darkmode-border">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0 text-primary dark:text-darkmode-primary">
+                <path d="M4.93 19.07a10 10 0 1 1 14.14 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                <path d="M12 12l5-3.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+                <circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+              </svg>
+              <h2 class="font-secondary text-sm font-bold uppercase tracking-wider text-text-dark dark:text-darkmode-text-dark">
+                {{ .Params.footprint.title }}
+              </h2>
             </div>
-            <div class="mt-1.5 text-sm font-bold uppercase tracking-wide text-text-dark dark:text-darkmode-text-dark">
-              {{ .label }}
+            <div class="flex flex-col gap-3">
+              {{ range .Params.footprint.bars }}
+                <div class="grmn-bar-row">
+                  <span class="grmn-bar-name {{ if .highlight }}font-bold text-text-dark dark:text-darkmode-text-dark{{ end }}">
+                    {{ .name }}
+                  </span>
+                  <div class="grmn-bar-track">
+                    <div
+                      class="grmn-bar-fill {{ if .highlight }}grmn-bar-fill-primary{{ end }}"
+                      style="width: {{ .width }};"></div>
+                  </div>
+                  <span class="grmn-bar-size {{ if .highlight }}font-bold text-primary dark:text-darkmode-primary{{ end }}">
+                    {{ .size }}
+                  </span>
+                </div>
+              {{ end }}
             </div>
-            <p class="mt-1 text-xs leading-relaxed text-text-light dark:text-darkmode-text-light">
-              {{ .detail }}
-            </p>
           </div>
-        {{ end }}
-      </div>
-    </div>
-  </section>
+        </div>
 
-  <!-- Why Py2APK -->
-  <section id="why-py2apk" class="section-sm py2apk-anchor">
-    <div class="container">
-      <div class="mx-auto mb-10 max-w-3xl text-center">
-        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.benefits.title }}</h2>
-        <p class="text-base leading-relaxed">{{ .Params.benefits.subtitle | markdownify }}</p>
+        <!-- Right: 3 Chamfered Core Pillar Cards -->
+        <div class="lg:col-8">
+          <div class="grid h-full gap-4 sm:grid-cols-3">
+            {{ range .Params.pillars }}
+              <div class="grmn-chamfer-card flex flex-col justify-between p-5">
+                <div>
+                  <h3 class="font-secondary mb-2 text-base font-bold tracking-tight text-text-dark dark:text-darkmode-text-dark">
+                    {{ .title }}
+                  </h3>
+                  <p class="text-sm leading-relaxed text-text-light dark:text-darkmode-text-light">
+                    {{ .description | markdownify }}
+                  </p>
+                </div>
+              </div>
+            {{ end }}
+          </div>
+        </div>
       </div>
-      <div class="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+
+      <!-- Engineering Advantages Row -->
+      <div class="mt-10 grid gap-5 md:grid-cols-3">
         {{ range .Params.benefits.items }}
-          <div class="py2apk-card p-6">
-            <div class="mb-3 inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary dark:text-darkmode-primary">
-              <span class="inline-block h-2 w-2 rounded-full bg-primary dark:bg-darkmode-primary"></span>
+          <div class="grmn-chamfer-card p-6">
+            <div class="mb-2.5 inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary dark:text-darkmode-primary">
+              <span class="inline-block h-1.5 w-1.5 rotate-45 bg-primary dark:bg-darkmode-primary"></span>
               {{ .tag }}
             </div>
             <h3 class="h5 mb-2 uppercase tracking-tight">{{ .title }}</h3>
@@ -124,8 +187,17 @@
   </section>
 
   <!-- Code Snippets -->
-  <section id="snippets" class="section-sm py2apk-anchor">
-    <div class="container">
+  <section id="snippets" class="section-sm py2apk-anchor relative overflow-hidden">
+    <svg class="grmn-section-grid" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="grmn-grid-pattern" width="36" height="36" patternUnits="userSpaceOnUse">
+          <path d="M 36 0 L 0 0 0 36" fill="none" class="grmn-grid-line" stroke-width="1" />
+          <circle cx="0" cy="0" r="1.4" class="grmn-grid-dot" />
+        </pattern>
+      </defs>
+      <rect width="100%" height="100%" fill="url(#grmn-grid-pattern)" />
+    </svg>
+    <div class="container relative z-10">
       <div class="mx-auto mb-8 max-w-3xl text-center">
         <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.snippets.title }}</h2>
         <p class="text-base leading-relaxed">{{ .Params.snippets.subtitle | markdownify }}</p>
