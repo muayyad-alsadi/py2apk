@@ -1,0 +1,78 @@
+#################### default parameters ################################
+favicon = "images/favicon.png"
+logo = "images/logo.svg"
+logo_darkmode = "images/logo-dark.svg"
+logo_width = "148px"
+logo_height = "36px"
+logo_webp = false
+logo_text = "Py2APK"
+
+# navbar fixed to top
+navbar_fixed = true
+
+# theme-mode (follows system by default; no cookies or localStorage)
+theme_switcher = true
+theme_default = "system"
+
+# Main Sections
+mainSections = ["pages"]
+
+# copyright
+copyright = "© Py2APK — Direct Python-to-Android Compiler."
+trademark_notice = "Android is a trademark of Google LLC. Python is a trademark of the Python Software Foundation. Py2APK is an independent open-source project."
+
+# Preloader
+[preloader]
+enable = false
+preloader = ""
+
+# Navigation button
+[navigation_button]
+enable = true
+label = "GitHub"
+link = "https://github.com/muayyad-alsadi/py2apk"
+
+# LLMs Configuration
+[llms]
+generate_llms_txt = true
+generate_llms_full_txt = true
+include = []
+exclude = []
+
+# search
+[search]
+enable = false
+primary_color = "#D60A1C"
+include_sections = ["pages"]
+show_image = false
+show_description = true
+show_tags = false
+show_categories = false
+
+# announcement (disabled; no state/cookies)
+[announcement]
+enable = false
+
+# seo meta data for OpenGraph / Twitter Card
+[metadata]
+keywords = ["Py2APK", "Python to Android", "Jasmin assembly", "4KB APK", "Android compiler", "Python AsyncIO", "Dalvik bytecode"]
+description = "Py2APK compiles Python directly into Jasmin assembly and native Android APKs as small as 4 KB — with true AsyncIO and zero bundled runtime."
+author = "Py2APK"
+twitter = ""
+image = "images/og-image.png"
+
+# cookies (disabled; site ships no cookies or trackers)
+[cookies]
+enable = false
+
+# google map (disabled)
+[google_map]
+enable = false
+
+# Subscription (disabled)
+[subscription]
+enable = false
+
+# OpenRemark Comments (disabled)
+[open_remark]
+enable = false

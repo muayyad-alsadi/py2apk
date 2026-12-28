@@ -1,0 +1,470 @@
+/* Py2APK — Toyota Yaris GRMN Motorsport Theme */
+
+.py2apk-anchor {
+  scroll-margin-top: 5.5rem;
+}
+
+/* Sticky header separation */
+.header {
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+}
+
+.dark .header {
+  border-bottom-color: color-mix(in srgb, var(--color-darkmode-border) 85%, transparent);
+}
+
+/* GRMN Diagonal Racing Stripe Accent Bar */
+.grmn-stripe {
+  height: 5px;
+  width: 100%;
+  background: linear-gradient(
+    115deg,
+    #eb0a1e 0%,
+    #eb0a1e 56%,
+    #0c0e12 56%,
+    #0c0e12 82%,
+    #d8dce2 82%,
+    #d8dce2 100%
+  );
+}
+
+.dark .grmn-stripe {
+  background: linear-gradient(
+    115deg,
+    #ff2438 0%,
+    #ff2438 56%,
+    #ffffff 56%,
+    #ffffff 82%,
+    #232833 82%,
+    #232833 100%
+  );
+}
+
+/* Hero Well — Crisp Motorsport Chassis */
+.grmn-hero-well {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-light);
+}
+
+.dark .grmn-hero-well {
+  border-color: var(--color-darkmode-border);
+  background: var(--color-darkmode-light);
+}
+
+.grmn-hero-inner {
+  position: relative;
+  z-index: 1;
+  padding: 2.25rem 1.75rem 2.5rem;
+}
+
+@media (min-width: 1024px) {
+  .grmn-hero-inner {
+    padding: 3.25rem 3.5rem 3.5rem;
+  }
+}
+
+.grmn-hero-title {
+  font-size: clamp(2.25rem, 4.6vw, 3.85rem);
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+}
+
+.grmn-hero-grid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.grmn-grid-line {
+  stroke: color-mix(in srgb, var(--color-dark) 7%, transparent);
+}
+
+.grmn-grid-dot {
+  fill: color-mix(in srgb, var(--color-primary) 28%, transparent);
+}
+
+.dark .grmn-grid-line {
+  stroke: color-mix(in srgb, var(--color-darkmode-dark) 7%, transparent);
+}
+
+.dark .grmn-grid-dot {
+  fill: color-mix(in srgb, var(--color-darkmode-primary) 34%, transparent);
+}
+
+/* Motorsport Badge */
+.grmn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.8rem;
+  border-radius: 0.25rem;
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: #0c0e12;
+  color: #ffffff;
+  border-left: 4px solid #eb0a1e;
+}
+
+.dark .grmn-badge {
+  background: #1b202c;
+  color: #ffffff;
+  border-left-color: #ff2438;
+}
+
+/* Telemetry Spec Strip */
+.grmn-telemetry-card {
+  position: relative;
+  border-radius: 0.625rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  padding: 1.25rem 1.35rem;
+  border-top: 3px solid var(--color-primary);
+}
+
+.dark .grmn-telemetry-card {
+  border-color: var(--color-darkmode-border);
+  background: var(--color-darkmode-light);
+  border-top-color: var(--color-darkmode-primary);
+}
+
+.grmn-stat-value {
+  font-family: "Chakra Petch", sans-serif;
+  font-size: clamp(1.7rem, 2.8vw, 2.25rem);
+  font-weight: 700;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-dark);
+}
+
+.dark .grmn-stat-value {
+  color: var(--color-darkmode-text-dark);
+}
+
+.grmn-stat-unit {
+  color: var(--color-primary);
+}
+
+.dark .grmn-stat-unit {
+  color: var(--color-darkmode-primary);
+}
+
+/* Standard Cards */
+.py2apk-card {
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+
+.py2apk-card:hover {
+  border-color: var(--color-primary);
+}
+
+.dark .py2apk-card {
+  border-color: var(--color-darkmode-border);
+  background: var(--color-darkmode-light);
+}
+
+.dark .py2apk-card:hover {
+  border-color: var(--color-darkmode-primary);
+}
+
+/* Carbon Fiber Code Deck */
+.grmn-code-deck {
+  border-radius: 0.75rem;
+  overflow: hidden;
+  border: 1px solid #232833;
+  background: #0d1016;
+  color: #e6ebf4;
+  box-shadow: 0 14px 36px -18px rgba(12, 14, 18, 0.45);
+}
+
+.grmn-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 1rem;
+  background: #141923;
+  border-bottom: 1px solid #232833;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  color: #94a0b4;
+}
+
+.grmn-code-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.grmn-dot-red {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 9999px;
+  background: #eb0a1e;
+}
+
+.grmn-dot-white {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 9999px;
+  background: #e2e8f0;
+}
+
+.grmn-dot-dark {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 9999px;
+  background: #475569;
+}
+
+.grmn-code-body {
+  margin: 0;
+  padding: 1.1rem 1.25rem;
+  overflow-x: auto;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84rem;
+  line-height: 1.62;
+  color: #e6ebf4;
+  background: #0d1016;
+}
+
+.grmn-code-body code {
+  font-family: inherit;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+/* Syntax tokens inside manual pre blocks */
+.tok-kw { color: #ff4d5e; font-weight: 600; }
+.tok-fn { color: #7dd3fc; }
+.tok-ty { color: #fcd34d; }
+.tok-str { color: #86efac; }
+.tok-num { color: #fca5a5; }
+.tok-cmt { color: #7c8799; font-style: italic; }
+.tok-dec { color: #f472b6; }
+
+/* Code Snippet Tabs */
+.grmn-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 1rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  color: var(--color-text);
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.dark .grmn-tab-btn {
+  border-color: var(--color-darkmode-border);
+  background: var(--color-darkmode-light);
+  color: var(--color-darkmode-text);
+}
+
+.grmn-tab-btn:hover {
+  border-color: var(--color-primary);
+}
+
+.grmn-tab-btn[aria-selected="true"] {
+  background: #eb0a1e;
+  border-color: #eb0a1e;
+  color: #ffffff;
+}
+
+.dark .grmn-tab-btn[aria-selected="true"] {
+  background: #ff2438;
+  border-color: #ff2438;
+  color: #ffffff;
+}
+
+.grmn-tab-panel[hidden] {
+  display: none;
+}
+
+/* Pipeline Stage Track */
+.grmn-stage {
+  position: relative;
+  border-radius: 0.625rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-body);
+  padding: 1.15rem 1.2rem;
+}
+
+.dark .grmn-stage {
+  border-color: var(--color-darkmode-border);
+  background: var(--color-darkmode-light);
+}
+
+.grmn-stage-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.3rem;
+  background: #0c0e12;
+  color: #ffffff;
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.82rem;
+  font-weight: 700;
+  border-bottom: 2px solid #eb0a1e;
+}
+
+.dark .grmn-stage-num {
+  background: #1f2533;
+  border-bottom-color: #ff2438;
+}
+
+/* Comparison Table */
+.grmn-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.grmn-table th,
+.grmn-table td {
+  border-bottom: 1px solid var(--color-border);
+  padding: 0.85rem 0.9rem;
+  text-align: left;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .grmn-table th,
+.dark .grmn-table td {
+  border-bottom-color: var(--color-darkmode-border);
+}
+
+.grmn-table thead th {
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-light);
+}
+
+.dark .grmn-table thead th {
+  color: var(--color-darkmode-text-light);
+}
+
+.grmn-row-highlight {
+  background: color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+.dark .grmn-row-highlight {
+  background: color-mix(in srgb, var(--color-darkmode-primary) 12%, transparent);
+}
+
+.grmn-row-highlight td:first-child {
+  border-left: 3px solid var(--color-primary);
+}
+
+.dark .grmn-row-highlight td:first-child {
+  border-left-color: var(--color-darkmode-primary);
+}
+
+/* Copy Button */
+.grmn-copy-btn {
+  padding: 0.25rem 0.65rem;
+  border-radius: 0.3rem;
+  border: 1px solid #313847;
+  background: #1a202c;
+  color: #d7dce5;
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.grmn-copy-btn:hover {
+  border-color: #eb0a1e;
+  color: #ffffff;
+}
+
+/* FAQ Accordion (native details/summary, zero JS) */
+.py2apk-faq {
+  border-radius: 0.625rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-light);
+  transition: border-color 150ms ease;
+}
+
+.py2apk-faq:hover,
+.py2apk-faq[open] {
+  border-color: var(--color-primary);
+}
+
+.dark .py2apk-faq {
+  border-color: var(--color-darkmode-border);
+  background: var(--color-darkmode-light);
+}
+
+.dark .py2apk-faq:hover,
+.dark .py2apk-faq[open] {
+  border-color: var(--color-darkmode-primary);
+}
+
+.py2apk-faq summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 1.1rem 1.35rem;
+  font-weight: 700;
+  color: var(--color-text-dark);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.dark .py2apk-faq summary {
+  color: var(--color-darkmode-text-dark);
+}
+
+.py2apk-faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.py2apk-faq summary::after {
+  content: "+";
+  font-family: "Chakra Petch", sans-serif;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.dark .py2apk-faq summary::after {
+  color: var(--color-darkmode-primary);
+}
+
+.py2apk-faq[open] summary::after {
+  content: "−";
+}
+
+.py2apk-faq-body {
+  padding: 0 1.35rem 1.2rem;
+}

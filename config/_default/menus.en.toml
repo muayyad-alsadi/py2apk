@@ -1,0 +1,52 @@
+############# English navigation ##############
+
+[[main]]
+name = "Why Py2APK"
+url = "#why-py2apk"
+weight = 1
+
+[[main]]
+name = "Code Snippets"
+url = "#snippets"
+weight = 2
+
+[[main]]
+name = "AsyncIO"
+url = "#asyncio"
+weight = 3
+
+[[main]]
+name = "Compare"
+url = "#comparison"
+weight = 4
+
+[[main]]
+name = "Quick Start"
+url = "#quick-start"
+weight = 5
+
+[[main]]
+name = "FAQ"
+url = "#faq"
+weight = 6
+
+# footer menu
+[[footer]]
+name = "GitHub"
+url = "https://github.com/muayyad-alsadi/py2apk"
+weight = 1
+
+[[footer]]
+name = "PyPI"
+url = "https://pypi.org/project/py2apk-compiler/"
+weight = 2
+
+[[footer]]
+name = "Quick Start"
+url = "#quick-start"
+weight = 3
+
+[[footer]]
+name = "Privacy Policy"
+url = "/privacy-policy/"
+weight = 4

@@ -1,0 +1,14 @@
+{
+  "main": [
+    {
+      "name": "GitHub",
+      "icon": "fab fa-github",
+      "link": "https://github.com/muayyad-alsadi/py2apk"
+    },
+    {
+      "name": "PyPI",
+      "icon": "fab fa-python",
+      "link": "https://pypi.org/project/py2apk-compiler/"
+    }
+  ]
+}

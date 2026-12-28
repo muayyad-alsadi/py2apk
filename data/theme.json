@@ -1,0 +1,48 @@
+{
+  "colors": {
+    "default": {
+      "theme_color": {
+        "primary": "#D60A1C",
+        "accent": "#EB0A1E",
+        "highlight": "#FF3B4E",
+        "body": "#FFFFFF",
+        "border": "#D8DCE2",
+        "light": "#F4F5F7",
+        "dark": "#0C0E12"
+      },
+      "text_color": {
+        "text": "#232730",
+        "text_dark": "#0C0E12",
+        "text_light": "#525A66"
+      }
+    },
+    "darkmode": {
+      "theme_color": {
+        "primary": "#FF2438",
+        "accent": "#EB0A1E",
+        "highlight": "#9E0715",
+        "body": "#0B0D11",
+        "border": "#232833",
+        "light": "#131720",
+        "dark": "#FFFFFF"
+      },
+      "text_color": {
+        "text": "#D7DCE5",
+        "text_dark": "#FFFFFF",
+        "text_light": "#94A0B4"
+      }
+    }
+  },
+  "fonts": {
+    "font_family": {
+      "primary": "Inter:wght@400;500;600;700",
+      "primary_type": "sans-serif",
+      "secondary": "Chakra Petch:wght@600;700",
+      "secondary_type": "sans-serif"
+    },
+    "font_size": {
+      "base": "16",
+      "scale": "1.2"
+    }
+  }
+}

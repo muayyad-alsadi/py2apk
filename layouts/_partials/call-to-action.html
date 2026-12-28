@@ -1,0 +1,37 @@
+{{ with site.GetPage "sections/call-to-action" }}
+  {{ if .Params.enable }}
+    <section class="mb-20 mt-8">
+      <div class="container">
+        <div class="py2apk-card overflow-hidden">
+          <div class="grmn-stripe"></div>
+          <div class="px-6 py-10 md:px-12 md:py-12">
+            <div class="row items-center justify-between gap-y-6">
+              <div class="lg:col-8">
+                <h2 class="h3 mb-3 uppercase tracking-tight">
+                  {{ .Params.title | markdownify }}
+                </h2>
+                <p class="text-base leading-relaxed">
+                  {{ .Params.description | markdownify }}
+                </p>
+              </div>
+              <div class="lg:col-4 flex flex-wrap gap-3 lg:justify-end">
+                {{ with .Params.button }}
+                  {{ if .enable }}
+                    <a
+                      class="btn btn-primary"
+                      href="{{ .link | absURL }}"
+                      target="_blank"
+                      rel="noopener">
+                      {{ .label }}
+                      <i class="fa fa-arrow-right pl-2"></i>
+                    </a>
+                  {{ end }}
+                {{ end }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  {{ end }}
+{{ end }}

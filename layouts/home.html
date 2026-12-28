@@ -1,0 +1,483 @@
+{{ define "main" }}
+  <!-- Hero Well -->
+  <section class="pt-6 pb-8 lg:pt-10 lg:pb-12">
+    <div class="container">
+      <div class="grmn-hero-well">
+        <div class="grmn-stripe"></div>
+        <svg class="grmn-hero-grid" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="grmn-grid-pattern" width="36" height="36" patternUnits="userSpaceOnUse">
+              <path d="M 36 0 L 0 0 0 36" fill="none" class="grmn-grid-line" stroke-width="1" />
+              <circle cx="0" cy="0" r="1.4" class="grmn-grid-dot" />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#grmn-grid-pattern)" />
+        </svg>
+
+        <div class="grmn-hero-inner">
+          <div class="row items-center gap-y-10">
+            <div class="lg:col-7">
+              <div class="grmn-badge mb-5">
+                <span>{{ .Params.hero.badge }}</span>
+              </div>
+              <h1 class="grmn-hero-title mb-5">
+                {{ .Params.hero.title | markdownify }}
+              </h1>
+              <p class="mb-7 max-w-2xl text-lg leading-relaxed">
+                {{ .Params.hero.subtitle | markdownify }}
+              </p>
+              <div class="flex flex-wrap items-center gap-3">
+                {{ with .Params.hero.primary_button }}
+                  <a class="btn btn-primary" href="{{ .link }}">
+                    {{ .label }}
+                    <i class="fa fa-arrow-right pl-2"></i>
+                  </a>
+                {{ end }}
+                {{ with .Params.hero.secondary_button }}
+                  <a class="btn btn-outline-primary" href="{{ .link }}">
+                    {{ .label }}
+                  </a>
+                {{ end }}
+              </div>
+              {{ with .Params.hero.note }}
+                <p class="text-text-light dark:text-darkmode-text-light mt-5 text-sm font-medium">
+                  {{ . | markdownify }}
+                </p>
+              {{ end }}
+            </div>
+
+            <div class="lg:col-5">
+              <div class="grmn-code-deck">
+                <div class="grmn-code-header">
+                  <span class="grmn-code-dots">
+                    <span class="grmn-dot-red"></span>
+                    <span class="grmn-dot-white"></span>
+                    <span class="grmn-dot-dark"></span>
+                  </span>
+                  <span>main_activity.py → app.signed.apk</span>
+                  <span style="color:#ff4d5e;font-weight:700;">4 KB</span>
+                </div>
+                <pre class="grmn-code-body"><code><span class="tok-kw">from</span> android.app <span class="tok-kw">import</span> <span class="tok-ty">Activity</span>
+<span class="tok-kw">from</span> android.os <span class="tok-kw">import</span> <span class="tok-ty">Bundle</span>
+<span class="tok-kw">from</span> android.widget <span class="tok-kw">import</span> <span class="tok-ty">TextView</span>
+
+<span class="tok-kw">class</span> <span class="tok-ty">MainActivity</span>(<span class="tok-ty">Activity</span>):
+    <span class="tok-kw">def</span> <span class="tok-fn">onCreate</span>(self, state: <span class="tok-ty">Bundle</span>) -&gt; <span class="tok-kw">None</span>:
+        <span class="tok-fn">super</span>().onCreate(state)
+        view = <span class="tok-ty">TextView</span>(self)
+        view.setText(<span class="tok-str">"Hello from 4 KB Python!"</span>)
+        view.setTextSize(<span class="tok-num">24</span>)
+        self.setContentView(view)
+
+<span class="tok-cmt"># Python AST → Jasmin (.j) → R8 (.dex) → 4 KB APK</span></code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Telemetry Spec Strip -->
+  <section class="pb-10 lg:pb-14">
+    <div class="container">
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {{ range .Params.telemetry }}
+          <div class="grmn-telemetry-card">
+            <div class="grmn-stat-value">
+              {{ .value }}<span class="grmn-stat-unit">{{ .unit }}</span>
+            </div>
+            <div class="mt-1.5 text-sm font-bold uppercase tracking-wide text-text-dark dark:text-darkmode-text-dark">
+              {{ .label }}
+            </div>
+            <p class="mt-1 text-xs leading-relaxed text-text-light dark:text-darkmode-text-light">
+              {{ .detail }}
+            </p>
+          </div>
+        {{ end }}
+      </div>
+    </div>
+  </section>
+
+  <!-- Why Py2APK -->
+  <section id="why-py2apk" class="section-sm py2apk-anchor">
+    <div class="container">
+      <div class="mx-auto mb-10 max-w-3xl text-center">
+        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.benefits.title }}</h2>
+        <p class="text-base leading-relaxed">{{ .Params.benefits.subtitle | markdownify }}</p>
+      </div>
+      <div class="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        {{ range .Params.benefits.items }}
+          <div class="py2apk-card p-6">
+            <div class="mb-3 inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary dark:text-darkmode-primary">
+              <span class="inline-block h-2 w-2 rounded-full bg-primary dark:bg-darkmode-primary"></span>
+              {{ .tag }}
+            </div>
+            <h3 class="h5 mb-2 uppercase tracking-tight">{{ .title }}</h3>
+            <p class="text-sm leading-relaxed">{{ .description | markdownify }}</p>
+          </div>
+        {{ end }}
+      </div>
+    </div>
+  </section>
+
+  <!-- Code Snippets -->
+  <section id="snippets" class="section-sm py2apk-anchor">
+    <div class="container">
+      <div class="mx-auto mb-8 max-w-3xl text-center">
+        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.snippets.title }}</h2>
+        <p class="text-base leading-relaxed">{{ .Params.snippets.subtitle | markdownify }}</p>
+      </div>
+
+      <div class="mb-5 flex flex-wrap justify-center gap-2.5" role="tablist" aria-label="Py2APK code snippets">
+        <button type="button" class="grmn-tab-btn" role="tab" aria-selected="true" aria-controls="panel-hello" data-tab="panel-hello">
+          01 · Hello Android (4 KB)
+        </button>
+        <button type="button" class="grmn-tab-btn" role="tab" aria-selected="false" aria-controls="panel-asyncio" data-tab="panel-asyncio">
+          02 · True AsyncIO + aiohttp
+        </button>
+        <button type="button" class="grmn-tab-btn" role="tab" aria-selected="false" aria-controls="panel-gps" data-tab="panel-gps">
+          03 · Async GPS Promise
+        </button>
+        <button type="button" class="grmn-tab-btn" role="tab" aria-selected="false" aria-controls="panel-jasmin" data-tab="panel-jasmin">
+          04 · Direct Jasmin Output
+        </button>
+      </div>
+
+      <!-- Panel 1: Hello Android -->
+      <div id="panel-hello" class="grmn-tab-panel" role="tabpanel">
+        <div class="grid gap-5 lg:grid-cols-2">
+          <div class="grmn-code-deck">
+            <div class="grmn-code-header">
+              <span>greetings.py — Pure Python</span>
+              <span style="color:#86efac;">Generators · Comprehensions · f-strings</span>
+            </div>
+            <pre class="grmn-code-body"><code><span class="tok-kw">from</span> collections.abc <span class="tok-kw">import</span> <span class="tok-ty">Iterator</span>
+
+<span class="tok-kw">def</span> <span class="tok-fn">split_names</span>(text: <span class="tok-ty">str</span>) -&gt; <span class="tok-ty">Iterator</span>[<span class="tok-ty">str</span>]:
+    <span class="tok-kw">for</span> part <span class="tok-kw">in</span> text.split(<span class="tok-str">","</span>):
+        name = part.strip()
+        <span class="tok-kw">if</span> name:
+            <span class="tok-kw">yield</span> name
+
+<span class="tok-kw">def</span> <span class="tok-fn">greet</span>(name: <span class="tok-ty">str</span> = <span class="tok-str">"world"</span>, excited: <span class="tok-ty">bool</span> = <span class="tok-kw">False</span>) -&gt; <span class="tok-ty">str</span>:
+    <span class="tok-kw">return</span> <span class="tok-str">f"Hello, {name}{'!' if excited else ''}"</span>
+
+<span class="tok-kw">def</span> <span class="tok-fn">greet_all</span>(text: <span class="tok-ty">str</span>) -&gt; <span class="tok-ty">str</span>:
+    greetings = [greet(n, excited=<span class="tok-kw">True</span>) <span class="tok-kw">for</span> n <span class="tok-kw">in</span> split_names(text)]
+    <span class="tok-kw">return</span> <span class="tok-str">"\n"</span>.join(greetings) <span class="tok-kw">if</span> greetings <span class="tok-kw">else</span> greet()</code></pre>
+          </div>
+
+          <div class="grmn-code-deck">
+            <div class="grmn-code-header">
+              <span>main_activity.py — Native Android UI</span>
+              <span style="color:#ff4d5e;">Zero Wrapper Layer</span>
+            </div>
+            <pre class="grmn-code-body"><code><span class="tok-kw">from</span> android.app <span class="tok-kw">import</span> <span class="tok-ty">Activity</span>, <span class="tok-ty">AlertDialog</span>
+<span class="tok-kw">from</span> android.os <span class="tok-kw">import</span> <span class="tok-ty">Bundle</span>
+<span class="tok-kw">from</span> android.widget <span class="tok-kw">import</span> <span class="tok-ty">Button</span>, <span class="tok-ty">EditText</span>, <span class="tok-ty">LinearLayout</span>, <span class="tok-ty">TextView</span>
+<span class="tok-kw">from</span> .greetings <span class="tok-kw">import</span> greet, greet_all
+
+<span class="tok-kw">class</span> <span class="tok-ty">MainActivity</span>(<span class="tok-ty">Activity</span>):
+    greeting: <span class="tok-ty">TextView</span>
+
+    <span class="tok-kw">def</span> <span class="tok-fn">onCreate</span>(self, state: <span class="tok-ty">Bundle</span>) -&gt; <span class="tok-kw">None</span>:
+        <span class="tok-fn">super</span>().onCreate(state)
+        self.greeting = <span class="tok-ty">TextView</span>(self)
+        self.greeting.setText(greet())
+        names = <span class="tok-ty">EditText</span>(self)
+        names.addTextChangedListener(
+            <span class="tok-kw">lambda</span> t: self.greeting.setText(greet_all(t.toString()))
+        )
+        show = <span class="tok-ty">Button</span>(self)
+        show.setText(<span class="tok-str">"Show greeting"</span>)
+        show.setOnClickListener(<span class="tok-kw">lambda</span> _: self.show_greeting())</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 2: True AsyncIO + aiohttp -->
+      <div id="panel-asyncio" class="grmn-tab-panel" role="tabpanel" hidden>
+        <div class="grmn-code-deck">
+          <div class="grmn-code-header">
+            <span>weather.py — Concurrent Open-Meteo Forecast</span>
+            <span style="color:#ff4d5e;">True AsyncIO · asyncio.gather · dataclasses · match/case</span>
+          </div>
+          <pre class="grmn-code-body"><code><span class="tok-kw">import</span> asyncio
+<span class="tok-kw">from</span> dataclasses <span class="tok-kw">import</span> dataclass
+<span class="tok-kw">import</span> aiohttp
+
+<span class="tok-dec">@dataclass</span>
+<span class="tok-kw">class</span> <span class="tok-ty">Weather</span>:
+    city: <span class="tok-ty">str</span>
+    temperature: <span class="tok-ty">float</span>
+    wind: <span class="tok-ty">float</span>
+    code: <span class="tok-ty">int</span>
+
+    <span class="tok-dec">@property</span>
+    <span class="tok-kw">def</span> <span class="tok-fn">sky</span>(self) -&gt; <span class="tok-ty">str</span>:
+        <span class="tok-kw">match</span> self.code:
+            <span class="tok-kw">case</span> <span class="tok-num">0</span>: <span class="tok-kw">return</span> <span class="tok-str">"clear"</span>
+            <span class="tok-kw">case</span> <span class="tok-num">1</span> | <span class="tok-num">2</span> | <span class="tok-num">3</span>: <span class="tok-kw">return</span> <span class="tok-str">"cloudy"</span>
+            <span class="tok-kw">case</span> c <span class="tok-kw">if</span> c &gt;= <span class="tok-num">95</span>: <span class="tok-kw">return</span> <span class="tok-str">"storm"</span>
+        <span class="tok-kw">return</span> <span class="tok-str">"rain or snow"</span>
+
+<span class="tok-kw">async def</span> <span class="tok-fn">fetch_weather</span>(session: aiohttp.<span class="tok-ty">ClientSession</span>, city: <span class="tok-ty">str</span>, lat: <span class="tok-ty">float</span>, lon: <span class="tok-ty">float</span>) -&gt; <span class="tok-ty">Weather</span>:
+    url = <span class="tok-str">f"https://api.open-meteo.com/v1/forecast?latitude={lat}&amp;longitude={lon}&amp;current=temperature_2m,wind_speed_10m,weather_code"</span>
+    <span class="tok-kw">async with</span> session.get(url) <span class="tok-kw">as</span> resp:
+        resp.raise_for_status()
+        now = (<span class="tok-kw">await</span> resp.json())[<span class="tok-str">"current"</span>]
+        <span class="tok-kw">return</span> <span class="tok-ty">Weather</span>(city, now[<span class="tok-str">"temperature_2m"</span>], now[<span class="tok-str">"wind_speed_10m"</span>], now[<span class="tok-str">"weather_code"</span>])
+
+<span class="tok-kw">async def</span> <span class="tok-fn">fetch_all</span>(cities: <span class="tok-ty">dict</span>[<span class="tok-ty">str</span>, <span class="tok-ty">tuple</span>[<span class="tok-ty">float</span>, <span class="tok-ty">float</span>]]) -&gt; <span class="tok-ty">list</span>[<span class="tok-ty">Weather</span>]:
+    <span class="tok-kw">async with</span> aiohttp.<span class="tok-ty">ClientSession</span>() <span class="tok-kw">as</span> session:
+        <span class="tok-kw">return await</span> asyncio.gather(
+            *(fetch_weather(session, name, lat, lon) <span class="tok-kw">for</span> name, (lat, lon) <span class="tok-kw">in</span> cities.items())
+        )</code></pre>
+        </div>
+      </div>
+
+      <!-- Panel 3: Async GPS Promise -->
+      <div id="panel-gps" class="grmn-tab-panel" role="tabpanel" hidden>
+        <div class="grmn-code-deck">
+          <div class="grmn-code-header">
+            <span>location_fix.py — Bridging Android Callbacks to await</span>
+            <span style="color:#fcd34d;">Promise[Location] · asyncio.wait_for · Zero ANRs</span>
+          </div>
+          <pre class="grmn-code-body"><code><span class="tok-kw">import</span> asyncio
+<span class="tok-kw">from</span> android.app <span class="tok-kw">import</span> <span class="tok-ty">Activity</span>
+<span class="tok-kw">from</span> android.location <span class="tok-kw">import</span> <span class="tok-ty">Location</span>, <span class="tok-ty">LocationListener</span>, <span class="tok-ty">LocationManager</span>
+<span class="tok-kw">from</span> android.os <span class="tok-kw">import</span> <span class="tok-ty">Looper</span>
+<span class="tok-kw">from</span> py2apk <span class="tok-kw">import</span> <span class="tok-ty">Promise</span>
+
+<span class="tok-kw">class</span> <span class="tok-ty">SingleFixListener</span>(<span class="tok-ty">LocationListener</span>):
+    fix: <span class="tok-ty">Promise</span>[<span class="tok-ty">Location</span>]
+
+    <span class="tok-kw">def</span> <span class="tok-fn">__init__</span>(self, fix: <span class="tok-ty">Promise</span>[<span class="tok-ty">Location</span>]) -&gt; <span class="tok-kw">None</span>:
+        self.fix = fix
+
+    <span class="tok-kw">def</span> <span class="tok-fn">onLocationChanged</span>(self, location: <span class="tok-ty">Location</span>) -&gt; <span class="tok-kw">None</span>:
+        self.fix.complete(location)
+
+<span class="tok-kw">async def</span> <span class="tok-fn">wait_for_location</span>(activity: <span class="tok-ty">Activity</span>, manager: <span class="tok-ty">LocationManager</span>, timeout_s: <span class="tok-ty">float</span> = <span class="tok-num">5.0</span>) -&gt; <span class="tok-ty">Location</span> | <span class="tok-kw">None</span>:
+    fix: <span class="tok-ty">Promise</span>[<span class="tok-ty">Location</span>] = <span class="tok-ty">Promise</span>()
+    listener = <span class="tok-ty">SingleFixListener</span>(fix)
+    activity.runOnUiThread(<span class="tok-kw">lambda</span>: manager.requestLocationUpdates(
+        <span class="tok-ty">LocationManager</span>.GPS_PROVIDER, <span class="tok-num">0</span>, <span class="tok-num">0.0</span>, listener, <span class="tok-ty">Looper</span>.getMainLooper()
+    ))
+    <span class="tok-kw">try</span>:
+        <span class="tok-kw">return await</span> asyncio.wait_for(fix, timeout=timeout_s)
+    <span class="tok-kw">except</span> <span class="tok-ty">TimeoutError</span>:
+        <span class="tok-kw">return None</span>
+    <span class="tok-kw">finally</span>:
+        activity.runOnUiThread(<span class="tok-kw">lambda</span>: manager.removeUpdates(listener))</code></pre>
+        </div>
+      </div>
+
+      <!-- Panel 4: Direct Jasmin Output -->
+      <div id="panel-jasmin" class="grmn-tab-panel" role="tabpanel" hidden>
+        <div class="grmn-code-deck">
+          <div class="grmn-code-header">
+            <span>.py2apk/j/MainActivity.j — Direct Jasmin Assembly</span>
+            <span style="color:#7dd3fc;">Inspectable · Zero Interpreter Overhead</span>
+          </div>
+          <pre class="grmn-code-body"><code><span class="tok-kw">.class public</span> com/example/app/MainActivity
+<span class="tok-kw">.super</span> android/app/Activity
+
+<span class="tok-kw">.method public</span> onCreate(Landroid/os/Bundle;)V
+    <span class="tok-kw">.limit stack</span> 3
+    <span class="tok-kw">.limit locals</span> 3
+    aload_0
+    aload_1
+    invokespecial android/app/Activity/onCreate(Landroid/os/Bundle;)V
+    <span class="tok-kw">new</span> android/widget/TextView
+    dup
+    aload_0
+    invokespecial android/widget/TextView/&lt;init&gt;(Landroid/content/Context;)V
+    astore_2
+    aload_2
+    ldc <span class="tok-str">"Hello from 4 KB Python!"</span>
+    invokevirtual android/widget/TextView/setText(Ljava/lang/CharSequence;)V
+    aload_0
+    aload_2
+    invokevirtual com/example/app/MainActivity/setContentView(Landroid/view/View;)V
+    return
+<span class="tok-kw">.end method</span></code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- True AsyncIO Deep Dive -->
+  <section id="asyncio" class="section-sm py2apk-anchor">
+    <div class="container">
+      <div class="py2apk-card overflow-hidden">
+        <div class="grmn-stripe"></div>
+        <div class="p-6 md:p-10">
+          <div class="row items-center gap-y-8">
+            <div class="lg:col-6">
+              <div class="grmn-badge mb-4">
+                <span>{{ .Params.asyncio.badge }}</span>
+              </div>
+              <h2 class="h2 mb-4 uppercase tracking-tight">{{ .Params.asyncio.title }}</h2>
+              <p class="mb-4 text-base leading-relaxed">{{ .Params.asyncio.summary | markdownify }}</p>
+              <p class="text-sm leading-relaxed text-text-light dark:text-darkmode-text-light">
+                {{ .Params.asyncio.detail | markdownify }}
+              </p>
+            </div>
+            <div class="lg:col-6">
+              <div class="grid gap-3.5 sm:grid-cols-2">
+                {{ range .Params.asyncio.highlights }}
+                  <div class="rounded-lg border border-border bg-light p-4 dark:border-darkmode-border dark:bg-darkmode-body">
+                    <div class="mb-1 font-mono text-xs font-semibold text-primary dark:text-darkmode-primary">
+                      {{ .code }}
+                    </div>
+                    <div class="text-sm font-bold text-text-dark dark:text-darkmode-text-dark">
+                      {{ .title }}
+                    </div>
+                    <p class="mt-1 text-xs leading-relaxed text-text-light dark:text-darkmode-text-light">
+                      {{ .desc }}
+                    </p>
+                  </div>
+                {{ end }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Size & Runtime Comparison -->
+  <section id="comparison" class="section-sm py2apk-anchor">
+    <div class="container">
+      <div class="mx-auto mb-8 max-w-3xl text-center">
+        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.comparison.title }}</h2>
+        <p class="text-base leading-relaxed">{{ .Params.comparison.subtitle | markdownify }}</p>
+      </div>
+      <div class="py2apk-card overflow-x-auto p-2 md:p-4">
+        <table class="grmn-table">
+          <thead>
+            <tr>
+              <th>Stack</th>
+              <th>Minimal APK Size</th>
+              <th>Bundled Runtime</th>
+              <th>Execution Target</th>
+              <th>AsyncIO / UI Thread</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{ range .Params.comparison.rows }}
+              <tr class="{{ if .highlight }}grmn-row-highlight font-semibold{{ end }}">
+                <td class="font-bold text-text-dark dark:text-darkmode-text-dark">{{ .name }}</td>
+                <td>{{ .apk_size }}</td>
+                <td>{{ .runtime }}</td>
+                <td>{{ .target }}</td>
+                <td>{{ .async }}</td>
+              </tr>
+            {{ end }}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Compilation Pipeline -->
+  <section id="pipeline" class="section-sm py2apk-anchor">
+    <div class="container">
+      <div class="mx-auto mb-8 max-w-3xl text-center">
+        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.pipeline.title }}</h2>
+        <p class="text-base leading-relaxed">{{ .Params.pipeline.subtitle | markdownify }}</p>
+      </div>
+      <div class="grid gap-4 md:grid-cols-5">
+        {{ range $idx, $step := .Params.pipeline.stages }}
+          <div class="grmn-stage">
+            <div class="mb-3 flex items-center justify-between">
+              <span class="grmn-stage-num">0{{ add $idx 1 }}</span>
+              <span class="font-mono text-xs text-primary dark:text-darkmode-primary">{{ $step.ext }}</span>
+            </div>
+            <h3 class="h6 mb-1.5 uppercase">{{ $step.name }}</h3>
+            <p class="text-xs leading-relaxed text-text-light dark:text-darkmode-text-light">{{ $step.desc }}</p>
+          </div>
+        {{ end }}
+      </div>
+    </div>
+  </section>
+
+  <!-- Quick Start -->
+  <section id="quick-start" class="section-sm py2apk-anchor">
+    <div class="container">
+      <div class="mx-auto mb-8 max-w-3xl text-center">
+        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.quickstart.title }}</h2>
+        <p class="text-base leading-relaxed">{{ .Params.quickstart.subtitle | markdownify }}</p>
+      </div>
+      <div class="grid gap-4 md:grid-cols-2">
+        {{ range $i, $step := .Params.quickstart.steps }}
+          <div class="grmn-code-deck">
+            <div class="grmn-code-header">
+              <span>0{{ add $i 1 }} · {{ $step.title }}</span>
+              <button type="button" class="grmn-copy-btn" data-copy="{{ $step.command }}">Copy</button>
+            </div>
+            <div class="px-5 pt-4 pb-1 text-xs text-slate-300">
+              {{ $step.description | markdownify }}
+            </div>
+            <pre class="grmn-code-body"><code>$ {{ $step.command }}</code></pre>
+          </div>
+        {{ end }}
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section id="faq" class="section-sm py2apk-anchor">
+    <div class="container">
+      <div class="mx-auto mb-8 max-w-3xl text-center">
+        <h2 class="h2 mb-3 uppercase tracking-tight">{{ .Params.faq.title }}</h2>
+      </div>
+      <div class="mx-auto flex max-w-3xl flex-col gap-3">
+        {{ range .Params.faq.items }}
+          <details class="py2apk-faq">
+            <summary>{{ .question }}</summary>
+            <div class="py2apk-faq-body text-sm leading-relaxed">
+              {{ .answer | markdownify }}
+            </div>
+          </details>
+        {{ end }}
+      </div>
+    </div>
+  </section>
+
+  <!-- Call to Action -->
+  {{ partial "call-to-action.html" . }}
+
+  <script>
+    (function () {
+      var tabs = document.querySelectorAll(".grmn-tab-btn");
+      var panels = document.querySelectorAll(".grmn-tab-panel");
+      tabs.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var target = btn.getAttribute("data-tab");
+          tabs.forEach(function (b) {
+            b.setAttribute("aria-selected", b === btn ? "true" : "false");
+          });
+          panels.forEach(function (p) {
+            p.hidden = p.id !== target;
+          });
+        });
+      });
+
+      document.querySelectorAll(".grmn-copy-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var cmd = btn.getAttribute("data-copy");
+          if (navigator.clipboard && cmd) {
+            navigator.clipboard.writeText(cmd).then(function () {
+              var orig = btn.textContent;
+              btn.textContent = "Copied";
+              setTimeout(function () { btn.textContent = orig; }, 1200);
+            });
+          }
+        });
+      });
+    })();
+  </script>
+{{ end }}

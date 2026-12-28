@@ -1,0 +1,26 @@
+# Py2APK — Direct Python-to-Android Compiler
+
+> Py2APK compiles Python directly into Jasmin assembly and native Android APKs. It ships zero runtime engine (no CPython, no Flutter engine, no WebView), producing signed APKs as small as 4 KB with true AsyncIO support.
+
+## Key Facts
+
+- **Direct compilation:** Python AST -> Jasmin assembly (`.j`) -> JVM bytecode (`.class`) -> R8/D8 (`classes.dex`) -> `apktool` + `uber-apk-signer` (`.signed.apk`).
+- **Tiny footprint:** A minimal Android app compiles down to roughly **4 KB**.
+- **Zero bundled runtime:** No interpreter or heavy cross-platform engine is packaged into the APK.
+- **True AsyncIO:** Supports `async def`, `await`, `asyncio.gather`, `asyncio.wait_for`, `aiohttp.ClientSession`, and Android `Promise` bridges without blocking the UI thread.
+- **No Android Studio required:** Uses Python 3.10+, Java, and cached build JARs (`jasmin`, `r8`, `apktool`, `uber-apk-signer`).
+
+## Quick Start
+
+```bash
+pip install py2apk-compiler
+py2apk setup
+py2apk init helloworld my_app
+py2apk build my_app
+```
+
+## Links
+
+- Repository: https://github.com/muayyad-alsadi/py2apk
+- PyPI: https://pypi.org/project/py2apk-compiler/
+- Website: https://muayyad-alsadi.github.io/py2apk/
