@@ -31,7 +31,7 @@ Py2APK Website (`https://muayyad-alsadi.github.io/py2apk/`) is the official mark
 
 - **Supported Python:** Typed Python subset (`@dataclass`, `match`/`case`, f-strings, generators, comprehensions, `@contextmanager`/`with`, lambdas, `async`/`await`, `json`, `aiohttp`) + pure-Python packages within the covered subset + direct `android.*` SDK and Maven/JitPack `.jar`/`.aar` interop via `jars.db`.
 - **Not supported:** C-extension PyPI packages (e.g., NumPy, Pandas) because no CPython runtime is bundled.
-- **Accuracy constraint:** Never fabricate benchmarks, fake APIs, or claim a thread pool backs `asyncio`. Always use real measured numbers (`3.2 KB` blank APK, `1.3 KB classes.dex`, `125 KB` File-GT APK) and real compiling snippets.
+- **Accuracy constraint:** Never fabricate benchmarks, fake APIs, or claim a thread pool backs `asyncio`. Always use real measured numbers (`3.2 KB` blank APK, `1.3 KB classes.dex`, `125 KB` Files-GT APK) and real compiling snippets.
 - **Privacy constraint:** No cookies, no third-party trackers, system-default light/dark theme switcher with no persistent tracking.
 
 ## Brand Commitments
