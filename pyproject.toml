@@ -16,7 +16,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/muayyad-alsadi/py2apk"
+Homepage = "https://muayyad-alsadi.github.io/py2apk/"
+Repository = "https://github.com/muayyad-alsadi/py2apk"
+Issues = "https://github.com/muayyad-alsadi/py2apk/issues"
 
 [project.scripts]
 py2apk = "Py2APK.cli:main"
