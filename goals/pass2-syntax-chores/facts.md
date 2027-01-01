@@ -217,3 +217,5 @@ goal package (no silent deferrals):
 
 ## Git Pin Points
 - goal claimed: `9c1573c`
+- goal first verification passed: `92e98b3`
+- goal last verification passed: `92e98b3`

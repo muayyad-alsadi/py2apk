@@ -28,11 +28,10 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 ## Summary
 - **Total Goals**: 42
-- 🟡 **Ready to Execute (Pending)**: 2 (0 independent ⚡, 2 unblocked 🔗)
-- ⛔ **Blocked on Prerequisites**: 7
-- 🟢 **Implemented**: 33 (0 verified 📜, 33 stale ⚠️, 0 unverified)
+- 🟡 **Ready to Execute (Pending)**: 8 (0 independent ⚡, 8 unblocked 🔗)
+- 🟢 **Implemented**: 34 (1 verified 📜, 33 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 40 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 651/712 completed (91%)
+- 📋 **Execution Tasks Progress**: 667/712 completed (93%)
 
 ---
 
@@ -40,15 +39,14 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 
 | Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| [`pass2-syntax-chores`](pass2-syntax-chores/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#49)` | Deps met: ast-passes, closures, text-formats | Close small syntax, global, lambda, slice, and format chores — Close seven small Python-to-Jasmin gaps (plus four directly related bugs in the ... | `/goal goals/pass2-syntax-chores/goal.md` |
 | [`bytes-percent-format`](bytes-percent-format/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#51)` | Deps met: text-formats | Support bytes percent formatting including %b — Support `bytes % values` templates (including `b"%b"`, `b"%s"`, `b"%d"`, `b"%x"`... | `/goal goals/bytes-percent-format/goal.md` |
-| [`class-annotation-chores`](class-annotation-chores/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#50)` | Prereqs: pass2-syntax-chores | Close trivial dataclass, property deleter, Queue[T], gzip, and doc chores — Close four small class, annotation, and stdlib gaps plus clean up stale entries ... | `/goal goals/class-annotation-chores/goal.md` |
-| [`slice-objects`](slice-objects/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#52)` | Prereqs: pass2-syntax-chores | Support first-class runtime slice objects and tuple subscripts — Support storing `slice(...)` objects in variables (`s = slice(1, 5, 2); xs[s]`, ... | `/goal goals/slice-objects/goal.md` |
-| [`optional-slice-bounds`](optional-slice-bounds/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#53)` | Prereqs: pass2-syntax-chores | Fix runtime None slice bounds (a[:n] where n is int | None) — Fix the runtime crash when a slice bound expression has type `int | None` (boxed... | `/goal goals/optional-slice-bounds/goal.md` |
-| [`cross-module-globals`](cross-module-globals/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#54)` | Prereqs: pass2-syntax-chores | Support cross-module mutable globals — Support importing and mutating a module-level global variable across modules (`f... | `/goal goals/cross-module-globals/goal.md` |
-| [`callable-signatures`](callable-signatures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#55)` | Prereqs: pass2-syntax-chores | Support lambda *args/**kwargs, keyword calls, and multi-arity Callable values — Extend first-class function values (`py2apk$fn$`) to support `lambda *args, **kw... | `/goal goals/callable-signatures/goal.md` |
-| [`runtime-format-templates`](runtime-format-templates/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#56)` | Prereqs: pass2-syntax-chores | Support runtime format templates, *args/**kwargs in str.format, and dynamic tuple % args — Support non-literal runtime format templates (`local_tmpl.format(...)`, `local_t... | `/goal goals/runtime-format-templates/goal.md` |
-| [`dict-operator-protocol`](dict-operator-protocol/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#57)` | Prereqs: pass2-syntax-chores | Support unannotated empty dict merge and custom __or__/__ior__ operators — Support unannotated empty dict merge (`a = {}; a |= {...}`) via alias-safe type ... | `/goal goals/dict-operator-protocol/goal.md` |
+| [`class-annotation-chores`](class-annotation-chores/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#50)` | Deps met: call-forms, compiler-gaps, pass2-syntax-chores | Close trivial dataclass, property deleter, Queue[T], gzip, and doc chores — Close four small class, annotation, and stdlib gaps plus clean up stale entries ... | `/goal goals/class-annotation-chores/goal.md` |
+| [`slice-objects`](slice-objects/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#52)` | Deps met: pass2-syntax-chores | Support first-class runtime slice objects and tuple subscripts — Support storing `slice(...)` objects in variables (`s = slice(1, 5, 2); xs[s]`, ... | `/goal goals/slice-objects/goal.md` |
+| [`optional-slice-bounds`](optional-slice-bounds/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#53)` | Deps met: pass2-syntax-chores | Fix runtime None slice bounds (a[:n] where n is int | None) — Fix the runtime crash when a slice bound expression has type `int | None` (boxed... | `/goal goals/optional-slice-bounds/goal.md` |
+| [`cross-module-globals`](cross-module-globals/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#54)` | Deps met: pass2-syntax-chores | Support cross-module mutable globals — Support importing and mutating a module-level global variable across modules (`f... | `/goal goals/cross-module-globals/goal.md` |
+| [`callable-signatures`](callable-signatures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#55)` | Deps met: pass2-syntax-chores | Support lambda *args/**kwargs, keyword calls, and multi-arity Callable values — Extend first-class function values (`py2apk$fn$`) to support `lambda *args, **kw... | `/goal goals/callable-signatures/goal.md` |
+| [`runtime-format-templates`](runtime-format-templates/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#56)` | Deps met: pass2-syntax-chores | Support runtime format templates, *args/**kwargs in str.format, and dynamic tuple % args — Support non-literal runtime format templates (`local_tmpl.format(...)`, `local_t... | `/goal goals/runtime-format-templates/goal.md` |
+| [`dict-operator-protocol`](dict-operator-protocol/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#57)` | Deps met: pass2-syntax-chores | Support unannotated empty dict merge and custom __or__/__ior__ operators — Support unannotated empty dict merge (`a = {}; a |= {...}`) via alias-safe type ... | `/goal goals/dict-operator-protocol/goal.md` |
 
 ---
 
@@ -86,6 +84,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`keyerror-message`](keyerror-message/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`const-format-templates`](const-format-templates/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `370ce6f` |
+| [`pass2-syntax-chores`](pass2-syntax-chores/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `92e98b3` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `737a96c` |
 | [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `0ac31a1` |
 | [`async-nio`](async-nio/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c40e7b1` |
