@@ -10,6 +10,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.infer import expr_type_of
+from Py2APK.compiler_j.passes.closures import _enclosing_context
 from Py2APK.compiler_j.passes.scope import is_bound_locally, is_builtin_shadowed
 from Py2APK.compiler_j.types import (
     _STRING,
@@ -655,8 +657,40 @@ def _try_parse_pct_template(template: str) -> list[PercentPart] | None:
         return None
 
 
+def _tuple_arity(ann: ast.expr | None) -> int | None:
+    """Return fixed tuple element count for ``tuple[T1, ...]``, or ``None``."""
+    if not (
+        isinstance(ann, ast.Subscript)
+        and isinstance(ann.value, ast.Name)
+        and ann.value.id == "tuple"
+    ):
+        return None
+    sub = ann.slice
+    if isinstance(sub, ast.Tuple):
+        if (
+            len(sub.elts) == 2
+            and isinstance(sub.elts[1], ast.Constant)
+            and sub.elts[1].value is Ellipsis
+        ):
+            return None
+        if (
+            len(sub.elts) == 1
+            and isinstance(sub.elts[0], ast.Tuple)
+            and not sub.elts[0].elts
+        ):
+            return 0
+        return len(sub.elts)
+    if isinstance(sub, ast.Constant) and sub.value is Ellipsis:
+        return None
+    return 1
+
+
+def _tuple_arity_of(expr: ast.expr, ctx: Ctx) -> int | None:
+    known, local = _enclosing_context(ctx)
+    return _tuple_arity(expr_type_of(expr, known, local))
+
+
 def is_percent_format(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
     if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)):
         return False
     if not (isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)):
@@ -665,6 +699,8 @@ def is_percent_format(node: ast.AST, ctx: Ctx) -> bool:
     if parts is None:
         return False
     if isinstance(node.right, ast.Dict):
+        return True
+    if not isinstance(node.right, ast.Tuple) and _tuple_arity_of(node.right, ctx) is not None:
         return True
     for part in parts:
         spec = part.spec
@@ -703,6 +739,7 @@ def _pct_spec_parts(
     *,
     include_width: bool,
 ) -> tuple[int, ast.JoinedStr | None]:
+    _ = (node, ctx)
     conv = spec.conversion
     left_align = "-" in spec.flags
     has_width = include_width and (spec.width is not None or width_expr is not None)
@@ -718,10 +755,6 @@ def _pct_spec_parts(
         parts.append(ast.Constant("c"))
         return -1, _spec_node(parts)
 
-    if conv in _PCT_INT and (spec.precision is not None or prec_expr is not None):
-        ctx.error(
-            node, "'.*' precision is not supported for integer percent formatting"
-        )
 
     parts = []
     if include_width and left_align:
@@ -754,6 +787,76 @@ def _clamp_precision(prec_expr: ast.expr) -> ast.expr:
     )
 
 
+def _pct_int_width_args(
+    spec: PercentSpec, width_expr: ast.expr | None
+) -> tuple[ast.expr, ast.expr, ast.expr]:
+    """Return ``(width, align, zero)`` AST expressions for ``fmt_int``."""
+    left_align = "-" in spec.flags
+    zero_pad = "0" in spec.flags and not left_align
+    if width_expr is None:
+        return (
+            ast.Constant(spec.width or 0),
+            ast.Constant("<" if left_align else ""),
+            ast.Constant(zero_pad),
+        )
+    lit_w = _literal_int(width_expr)
+    if lit_w is not None:
+        is_neg = lit_w < 0
+        return (
+            ast.Constant(-lit_w if is_neg else lit_w),
+            ast.Constant("<" if (left_align or is_neg) else ""),
+            ast.Constant(zero_pad and not is_neg),
+        )
+    is_neg_cmp = ast.Compare(copy.deepcopy(width_expr), [ast.Lt()], [ast.Constant(0)])
+    align_node: ast.expr = (
+        ast.Constant("<")
+        if left_align
+        else ast.IfExp(is_neg_cmp, ast.Constant("<"), ast.Constant(""))
+    )
+    zero_node: ast.expr = (
+        ast.IfExp(copy.deepcopy(is_neg_cmp), ast.Constant(False), ast.Constant(True))
+        if zero_pad
+        else ast.Constant(False)
+    )
+    return _call1("abs", copy.deepcopy(width_expr)), align_node, zero_node
+
+
+def _build_pct_int_precision(
+    spec: PercentSpec,
+    val_expr: ast.expr,
+    width_expr: ast.expr | None,
+    prec_expr: ast.expr | None,
+    ctx: Ctx,
+) -> ast.FormattedValue:
+    """Lower ``%.*d`` / ``%*.3d`` integer precision via ``py2apk.fmt_int``."""
+    ctx.ensure_import("py2apk", "fmt_int")
+    sign = "+" if "+" in spec.flags else (" " if " " in spec.flags else "")
+    kind = "d" if spec.conversion in {"d", "i", "u"} else spec.conversion
+    w_node, align_node, zero_node = _pct_int_width_args(spec, width_expr)
+    prec_node: ast.expr = (
+        copy.deepcopy(prec_expr)
+        if prec_expr is not None
+        else ast.Constant(spec.precision if spec.precision is not None else -1)
+    )
+    call = ast.Call(
+        func=ast.Name("fmt_int", ast.Load()),
+        args=[
+            val_expr,
+            ast.Constant(" "),
+            align_node,
+            ast.Constant(sign),
+            ast.Constant("#" in spec.flags),
+            zero_node,
+            w_node,
+            ast.Constant(""),
+            prec_node,
+            ast.Constant(kind),
+        ],
+        keywords=[],
+    )
+    return ast.FormattedValue(call, -1, None)
+
+
 def _build_pct_value_piece(
     spec: PercentSpec,
     val_expr: ast.expr,
@@ -768,6 +871,11 @@ def _build_pct_value_piece(
         val_expr = _call1("int", val_expr)
     elif is_star and spec.conversion in _PCT_FLOAT:
         val_expr = _call1("double", val_expr)
+
+    if spec.conversion in _PCT_INT and (
+        spec.precision is not None or prec_expr is not None
+    ):
+        return _build_pct_int_precision(spec, val_expr, width_expr, prec_expr, ctx)
 
     clamped_prec = None if prec_expr is None else _clamp_precision(prec_expr)
     left_align = "-" in spec.flags
@@ -951,8 +1059,37 @@ def _lower_percent_mapping(
     return _with_holds(holds, _joined_str(out_parts))
 
 
-def _unpack_pct_rhs(node: ast.BinOp, expected: int, ctx: Ctx) -> list[ast.expr]:
+def _unpack_tuple_var_rhs(
+    node: ast.BinOp, expected: int, arity: int, ctx: Ctx, holds: list[ast.expr]
+) -> list[ast.expr]:
+    if arity != expected:
+        msg = (
+            "not enough arguments for format string"
+            if arity < expected
+            else "not all arguments converted during string formatting"
+        )
+        ctx.error(node, msg)
     right = node.right
+    if isinstance(right, ast.Name):
+        base: ast.expr = right
+    else:
+        held_name = ctx.new_name("pct_tup")
+        holds.append(ast.NamedExpr(ast.Name(held_name, ast.Store()), right))
+        base = ast.Name(held_name, ast.Load())
+    return [
+        ast.Subscript(copy.deepcopy(base), ast.Constant(i), ast.Load())
+        for i in range(arity)
+    ]
+
+
+def _unpack_pct_rhs(
+    node: ast.BinOp, expected: int, ctx: Ctx, holds: list[ast.expr]
+) -> list[ast.expr]:
+    right = node.right
+    if not isinstance(right, ast.Tuple):
+        arity = _tuple_arity_of(right, ctx)
+        if arity is not None:
+            return _unpack_tuple_var_rhs(node, expected, arity, ctx, holds)
     items = list(right.elts) if isinstance(right, ast.Tuple) else [right]
     for item in items:
         if isinstance(item, ast.Starred):
@@ -993,12 +1130,12 @@ def lower_percent_format(node: ast.AST, ctx: Ctx) -> ast.AST:
     expected = sum(
         1 + int(s.star_width) + int(s.star_precision) for s in specs
     )
-    operands = _unpack_pct_rhs(node, expected, ctx)
+    holds: list[ast.expr] = []
+    operands = _unpack_pct_rhs(node, expected, ctx, holds)
 
     # Hold all non-trivial operands left-to-right when any spec has dynamic '*'
     # so width, precision, and value run in exact CPython order.
     needs_pre_eval = any(s.star_width or s.star_precision for s in specs)
-    holds = []
     refs: list[ast.expr] = []
     for op in operands:
         if needs_pre_eval and not _is_trivial(op):

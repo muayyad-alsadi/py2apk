@@ -143,6 +143,9 @@ def lower_del_subscript(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
         if isinstance(target, ast.Subscript) and isinstance(
             target.slice, ast.Slice
         ):
+            if target.slice.step is not None:
+                stmts.append(ast.Delete([target]))
+                continue
             store_target = ast.Subscript(target.value, target.slice, ast.Store())
             stmts.append(ast.Assign([store_target], ast.List([], ast.Load())))
         elif isinstance(target, ast.Subscript):

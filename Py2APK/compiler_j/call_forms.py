@@ -10,7 +10,12 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping
 
+from Py2APK.compiler_j.scopes import arg_names, function_names, scope_names, store_names
+
 _UNFOLDABLE = object()
+_ASYNCIO_COMPILER_NAMES = frozenset(
+    {"to_thread", "create_task", "run", "ensure_future", "gather"}
+)
 _MAX_FOLD_SHIFT = 64
 _MAX_FOLD_BITS = 1000
 _MAX_FOLD_REPEAT = 10_000
@@ -342,13 +347,264 @@ class _FoldWidePowers(ast.NodeTransformer):
         return self._fold(node)
 
 
-def normalize_signatures(tree: ast.Module) -> ast.Module:
-    """Normalize literal powers and function signatures before type inference.
+def _record_asyncio_import(
+    stmt: ast.Import, module_aliases: set[str], direct_imports: dict[str, str]
+) -> None:
+    for alias in stmt.names:
+        local = alias.asname or alias.name.split(".", 1)[0]
+        module_aliases.discard(local)
+        direct_imports.pop(local, None)
+        if alias.name == "asyncio" and alias.asname and alias.asname != "asyncio":
+            module_aliases.add(alias.asname)
 
-    Folds literal ``**`` and ``<<``, and constant default expressions (module
-    constant names, constant arithmetic, and literal tuples) in place.
+
+def _record_asyncio_from(
+    stmt: ast.ImportFrom, module_aliases: set[str], direct_imports: dict[str, str]
+) -> None:
+    is_asyncio = stmt.level == 0 and stmt.module == "asyncio"
+    for alias in stmt.names:
+        local = alias.asname or alias.name
+        module_aliases.discard(local)
+        direct_imports.pop(local, None)
+        if is_asyncio and alias.name in _ASYNCIO_COMPILER_NAMES:
+            direct_imports[local] = alias.name
+
+
+def _collect_asyncio_bindings(
+    tree: ast.Module,
+) -> tuple[set[str], dict[str, str]]:
+    """Collect unshadowed module-level ``asyncio`` aliases and compiler imports."""
+    module_aliases: set[str] = set()
+    direct_imports: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            _record_asyncio_import(stmt, module_aliases, direct_imports)
+        elif isinstance(stmt, ast.ImportFrom):
+            _record_asyncio_from(stmt, module_aliases, direct_imports)
+        else:
+            for name in scope_names([stmt]).bound:
+                module_aliases.discard(name)
+                direct_imports.pop(name, None)
+    return module_aliases, direct_imports
+
+
+class _ScopedNormalizer(ast.NodeTransformer):
+    """Base transformer tracking locally shadowed names without Pass-2 Ctx."""
+
+    def __init__(self, initial_shadowed: frozenset[str] = frozenset()) -> None:
+        self.shadowed: frozenset[str] = initial_shadowed
+
+    def _visit_func(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> ast.AST:
+        node.decorator_list = [self.visit(d) for d in node.decorator_list]
+        node.args.defaults = [self.visit(d) for d in node.args.defaults]
+        node.args.kw_defaults = [
+            None if d is None else self.visit(d) for d in node.args.kw_defaults
+        ]
+        prev = self.shadowed
+        self.shadowed = prev | function_names(node).locals
+        try:
+            node.body = [self.visit(s) for s in node.body]
+        finally:
+            self.shadowed = prev
+        return node
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        return self._visit_func(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        return self._visit_func(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        node.args.defaults = [self.visit(d) for d in node.args.defaults]
+        node.args.kw_defaults = [
+            None if d is None else self.visit(d) for d in node.args.kw_defaults
+        ]
+        prev = self.shadowed
+        self.shadowed = prev.union(arg_names(node.args))
+        try:
+            node.body = self.visit(node.body)
+        finally:
+            self.shadowed = prev
+        return node
+
+    def _visit_comp(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+    ) -> ast.AST:
+        prev = self.shadowed
+        extra: set[str] = set()
+        try:
+            for gen in node.generators:
+                gen.iter = self.visit(gen.iter)
+                extra.update(store_names(gen.target))
+                self.shadowed = prev | extra
+                gen.ifs = [self.visit(test) for test in gen.ifs]
+            if isinstance(node, ast.DictComp):
+                node.key = self.visit(node.key)
+                node.value = self.visit(node.value)
+            else:
+                node.elt = self.visit(node.elt)
+        finally:
+            self.shadowed = prev
+        return node
+
+    def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+        return self._visit_comp(node)
+
+    def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
+        return self._visit_comp(node)
+
+    def visit_DictComp(self, node: ast.DictComp) -> ast.AST:
+        return self._visit_comp(node)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
+        return self._visit_comp(node)
+
+
+class _AsyncioNormalizer(_ScopedNormalizer):
+    """Rewrite unshadowed ``from asyncio import`` / ``import asyncio as`` calls."""
+
+    def __init__(
+        self, module_aliases: set[str], direct_imports: dict[str, str]
+    ) -> None:
+        super().__init__()
+        self.module_aliases = module_aliases
+        self.direct_imports = direct_imports
+        self.used_asyncio = False
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self.generic_visit(node)
+        func = node.func
+        if isinstance(func, ast.Name) and func.id not in self.shadowed:
+            target = self.direct_imports.get(func.id)
+            if target is not None:
+                node.func = ast.fix_missing_locations(
+                    ast.copy_location(
+                        ast.Attribute(
+                            ast.Name("asyncio", ast.Load()), target, ast.Load()
+                        ),
+                        func,
+                    )
+                )
+                self.used_asyncio = True
+        elif (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and func.value.id in self.module_aliases
+            and func.value.id not in self.shadowed
+            and func.attr in _ASYNCIO_COMPILER_NAMES
+        ):
+            func.value = ast.copy_location(
+                ast.Name("asyncio", ast.Load()), func.value
+            )
+            self.used_asyncio = True
+        return node
+
+
+def _ensure_asyncio_import(tree: ast.Module) -> None:
+    """Insert ``import asyncio`` after ``__future__`` imports if absent."""
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import) and any(
+            a.name == "asyncio" and a.asname is None for a in stmt.names
+        ):
+            return
+    insert_at = 0
+    while insert_at < len(tree.body):
+        stmt = tree.body[insert_at]
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            insert_at += 1
+            continue
+        break
+    imp = ast.fix_missing_locations(
+        ast.Import(names=[ast.alias(name="asyncio", asname=None)])
+    )
+    tree.body.insert(insert_at, imp)
+
+
+def _normalize_asyncio_imports(tree: ast.Module) -> None:
+    module_aliases, direct_imports = _collect_asyncio_bindings(tree)
+    if not module_aliases and not direct_imports:
+        return
+    norm = _AsyncioNormalizer(module_aliases, direct_imports)
+    _ = norm.visit(tree)
+    if norm.used_asyncio:
+        _ensure_asyncio_import(tree)
+
+
+def _opt_slice_bound(expr: ast.expr) -> ast.expr | None:
+    if isinstance(expr, ast.Constant) and expr.value is None:
+        return None
+    return expr
+
+
+def _build_inline_slice(call: ast.Call) -> ast.Slice | None:
+    if call.keywords or any(isinstance(arg, ast.Starred) for arg in call.args):
+        return None
+    count = len(call.args)
+    if count == 1:
+        made = ast.Slice(None, _opt_slice_bound(call.args[0]), None)
+    elif count == 2:
+        made = ast.Slice(
+            _opt_slice_bound(call.args[0]), _opt_slice_bound(call.args[1]), None
+        )
+    elif count == 3:
+        made = ast.Slice(
+            _opt_slice_bound(call.args[0]),
+            _opt_slice_bound(call.args[1]),
+            _opt_slice_bound(call.args[2]),
+        )
+    else:
+        return None
+    return ast.copy_location(made, call)
+
+
+class _InlineSliceNormalizer(_ScopedNormalizer):
+    """Rewrite unshadowed ``xs[slice(...)]`` subscripts to ``ast.Slice``."""
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        node.value = self.visit(node.value)
+        sub = node.slice
+        if (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Name)
+            and sub.func.id == "slice"
+            and "slice" not in self.shadowed
+        ):
+            sub.args = [self.visit(arg) for arg in sub.args]
+            rebuilt = _build_inline_slice(sub)
+            if rebuilt is not None:
+                node.slice = rebuilt
+                return ast.fix_missing_locations(node)
+        node.slice = self.visit(sub)
+        return node
+
+
+def _normalize_inline_slices(tree: ast.Module) -> None:
+    has_slice_sub = any(
+        isinstance(n, ast.Subscript)
+        and isinstance(n.slice, ast.Call)
+        and isinstance(n.slice.func, ast.Name)
+        and n.slice.func.id == "slice"
+        for n in ast.walk(tree)
+    )
+    if not has_slice_sub:
+        return
+    mod_bound = frozenset(scope_names(tree.body).bound)
+    _ = _InlineSliceNormalizer(mod_bound).visit(tree)
+
+
+def normalize_signatures(tree: ast.Module) -> ast.Module:
+    """Normalize literal powers, asyncio imports, inline slices, and defaults.
+
+    Folds literal ``**`` and ``<<``, canonicalizes unshadowed ``asyncio``
+    imports/aliases, rewrites unshadowed ``xs[slice(...)]`` to ``ast.Slice``,
+    and folds constant default expressions in place.
     Idempotent and safe to run in ``_read_tree`` without Pass 2.
     """
+    _normalize_asyncio_imports(tree)
+    _normalize_inline_slices(tree)
     _ = _FoldWidePowers().visit(tree)
     constants = collect_module_constants(tree)
     for node in ast.walk(tree):

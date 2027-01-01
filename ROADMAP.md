@@ -135,10 +135,9 @@ literal spec, and constant-template `%` formatting (including `%(name)...`
 mappings, `*` width/precision, and `%ld`/`%hd`/`%Lf`) now compile through
 `String.format(Locale.ROOT, ...)` and `py2apk` helpers.
 
-Still out of scope: dynamic format specs (`format(x, spec_var)` /
-`f"{x:{spec_var}}"`), non-literal templates (`tmpl.format(...)` / `tmpl % x`),
-`*args`/`**kwargs` in `str.format`, `z` and `n` format options, `%b`,
-`%.*d`, and `!a`/`%a` on non-scalar types.
+Still out of scope: non-literal templates (`tmpl.format(...)` / `tmpl % x`),
+`*args`/`**kwargs` in `str.format`, `bytes %` (including `b"%b"`), and
+`!a`/`%a` on non-scalar types.
 
 ## Names that stay Java
 

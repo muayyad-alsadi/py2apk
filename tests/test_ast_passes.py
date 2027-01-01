@@ -400,19 +400,10 @@ def main(args: list[str]) -> None:
                 "local classes inside functions are not supported",
             ),
             (
-                "inner_defaults_as_value",
-                "def outer(k: int) -> None:\n"
-                "    def inner(a: int = 1) -> int:\n"
-                "        return a + k\n"
-                "    fn = inner\n",
-                "with default arguments cannot be used as a value",
-            ),
-            (
-                "lambda_defaults",
+                "lambda_varargs",
                 "def outer() -> None:\n"
-                "    for i in range(3):\n"
-                "        f = lambda i=i: i\n",
-                "default arguments on lambdas are not supported",
+                "    f = lambda *args: len(args)\n",
+                "lambda with *args or **kwargs is not supported",
             ),
             (
                 "unclear_captured_type",
@@ -430,17 +421,10 @@ def main(args: list[str]) -> None:
                 "from collections.abc import Iterator",
             ),
             (
-                "unsupported_global_object",
-                "class Box:\n    x: int = 1\n"
-                "cur: Box = Box()\n"
-                "def f() -> None:\n    global cur\n    cur = Box()\n",
-                "only int, str, and float module globals are supported",
-            ),
-            (
-                "unsupported_global_none",
-                "cur: int | None = None\n"
+                "unannotated_global_none",
+                "cur = None\n"
                 "def f() -> None:\n    global cur\n    cur = 1\n",
-                "only int, str, and float module globals are supported",
+                "requires a type annotation",
             ),
             (
                 "cross_module_global",
@@ -606,9 +590,13 @@ class TextFormatsPassTests(unittest.TestCase):
                 "def f(m: dict[str, int]) -> str:\n    return '%(k)*d' % m\n",
                 "cannot be combined",
             ),
-            "star_precision_int": (
-                "def f(p: int, n: int) -> str:\n    return '%.*d' % (p, n)\n",
-                "integer percent formatting",
+            "tuple_var_wrong_arity_few": (
+                "def f(t: tuple[int]) -> str:\n    return '%d %s' % t\n",
+                "not enough arguments",
+            ),
+            "tuple_var_wrong_arity_many": (
+                "def f(t: tuple[int, int]) -> str:\n    return '%s' % t\n",
+                "not all arguments",
             ),
         }
         for label, (source, needle) in rejected.items():
@@ -842,6 +830,66 @@ class RegistryAndDeterminismTests(unittest.TestCase):
                     mod.startswith("Py2APK.compiler_j.passes"),
                     f"registry.py imports from sibling: {mod}",
                 )
+
+
+class Pass2SyntaxChoresTests(unittest.TestCase):
+    def test_pass2_syntax_chores_rewrites_shadowing_and_idempotence(self) -> None:
+        import copy
+
+        from Py2APK.compiler_j.passes import run_pass2
+
+        src = (
+            "import asyncio as aio\n"
+            "from asyncio import to_thread as tt, create_task\n"
+            "def f(xs: list[int], d: dict[str, int], t: tuple[int, int]) -> str:\n"
+            "    sub = xs[slice(None, 3)]\n"
+            "    d |= [(str(sub[0]), 1)]\n"
+            "    fn = lambda a, b=2: a + b\n"
+            "    _ = fn(1) + fn(1, 3)\n"
+            "    return '%d %d %.*d' % (t[0], t[1], 3, 5) + ('%d %d' % t)\n"
+            "async def g() -> int:\n"
+            "    task = create_task(aio.sleep(0))\n"
+            "    await task\n"
+            "    return await tt(len, [1, 2])\n"
+        )
+        once = lower(ast.parse(src))
+        twice = run_pass2(copy.deepcopy(once))
+        self.assertEqual(ast.dump(once), ast.dump(twice))
+        text = "\n".join(ast.unparse(s) for s in once.body)
+        self.assertIn("xs[:3]", text)
+        self.assertIn("asyncio._to_thread", text)
+        self.assertIn("fmt_int", text)
+
+        shadow_src = (
+            "from asyncio import to_thread\n"
+            "def f(xs: list[int]) -> int:\n"
+            "    def to_thread(x: int) -> int:\n"
+            "        return x\n"
+            "    def slice(x: int) -> int:\n"
+            "        return x\n"
+            "    def map(a: int, b: int, c: int) -> int:\n"
+            "        return a + b + c\n"
+            "    def filter(a: int | None, b: int) -> int:\n"
+            "        return b\n"
+            "    return to_thread(1) + xs[slice(0)] + map(1, 2, 3) + filter(None, 4)\n"
+        )
+        shadowed_text = ast.unparse(lower(ast.parse(shadow_src)))
+        self.assertNotIn("asyncio._to_thread", shadowed_text)
+        self.assertNotIn("zip(", shadowed_text)
+        self.assertIn("_to_thread", shadowed_text)
+        self.assertIn("xs[$f_slice", shadowed_text)
+        self.assertIn("$f_map", shadowed_text)
+        self.assertIn("$f_filter", shadowed_text)
+
+        for bad in (
+            "def f(xs: list[int]) -> list[int]:\n    return xs[slice()]\n",
+            "def f(xs: list[int]) -> list[int]:\n    return xs[slice(1, 2, 3, 4)]\n",
+            "def f(xs: list[int]) -> list[int]:\n    return xs[slice(start=1)]\n",
+            "def f(xs: list[int], a: list[int]) -> list[int]:\n    return xs[slice(*a)]\n",
+        ):
+            with self.subTest(bad=bad):
+                out = ast.unparse(lower(ast.parse(bad)))
+                self.assertIn("slice(", out)
 
 
 if __name__ == "__main__":

@@ -602,12 +602,17 @@ class _ContainersMixin(_CompilerBase):
         return True
 
     def _delete_statement(self, node: ast.Delete) -> None:
-        """Lower ``del name``. A deleted local keeps its slot, and loses its name."""
+        """Lower ``del name`` and stepped slice deletion."""
         for target in node.targets:
             if isinstance(target, ast.Name):
                 if self.locals.pop(target.id, None) is None:
                     raise self.error(target, f"unknown local {target.id!r}")
                 self.list_elements.pop(target.id, None)
+                continue
+            if isinstance(target, ast.Subscript) and isinstance(
+                target.slice, ast.Slice
+            ):
+                self._slice_delete(target, target.slice)
                 continue
             raise self.error(target, "del accepts a name or one item")
 

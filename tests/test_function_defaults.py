@@ -252,10 +252,6 @@ _REJECTION_CASES: dict[str, str] = {
         "def run(s: str) -> str:\n"
         "    return s.substring()\n"
     ),
-    "lambda_unannotated_default": (
-        "def run() -> None:\n"
-        "    fn = lambda x=1: x\n"
-    ),
     "function_value_keyword_call": (
         "from typing import Callable\n"
         "def add(a: int, b: int = 2) -> int:\n"
@@ -296,7 +292,6 @@ _REJECTION_MESSAGES: dict[str, str] = {
     "duplicate_keyword": "duplicate keyword argument 'b'",
     "keyword_positional_overlap": "keyword argument 'a' overlaps a positional argument",
     "java_method_omit_arg": "unknown method signature java/lang/String.substring",
-    "lambda_unannotated_default": "default arguments on lambdas are not supported",
     "function_value_keyword_call": "keyword arguments are unsupported",
 }
 

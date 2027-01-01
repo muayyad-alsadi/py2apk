@@ -229,6 +229,32 @@ def _as_dict(value: ast.expr, ctx: Ctx) -> ast.expr:
     return ast.DictComp(key, item, [loop])
 
 
+def is_dict_ior_pairs(node: ast.AST, ctx: Ctx) -> bool:
+    """Match ``d |= pairs`` where ``d`` is a dict and ``pairs`` is not a dict."""
+    if not isinstance(node, ast.AugAssign) or not isinstance(node.op, ast.BitOr):
+        return False
+    known, local = _enclosing_context(ctx)
+    if not is_type_of(expr_type_of(node.target, known, local), "dict"):
+        return False
+    rhs = node.value
+    if isinstance(rhs, ast.GeneratorExp):
+        return isinstance(rhs.elt, ast.Tuple) and len(rhs.elt.elts) == 2
+    if is_type_of(expr_type_of(rhs, known, local), "dict"):
+        return False
+    return iter_elem_type_of(rhs, known, local) is not None
+
+
+def lower_dict_ior_pairs(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Lower ``d |= pairs`` to ``d |= {k: v for k, v in pairs}``."""
+    if not isinstance(node, ast.AugAssign):
+        return node
+    converted = _as_dict(node.value, ctx)
+    if converted is node.value:
+        return node
+    node.value = ast.fix_missing_locations(ast.copy_location(converted, node.value))
+    return node
+
+
 def _joined_dict(values: list[ast.expr], keywords: list[ast.keyword]) -> ast.Dict:
     """Return ``{**value, "name": item}`` for each value and each keyword."""
     keys: list[ast.expr | None] = [None for _ in values]

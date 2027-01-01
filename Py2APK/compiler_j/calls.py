@@ -44,6 +44,7 @@ from Py2APK.compiler_j.types import (
     _descriptor,
     _ExcArg,
     _fits_int,
+    _function_type,
     _internal_name,
     _is_function_type,
     _java_method_name,
@@ -1624,7 +1625,11 @@ class _CallsMixin(_CompilerBase):
         """
         value = node.value
         named = isinstance(value, ast.Name)
-        if named and value.id not in self.locals:
+        if (
+            named
+            and value.id not in self.locals
+            and value.id not in self.imported_constants
+        ):
             return None
         if not named and self._is_type_reference(value):
             return None
@@ -1640,7 +1645,11 @@ class _CallsMixin(_CompilerBase):
     def _property(self, node: ast.Attribute) -> _MethodSignature | None:
         """Return the method of a ``@property`` that ``node`` reads."""
         value = node.value
-        if isinstance(value, ast.Name) and value.id not in self.locals:
+        if (
+            isinstance(value, ast.Name)
+            and value.id not in self.locals
+            and value.id not in self.imported_constants
+        ):
             return None
         if not isinstance(value, ast.Name) and self._is_type_reference(value):
             return None
@@ -3035,8 +3044,14 @@ def _lower_super_call(
 def _function_value_signature(
     compiler: _CompilerBase, node: ast.Call
 ) -> tuple[str, tuple[str, ...], str] | None:
-    """Return the function type of a called local or ``self`` field, if any."""
+    """Return the function type of a called local, ``self`` field, or lambda."""
     func = node.func
+    if isinstance(func, ast.Lambda):
+        if node.keywords or _has_starred(node):
+            return None
+        arg_types = compiler._argument_types(node)
+        result = compiler._infer_lambda_result(func, arg_types)
+        return _parse_function_type(_function_type(arg_types, result))
     if isinstance(func, ast.Name) and func.id in compiler.locals:
         return _parse_function_type(compiler.locals[func.id][1])
     if (
@@ -3071,7 +3086,12 @@ def _emit_local_function_call(
     fn: tuple[str, tuple[str, ...], str],
 ) -> str:
     internal, params, result = fn
-    _ = compiler._expression(node.func)
+    if isinstance(node.func, ast.Lambda):
+        _ = compiler._emit_function_lambda(
+            node.func, _function_type(params, result)
+        )
+    else:
+        _ = compiler._expression(node.func)
     compiler._emit_arguments(node, params)
     compiler._instruction(f"invokevirtual {internal}/call({''.join(params)}){result}")
     return result

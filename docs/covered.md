@@ -482,8 +482,12 @@ compiles as a value as well as fused in `for` and comprehensions.
 `list(sequence)` makes a new list from a sequence or a generator.
 
 Nested functions (`def`, `async def`, and nested generators inside functions or
-methods), `nonlocal`, module-level `global` (`int`, `str`, `float`), and lambdas
-that capture reassigned locals, parameters, or loop variables also compile.
+methods), `nonlocal`, module-level `global` (`int`, `str`, `float`, `bool`,
+`long`, `double`, `bytes`, `object`, class objects, `T | None`, `list[T]`,
+`dict[K, V]`, and `set[T]`), lambdas with default arguments (including
+loop-capture `lambda i=i: ...`, local multi-arity calls, and nested `def`
+defaults used as values), and lambdas that capture reassigned locals,
+parameters, or loop variables also compile.
 
 ## in and not in
 
@@ -1082,10 +1086,11 @@ through expression lowering. Literal-template `str.format(...)`,
 `str.format_map(m)`, and `format(x)` / `format(x, literal_spec)` lower to
 f-strings with left-to-right argument evaluation. Constant-template `%`
 formatting supports `%%`, `%(name)...` mappings (including `% {...}`),
-flags `#`/`0`/`-`/` `/`+`, literal and `*` width and precision (except
-`%.*d` and literal negative `%0*d`), C length modifiers (`%ld`, `%hd`,
+flags `#`/`0`/`-`/` `/`+`, literal and `*` width and precision (including
+`%.*d` and negative `%0*d`), C length modifiers (`%ld`, `%hd`,
 `%Lf`), conversions `s`, `r`, `a`, `d`, `i`, `u`, `o`, `x`, `X`, `e`, `E`,
-`f`, `F`, `g`, `G`, `c`, single operands, and tuple literals. Formatting
+`f`, `F`, `g`, `G`, `c`, single operands, tuple literals, and known-arity
+tuple variables. Formatting
 uses `Locale.ROOT` and `py2apk`
 helpers, counting Unicode code points for string width and precision (while
 `len(str)` stays UTF-16 `String.length`). A literal `%` in a specced f-string

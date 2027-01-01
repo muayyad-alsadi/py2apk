@@ -65,6 +65,7 @@ class _Known:
     methods: dict[str, ast.expr] = field(default_factory=dict)
     records: frozenset[str] = frozenset()
     class_methods: dict[str, _Types] = field(default_factory=dict)
+    class_fields: dict[str, _Types] = field(default_factory=dict)
     modules: set[str] = field(default_factory=set)
     orderings: frozenset[str] = frozenset()
     bound: frozenset[str] = frozenset()
@@ -334,6 +335,11 @@ class _Reader:
     def _attribute(self, node: ast.Attribute) -> ast.expr | None:
         if isinstance(node.value, ast.Name) and node.value.id == "self":
             return self.known.fields.get(node.attr)
+        owner = self.type_of(node.value)
+        if isinstance(owner, ast.Name):
+            fields = self.known.class_fields.get(owner.id)
+            if fields is not None:
+                return fields.get(node.attr)
         return None
 
     def _await(self, node: ast.Await) -> ast.expr | None:
@@ -1346,6 +1352,11 @@ def _start_known(tree: ast.Module) -> _Known:
     known.classes |= {item.name for item in tree.body if isinstance(item, ast.ClassDef)}
     known.class_methods = {
         item.name: _method_returns(item)
+        for item in tree.body
+        if isinstance(item, ast.ClassDef)
+    }
+    known.class_fields = {
+        item.name: _declared_fields(item)
         for item in tree.body
         if isinstance(item, ast.ClassDef)
     }

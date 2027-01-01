@@ -1,0 +1,8 @@
+{
+  "goal_slug": "pass2-syntax-chores",
+  "patch_id": "f24f3486dfa66ccbda30c435d47f67230b1c662f",
+  "base_ref": "main",
+  "merge_base": "9c1573cc24e2ea78c31c8c84bf107a25d648c9e7",
+  "recorded_at": "2027-01-01T22:21:03.196720101Z",
+  "certified_by": "gate-clean"
+}

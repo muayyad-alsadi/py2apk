@@ -927,7 +927,11 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return None
         descriptor = _constant_annotation_descriptor(statement.annotation)
         if descriptor is None:
-            return None
+            descriptor = self._annotation(statement.annotation)
+            if descriptor == "V":
+                return None
+            self._reject_module_await(statement)
+            return statement.target.id, descriptor, statement.value, False
         resolved_value = self._resolve_math_const(statement.value)
         literal = _module_constant_literal(
             resolved_value, descriptor, self._module_constants
@@ -995,6 +999,29 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
     def _collect_class_imports(self, node: ast.ClassDef) -> None:
         self._collect_function_imports(node)
 
+    def _prebind_local_classes(self) -> None:
+        """Register module-local class names before resolving module statics."""
+        has_module = any(
+            isinstance(
+                s,
+                ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign,
+            )
+            for s in self.tree.body
+        )
+        if not has_module:
+            return
+        module_stem = (
+            self.source.parent.name
+            if self.source.name == "__init__.py"
+            else self.source.stem
+        )
+        class_package = "/".join(filter(None, (self.package, module_stem)))
+        for s in self.tree.body:
+            if isinstance(s, ast.ClassDef):
+                self.imports.setdefault(
+                    s.name, "/".join(filter(None, (class_package, s.name)))
+                )
+
     def _collect_module_members(
         self,
     ) -> tuple[
@@ -1002,6 +1029,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         list[ast.FunctionDef | ast.AsyncFunctionDef],
         list[tuple[str, str, ast.expr, bool]],
     ]:
+        self._prebind_local_classes()
         classes: list[ast.ClassDef] = []
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         constants: list[tuple[str, str, ast.expr, bool]] = []
@@ -1566,6 +1594,14 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             return False
         for alias in node.names:
             local_name = alias.asname or alias.name
+            if node.module == "asyncio" and alias.name in {
+                "to_thread",
+                "create_task",
+                "run",
+                "ensure_future",
+                "gather",
+            }:
+                continue
             method = found.methods.get(alias.name)
             if method is not None and method.opcode == "invokestatic":
                 self.imported_functions[local_name] = (internal, alias.name)

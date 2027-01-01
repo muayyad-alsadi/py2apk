@@ -85,12 +85,10 @@ def show(value: int | str) -> None: ...
   `*` parameters compile.)
 - A union of two non-`None` types. `T | None` compiles. Use `object` and
   `isinstance` for a value of any type.
-- Decorators on nested functions, local classes inside functions, default
-  arguments on nested functions used as values, and `lambda` with
-  `*args`, `**kwargs`, or defaults (`lambda i=i:`).
-- Cross-module mutable `global` (`from other import count`) and module
-  `global` variables whose type is not `int`, `str`, or `float` (such as
-  objects or `None`).
+- Decorators on nested functions, local classes inside functions, and
+  `lambda` with `*args` or `**kwargs`.
+- Cross-module mutable `global` (`from other import count`) and unannotated
+  `None` module `global` variables (`x = None` without `T | None`).
 - A default value that is not a literal or module constant, such as a
   function call. Use `None`, and test for it.
 - `f(*items)` into a fixed-arity function with omitted required parameters,
@@ -118,12 +116,14 @@ arguments, so this stays a named class:
 call.enqueue(lambda: self.showStatus("ok"))
 ```
 
-`Callable[..., R]`, default arguments on a `lambda` (`lambda i=i: ...`), and a
-keyword call of a function value do not compile.
+`Callable[..., R]`, `lambda` with `*args`/`**kwargs`, escaping multi-arity
+defaulted callables, and a keyword call of a function value do not compile.
 
 ## Expressions and statements
 
-- Stepped slice assignment (`items[::2] = [1]`), `slice()`, and `a[1, 2]`.
+- Runtime `slice` objects stored in variables (`s = slice(1, 5)`) and
+  `a[1, 2]`. (Inline `xs[slice(...)]`, stepped slice assignment, and
+  stepped slice deletion compile.)
 - `bytearray`.
 - A `yield` that receives a sent value, `yield` in a `lambda`, and
   `yield from` in an `async def` (which CPython also rejects).
@@ -141,11 +141,12 @@ text = local_tmpl % count
 
 A runtime, local, class, or cross-module non-literal template
 (`local_tmpl.format(...)`, `local_tmpl.format_map(m)`, or
-`local_tmpl % x`), `*args`/`**kwargs` in `str.format`, `"%d %s" % tuple_var`,
-the `z` and `n` options, `%b`, `%.*d`, literal negative `%0*d` width, and
-`bytes` with numeric specs do not compile. (Module-constant templates and
-dynamic/composed format specs in `f"{x:{spec}}"` and `format(x, spec)`
-compile.) Dynamic negative `%0*d` width raises at run time.
+`local_tmpl % x`), `*args`/`**kwargs` in `str.format`, variable-length
+tuple `%` operands, `%b` (which CPython also rejects on `str`), and
+`bytes %` formatting do not compile. (Module-constant templates,
+dynamic/composed format specs in `f"{x:{spec}}"` and `format(x, spec)`,
+`z` and `n` in C locale, `%.*d`, negative `%0*d` width, and known-arity
+tuple variables in `%` compile.)
 
 A literal width or precision above 1000000 is rejected at compile time. A
 nested width or precision above 1000000 raises `IllegalArgumentException` at
@@ -294,9 +295,10 @@ all threads at once:
 - Two threads can finish a task and cancel it at the same moment. So
   `sem.release()` and then `task.cancel()` can still give the permit to the
   task. In CPython, the cancel always comes first there.
-- `asyncio.to_thread(f)` works, but not `from asyncio import to_thread`. A
-  function `f` that returns a non-primitive class or list must be annotated
-  `-> object` with a typed target at the `await` site.
+- A function `f` passed to `asyncio.to_thread(f)` (or
+  `from asyncio import to_thread`) that returns a non-primitive class or
+  list must be annotated `-> object` with a typed target at the `await`
+  site.
 - `asyncio.Queue[int]` does not compile. Write `asyncio.Queue`.
 - No `except*` syntax (`except ExceptionGroup as eg:` works), no event loop
   objects, transports, `start_server`, or subprocesses.
@@ -382,9 +384,9 @@ to JSON. `heapq`, `difflib`, `argparse`, and
   default (`0`/`None`) instead of raising `UnboundLocalError`; the compiler
   emits a compile-time warning.
 - `a += (len(a) for ...)` reading a list while growing is unsupported.
-- `dict |= [("a", 1)]` (iterable-of-pairs RHS), unannotated `a = {}; a |= {...}`,
-  and custom `__or__`/`__ior__` on user classes are unsupported. Mixing
-  `int` and `float` values in `d1 | d2` widens to `float`.
+- Unannotated `a = {}; a |= {...}`, and custom `__or__`/`__ior__` on user
+  classes are unsupported. Mixing `int` and `float` values in `d1 | d2`
+  widens to `float`.
 - Cross-thread `gen.close()`, and early-exit cleanup for `islice(gen(), 1)`
   or `any(... for x in gen())` are unsupported.
 - Tuple keys in `KeyError`, Java-backed `e.args` on mapped Java exceptions

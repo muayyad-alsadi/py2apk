@@ -12,6 +12,9 @@ Jasmin writer runs.
 `normalize_signatures` (`Py2APK/compiler_j/call_forms.py`), Pass 1,
 and then Pass 2. `compile_py2j` calls `lower`. `_read_tree` in the
 indexer also calls `normalize_signatures` before `infer_types`.
+`normalize_signatures` also canonicalizes unshadowed `from asyncio import` /
+`import asyncio as` calls and rewrites unshadowed inline `xs[slice(...)]`
+subscripts to `ast.Slice` before Pass 1 so type inference sees them.
 `Ctx`, `Processor`, and `register_processor` live in the leaf module
 `Py2APK/compiler_j/passes/registry.py` and are re-exported from
 `Py2APK/compiler_j/passes/__init__.py`.
@@ -145,8 +148,11 @@ Attached facts:
 `passes/calls.py` also holds `iter_builtin` (lowering `iter(x)` and
 `iter(callable, sentinel)`), `pow_call` (`pow(a, b)` to `a ** b`),
 `empty_test` (`x in {}` and `len({})` to a constant), `from_keys`
-(`dict.fromkeys` to a dict comprehension), and `many_loops` (`d.update(b=2)`
-and `s.union(a, b)` to calls with one argument). `passes/statements.py` holds
+(`dict.fromkeys` to a dict comprehension), `many_loops` (`d.update(b=2)`
+and `s.union(a, b)` to calls with one argument), and `dict_ior_pairs`
+(`d |= pairs` for iterable-of-pairs RHS). `passes/closures.py` holds
+`local_defaulted_lambda` (lowering direct-call local defaulted lambdas to
+local `def` before `closures_nested`). `passes/statements.py` holds
 `chained_assign` (lowering non-constant `a = b = v` inside functions before
 `closures_nested` and `function_facts`).
 

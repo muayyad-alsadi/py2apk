@@ -237,9 +237,9 @@ class _CollectionsMixin(_CompilerBase):
         )
         self._instruction("pop")
 
-    def _slice_store(
-        self, target: ast.Subscript, bounds: ast.Slice, value: ast.expr
-    ) -> None:
+    def _validate_slice_target(
+        self, target: ast.Subscript, bounds: ast.Slice
+    ) -> str:
         sequence = self._type_of(target.value)
         if sequence == "[B":
             raise self.error(target, "a slice is only supported as a for iterable")
@@ -250,22 +250,15 @@ class _CollectionsMixin(_CompilerBase):
         element = _list_element(sequence)
         if element is None:
             raise self.error(target, "slice assignment needs a list")
-        if bounds.step is not None:
-            raise self.error(bounds.step, "stepped slice assignment is unsupported")
         if bounds.lower is not None and self._type_of(bounds.lower) != "I":
             raise self.error(bounds.lower, "slice bound must be int")
         if bounds.upper is not None and self._type_of(bounds.upper) != "I":
             raise self.error(bounds.upper, "slice bound must be int")
-        if not _is_empty_container(value):
-            rhs_type = self._type_of(value)
-            rhs_element = self._sequence_element(rhs_type)
-            if rhs_element is None or rhs_type in {"[B", _STRING}:
-                raise self.error(value, "slice assignment needs a list")
-            if rhs_element != element and not self._compatible(rhs_element, element):
-                raise self.error(
-                    value, f"element type {rhs_element} does not match {element}"
-                )
-        _ = self._expression(target.value)
+        if bounds.step is not None and self._type_of(bounds.step) != "I":
+            raise self.error(bounds.step, "slice bound must be int")
+        return element
+
+    def _emit_slice_bounds(self, bounds: ast.Slice) -> None:
         if bounds.lower is None:
             self._instruction("iconst_0")
             self._instruction("iconst_0")
@@ -278,13 +271,62 @@ class _CollectionsMixin(_CompilerBase):
         else:
             _ = self._expression(bounds.upper)
             self._instruction("iconst_1")
+
+    def _slice_store(
+        self, target: ast.Subscript, bounds: ast.Slice, value: ast.expr
+    ) -> None:
+        element = self._validate_slice_target(target, bounds)
+        if not _is_empty_container(value):
+            rhs_type = self._type_of(value)
+            rhs_element = self._sequence_element(rhs_type)
+            if rhs_element is None or rhs_type in {"[B", _STRING}:
+                raise self.error(value, "slice assignment needs a list")
+            if rhs_element != element and not self._compatible(rhs_element, element):
+                raise self.error(
+                    value, f"element type {rhs_element} does not match {element}"
+                )
+        if bounds.step is None and _is_empty_container(value):
+            _ = self._expression(target.value)
+            self._emit_slice_bounds(bounds)
+            self._emit_as(value, _grown_list(element))
+            self._instruction(
+                "invokestatic py2apk/list_slice_assign"
+                "(Ljava/util/ArrayList;IIIILjava/util/Collection;)V"
+            )
+            return
+        rhs_slot = self.next_local
+        self.next_local += 1
         if _is_empty_container(value) or _list_element(self._type_of(value)) is not None:
             self._emit_as(value, _grown_list(element))
         else:
             _ = self._expression(_listed(value))
+        self._instruction(f"astore {rhs_slot}")
+        _ = self._expression(target.value)
+        self._emit_slice_bounds(bounds)
+        if bounds.step is not None:
+            _ = self._expression(bounds.step)
+            self._instruction(f"aload {rhs_slot}")
+            self._instruction(
+                "invokestatic py2apk/list_slice_assign_step"
+                "(Ljava/util/ArrayList;IIIIILjava/util/Collection;)V"
+            )
+            return
+        self._instruction(f"aload {rhs_slot}")
         self._instruction(
             "invokestatic py2apk/list_slice_assign"
             "(Ljava/util/ArrayList;IIIILjava/util/Collection;)V"
+        )
+
+    def _slice_delete(self, target: ast.Subscript, bounds: ast.Slice) -> None:
+        _ = self._validate_slice_target(target, bounds)
+        _ = self._expression(target.value)
+        self._emit_slice_bounds(bounds)
+        if bounds.step is None:
+            self._instruction("iconst_1")
+        else:
+            _ = self._expression(bounds.step)
+        self._instruction(
+            "invokestatic py2apk/list_slice_delete_step(Ljava/util/ArrayList;IIIII)V"
         )
 
     def _type_of_subscript(self, node: ast.Subscript) -> str:

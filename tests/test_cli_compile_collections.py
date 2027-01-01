@@ -379,19 +379,15 @@ class SliceValueTests(unittest.TestCase):
         with self.assertRaises(JasminCompilerError):
             _compiled_indexed(source)
 
-    def test_rejects_fixed_array_and_stepped_slice_assign(self) -> None:
-        cases = (
-            (
-                "stepped",
-                _collection_source("items = [1, 2, 3]\nitems[::2] = [1]"),
-            ),
+    def test_compiles_stepped_slice_assign_and_delete(self) -> None:
+        source = _collection_source(
+            "items = [1, 2, 3, 4]\n"
+            "items[::2] = [10, 20]\n"
+            "del items[::2]"
         )
-        for name, source in cases:
-            with (
-                self.subTest(case=name),
-                self.assertRaises(JasminCompilerError),
-            ):
-                _compiled_class(source, collections=True)
+        text = _compiled_class(source, collections=True)
+        self.assertIn("py2apk/list_slice_assign_step", text)
+        self.assertIn("py2apk/list_slice_delete_step", text)
 
     def test_cross_file_property_setter(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

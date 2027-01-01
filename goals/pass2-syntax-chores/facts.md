@@ -214,3 +214,6 @@ goal package (no silent deferrals):
   [`goals/dict-operator-protocol/goal.md`](../dict-operator-protocol/goal.md)
   (#57). Pre-documented in `docs/not-covered.md:385`; requires
   alias-safe empty-dict retyping and dunder operator dispatch.
+
+## Git Pin Points
+- goal claimed: `9c1573c`

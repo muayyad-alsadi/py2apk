@@ -1309,11 +1309,19 @@ class _CompilerCore:
     def _emit_len(self, node: ast.AST, descriptor: str) -> None:
         raise NotImplementedError((node, descriptor))
 
+    def _slice_delete(self, target: ast.Subscript, bounds: ast.Slice) -> None:
+        raise NotImplementedError((target, bounds))
+
     def _emit_listener(self, node: ast.expr, expected: str) -> None:
         raise NotImplementedError((node, expected))
 
     def _emit_function_lambda(self, node: ast.Lambda, expected: str) -> str:
         raise NotImplementedError((node, expected))
+
+    def _infer_lambda_result(
+        self, node: ast.Lambda, param_types: tuple[str, ...]
+    ) -> str:
+        raise NotImplementedError((node, param_types))
 
     def _emit_function_ref(self, node: ast.Name) -> str:
         raise NotImplementedError(node)

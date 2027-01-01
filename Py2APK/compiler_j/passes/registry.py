@@ -42,6 +42,7 @@ class Ctx:
     box_classes: dict[str, str] = field(default_factory=dict)
     global_names: frozenset[str] = frozenset()
     global_boxes: dict[str, str] = field(default_factory=dict)
+    global_boxed: dict[str, str] = field(default_factory=dict)
     str_constants: dict[str, str] = field(default_factory=dict)
     _added_top_level: list[ast.stmt] = field(default_factory=list)
     _added_imports: list[tuple[str, str]] = field(default_factory=list)

@@ -887,6 +887,75 @@ def list_slice_assign(
     items.addAll(tail)
 
 
+def list_slice_assign_step(
+    items: ArrayList,
+    start: int,
+    has_start: int,
+    stop: int,
+    has_stop: int,
+    step: int,
+    values: Collection,
+) -> None:
+    if step == 0:
+        raise IllegalArgumentException("slice step cannot be zero")
+    if step == 1:
+        list_slice_assign(items, start, has_start, stop, has_stop, values)
+        return
+    copy = ArrayList(values)
+    length = items.size()
+    lo = slice_start(length, start, step, has_start)
+    hi = slice_stop(length, stop, step, has_stop)
+    expected = range_len(lo, hi, step)
+    if copy.size() != expected:
+        raise IllegalArgumentException(
+            "attempt to assign sequence of size "
+            + str(copy.size())
+            + " to extended slice of size "
+            + str(expected)
+        )
+    idx = lo
+    pos = 0
+    while pos < expected:
+        items.set(idx, copy.get(pos))
+        idx = idx + step
+        pos = pos + 1
+
+
+def list_slice_delete_step(
+    items: ArrayList,
+    start: int,
+    has_start: int,
+    stop: int,
+    has_stop: int,
+    step: int,
+) -> None:
+    if step == 0:
+        raise IllegalArgumentException("slice step cannot be zero")
+    if step == 1:
+        list_slice_assign(items, start, has_start, stop, has_stop, ArrayList())
+        return
+    length = items.size()
+    lo = slice_start(length, start, step, has_start)
+    hi = slice_stop(length, stop, step, has_stop)
+    count = range_len(lo, hi, step)
+    if count == 0:
+        return
+    if step > 0:
+        idx = lo + (count - 1) * step
+        pos = count - 1
+        while pos >= 0:
+            items.remove(idx)
+            idx = idx - step
+            pos = pos - 1
+        return
+    idx = lo
+    pos = 0
+    while pos < count:
+        items.remove(idx)
+        idx = idx + step
+        pos = pos + 1
+
+
 def list_index(items: ArrayList, value: Object) -> int:
     found = 0
     while found < items.size():

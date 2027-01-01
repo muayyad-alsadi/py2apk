@@ -6,6 +6,8 @@ import ast
 import copy
 from typing import TYPE_CHECKING
 
+from Py2APK.compiler_j.passes.scope import is_builtin_call
+
 if TYPE_CHECKING:
     from Py2APK.compiler_j.passes.registry import Ctx
 
@@ -54,10 +56,9 @@ def lower_chained_in(node: ast.AST, ctx: Ctx) -> ast.AST:
 
 
 def is_map_multi(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
     if not isinstance(node, ast.Call) or node.keywords or len(node.args) < 3:
         return False
-    if not isinstance(node.func, ast.Name) or node.func.id != "map":
+    if not is_builtin_call(node, ctx, "map"):
         return False
     return not any(isinstance(arg, ast.Starred) for arg in node.args)
 
@@ -92,10 +93,9 @@ def lower_map_multi(node: ast.AST, ctx: Ctx) -> ast.AST:
 
 
 def is_filter_none(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
     if not isinstance(node, ast.Call) or node.keywords or len(node.args) != 2:
         return False
-    if not isinstance(node.func, ast.Name) or node.func.id != "filter":
+    if not is_builtin_call(node, ctx, "filter"):
         return False
     first = node.args[0]
     return isinstance(first, ast.Constant) and first.value is None

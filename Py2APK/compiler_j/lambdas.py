@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import json
 from typing import Any, ClassVar
 
@@ -84,20 +85,9 @@ class _LambdasMixin(_CompilerBase):
             raise self.error(
                 node, "a lambda needs an interface with one method; write a class"
             )
-        if (
-            listener.args.vararg
-            or listener.args.kwarg
-            or listener.args.defaults
-            or listener.args.kwonlyargs
-        ):
-            raise self.error(node, "lambda arguments must be plain positional names")
         method_name, parameters, result = chosen
+        listener = self._bind_lambda_defaults(listener, len(parameters), for_listener=True)
         names = [arg.arg for arg in listener.args.args]
-        if len(names) != len(parameters):
-            raise self.error(
-                node,
-                f"lambda has {len(names)} arguments, the listener method has {len(parameters)}",
-            )
         stubs = [item for item in declared if item != chosen]
         self._emit_lambda(
             listener,
@@ -117,16 +107,17 @@ class _LambdasMixin(_CompilerBase):
             raise self.error(
                 node, "a lambda needs an interface with one method; write a class"
             )
-        count = len(node.args.args)
+        max_pos = len(node.args.posonlyargs) + len(node.args.args)
+        min_pos = max_pos - len(node.args.defaults)
         if len(declared) == 1:
             _name, parameters, _result = declared[0]
-            if count != len(parameters):
+            if not (min_pos <= len(parameters) <= max_pos):
                 raise self.error(
                     node,
-                    f"lambda has {count} arguments, the listener method has {len(parameters)}",
+                    f"lambda has {max_pos} arguments, the listener method has {len(parameters)}",
                 )
             return declared[0]
-        matches = [item for item in declared if len(item[1]) == count]
+        matches = [item for item in declared if min_pos <= len(item[1]) <= max_pos]
         if not matches:
             raise self.error(
                 node, "lambda matches no method of this interface; write a class"
@@ -438,15 +429,16 @@ class _LambdasMixin(_CompilerBase):
                 "a lambda with parameters requires a Callable annotation "
                 "or function-typed parameter",
             )
-        result = _inferred_lambda_result(self._type_of(node.body))
-        return self._emit_function_lambda(node, _function_type((), result))
+        bound = self._bind_lambda_defaults(node, 0)
+        result = _inferred_lambda_result(self._type_of(bound.body))
+        return self._emit_function_lambda(bound, _function_type((), result))
 
     def _emit_function_lambda(self, node: ast.Lambda, expected: str) -> str:
         parsed = _parse_function_type(expected)
         if parsed is None:
             raise self.error(node, "expected a Callable type")
         internal, parameters, result = parsed
-        self._require_plain_lambda(node, len(parameters))
+        node = self._bind_lambda_defaults(node, len(parameters))
         if is_eager_call(node):
             node = self._save_call_parts(node)
         names = [arg.arg for arg in node.args.args]
@@ -513,19 +505,69 @@ class _LambdasMixin(_CompilerBase):
         made = ast.copy_location(ast.Call(func, args, keywords), call)
         return ast.copy_location(ast.Lambda(node.args, made), node)
 
-    def _require_plain_lambda(self, node: ast.Lambda, count: int) -> None:
-        if (
-            node.args.vararg
-            or node.args.kwarg
-            or node.args.defaults
-            or node.args.kwonlyargs
-        ):
+    def _save_lambda_default(self, value: ast.expr) -> ast.expr:
+        """Evaluate ``value`` once at lambda creation time into a fresh local."""
+        if isinstance(value, ast.Constant):
+            return copy.deepcopy(value)
+        self.lambda_serial += 1
+        name = f"$lamdef{self.lambda_serial}"
+        self._assign(ast.copy_location(ast.Name(name, ast.Store()), value), value)
+        return ast.copy_location(ast.Name(name, ast.Load()), value)
+
+    def _check_lambda_arity(
+        self, node: ast.Lambda, count: int, *, for_listener: bool = False
+    ) -> tuple[list[ast.arg], int]:
+        if node.args.vararg or node.args.kwarg:
             raise self.error(node, "lambda arguments must be plain positional names")
-        found = len(node.args.args)
-        if found != count:
+        pos_args = list(node.args.posonlyargs) + list(node.args.args)
+        defaults = node.args.defaults
+        kwonlyargs = node.args.kwonlyargs
+        label = "the listener method" if for_listener else "Callable"
+        if not defaults and not kwonlyargs:
+            if len(pos_args) != count:
+                raise self.error(
+                    node,
+                    f"lambda has {len(pos_args)} arguments, {label} has {count}",
+                )
+            return pos_args, len(pos_args)
+        if any(d is None for d in node.args.kw_defaults):
             raise self.error(
-                node, f"lambda has {found} arguments, Callable has {count}"
+                node, "lambda keyword-only arguments require default values"
             )
+        min_pos = len(pos_args) - len(defaults)
+        if not (min_pos <= count <= len(pos_args)):
+            raise self.error(
+                node,
+                f"lambda accepts {min_pos} to {len(pos_args)} arguments, "
+                f"{label} has {count}",
+            )
+        return pos_args, min_pos
+
+    def _bind_lambda_defaults(
+        self, node: ast.Lambda, count: int, *, for_listener: bool = False
+    ) -> ast.Lambda:
+        pos_args, min_pos = self._check_lambda_arity(
+            node, count, for_listener=for_listener
+        )
+        if not node.args.defaults and not node.args.kwonlyargs:
+            return node
+        subst: dict[str, ast.expr] = {}
+        for idx, default_expr in enumerate(node.args.defaults, start=min_pos):
+            saved = self._save_lambda_default(default_expr)
+            if idx >= count:
+                subst[pos_args[idx].arg] = saved
+        for param, default_expr in zip(
+            node.args.kwonlyargs, node.args.kw_defaults, strict=True
+        ):
+            if default_expr is not None:
+                subst[param.arg] = self._save_lambda_default(default_expr)
+        new_body = _SubstituteNames(subst).visit(copy.deepcopy(node.body))
+        new_args = ast.arguments(
+            [], [ast.arg(a.arg) for a in pos_args[:count]], None, [], [], None, []
+        )
+        return ast.fix_missing_locations(
+            ast.copy_location(ast.Lambda(new_args, new_body), node)
+        )
 
     def _function_captures(
         self, node: ast.Lambda, bound: set[str]
@@ -661,9 +703,21 @@ class _LambdasMixin(_CompilerBase):
     def _infer_lambda_result(
         self, node: ast.Lambda, param_types: tuple[str, ...]
     ) -> str:
-        self._require_plain_lambda(node, len(param_types))
-        names = [arg.arg for arg in node.args.args]
-        _ = self._function_captures(node, set(names))
+        pos_args, min_pos = self._check_lambda_arity(node, len(param_types))
+        bound_names = [arg.arg for arg in pos_args[: len(param_types)]]
+        omitted_defaults: list[tuple[str, str]] = []
+        for idx, default_expr in enumerate(node.args.defaults, start=min_pos):
+            if idx >= len(param_types):
+                omitted_defaults.append(
+                    (pos_args[idx].arg, self._type_of(default_expr))
+                )
+        for param, default_expr in zip(
+            node.args.kwonlyargs, node.args.kw_defaults, strict=True
+        ):
+            if default_expr is not None:
+                omitted_defaults.append((param.arg, self._type_of(default_expr)))
+        all_param_names = set(bound_names) | {n for n, _ in omitted_defaults}
+        _ = self._function_captures(node, all_param_names)
         saved_locals = dict(self.locals)
         saved_lists = dict(self.list_elements)
         saved_async = self.in_async
@@ -671,7 +725,10 @@ class _LambdasMixin(_CompilerBase):
         for name in _named_targets(node.body):
             _ = self.locals.pop(name, None)
         try:
-            for name, descriptor in zip(names, param_types, strict=True):
+            for name, descriptor in [
+                *zip(bound_names, param_types, strict=True),
+                *omitted_defaults,
+            ]:
                 self.locals[name] = (0, _jvm_descriptor(descriptor))
                 self.list_elements.pop(name, None)
                 element = _list_element(descriptor)
@@ -814,14 +871,47 @@ def _function_base_class(
     return "\n".join(lines) + "\n"
 
 
+class _SubstituteNames(ast.NodeTransformer):
+    """Replace unshadowed ``Load`` references to bound default parameter names."""
+
+    def __init__(self, mapping: dict[str, ast.expr]) -> None:
+        self.mapping = mapping
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if isinstance(node.ctx, ast.Load) and node.id in self.mapping:
+            return ast.copy_location(copy.deepcopy(self.mapping[node.id]), node)
+        return node
+
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        node.args.defaults = [self.visit(d) for d in node.args.defaults]
+        node.args.kw_defaults = [
+            None if d is None else self.visit(d) for d in node.args.kw_defaults
+        ]
+        shadowed = {
+            a.arg
+            for a in (
+                *node.args.posonlyargs,
+                *node.args.args,
+                *node.args.kwonlyargs,
+            )
+        }
+        if node.args.vararg:
+            shadowed.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            shadowed.add(node.args.kwarg.arg)
+        remaining = {k: v for k, v in self.mapping.items() if k not in shadowed}
+        if remaining:
+            node.body = _SubstituteNames(remaining).visit(node.body)
+        return node
+
+
 def _lambda_has_parameters(node: ast.Lambda) -> bool:
-    return bool(
-        node.args.args
-        or node.args.vararg
-        or node.args.kwarg
-        or node.args.defaults
-        or node.args.kwonlyargs
-    )
+    if node.args.vararg or node.args.kwarg:
+        return True
+    if any(d is None for d in node.args.kw_defaults):
+        return True
+    pos_count = len(node.args.posonlyargs) + len(node.args.args)
+    return pos_count > len(node.args.defaults)
 
 
 def _inferred_lambda_result(produced: str) -> str:

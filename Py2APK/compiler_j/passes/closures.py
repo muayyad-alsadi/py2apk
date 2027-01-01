@@ -171,6 +171,14 @@ def _is_fused_genexpr(node: ast.GeneratorExp, ctx: Ctx) -> bool:
             and ast.unparse(gp.func) in {"asyncio.gather", "gather"}
         ):
             return True
+    if (
+        isinstance(owner, ast.AugAssign)
+        and field_name == "value"
+        and isinstance(owner.op, ast.BitOr)
+        and isinstance(node.elt, ast.Tuple)
+        and len(node.elt.elts) == 2
+    ):
+        return True
     if not isinstance(owner, ast.Call) or field_name != "args":
         return False
     if not owner.args or owner.args[0] is not node:
@@ -472,6 +480,207 @@ def _has_closure_construct(node: _FnNode) -> bool:
     )
 
 
+def _collect_direct_calls(
+    fn_body: list[ast.stmt], fname: str
+) -> tuple[list[ast.Call], set[int]] | None:
+    calls: list[ast.Call] = []
+    call_func_ids: set[int] = set()
+    for stmt in fn_body:
+        for child in ast.walk(stmt):
+            if not (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == fname
+            ):
+                continue
+            if child.keywords or any(isinstance(a, ast.Starred) for a in child.args):
+                return None
+            calls.append(child)
+            call_func_ids.add(id(child.func))
+    return (calls, call_func_ids) if calls else None
+
+
+def _is_direct_call_only(fn_body: list[ast.stmt], fname: str) -> list[ast.Call] | None:
+    """Return all calls to ``fname`` if it is only assigned once and only called."""
+    found = _collect_direct_calls(fn_body, fname)
+    if found is None:
+        return None
+    calls, call_func_ids = found
+    assigns = 0
+    for stmt in fn_body:
+        for child in ast.walk(stmt):
+            if not isinstance(child, ast.Name) or child.id != fname:
+                continue
+            if isinstance(child.ctx, ast.Store):
+                assigns += 1
+            elif isinstance(child.ctx, ast.Load) and id(child) not in call_func_ids:
+                return None
+    return calls if assigns == 1 else None
+
+
+def _infer_lambda_param_types(
+    lam: ast.Lambda,
+    calls: list[ast.Call],
+    known: _Known,
+    local: dict[str, ast.expr],
+) -> list[ast.expr] | None:
+    pos_args = list(lam.args.posonlyargs) + list(lam.args.args)
+    defaults = lam.args.defaults
+    min_pos = len(pos_args) - len(defaults)
+    types: list[ast.expr | None] = [None] * len(pos_args)
+    for idx, d in enumerate(defaults, start=min_pos):
+        types[idx] = expr_type_of(d, known, local)
+    for call in calls:
+        if not (min_pos <= len(call.args) <= len(pos_args)):
+            return None
+        for idx, arg in enumerate(call.args):
+            if types[idx] is None:
+                types[idx] = expr_type_of(arg, known, local)
+    if any(t is None for t in types):
+        return None
+    return [copy.deepcopy(t) for t in types if t is not None]
+
+
+def _fill_omitted_calls(
+    calls: list[ast.Call], min_pos: int, saved_names: list[str]
+) -> None:
+    for call in calls:
+        for idx in range(len(call.args), min_pos + len(saved_names)):
+            call.args.append(
+                ast.copy_location(
+                    ast.Name(saved_names[idx - min_pos], ast.Load()), call
+                )
+            )
+
+
+def _rewrite_local_defaulted_lambda(
+    stmt: ast.Assign,
+    fn_body: list[ast.stmt],
+    known: _Known,
+    local: dict[str, ast.expr],
+    ctx: Ctx,
+) -> list[ast.stmt] | None:
+    if (
+        len(stmt.targets) != 1
+        or not isinstance(stmt.targets[0], ast.Name)
+        or not isinstance(stmt.value, ast.Lambda)
+    ):
+        return None
+    lam = stmt.value
+    if (
+        not lam.args.defaults
+        or lam.args.vararg is not None
+        or lam.args.kwarg is not None
+        or lam.args.kwonlyargs
+    ):
+        return None
+    fname = stmt.targets[0].id
+    calls = _is_direct_call_only(fn_body, fname)
+    if calls is None:
+        return None
+    param_types = _infer_lambda_param_types(lam, calls, known, local)
+    if param_types is None:
+        return None
+    pos_args = list(lam.args.posonlyargs) + list(lam.args.args)
+    min_pos = len(pos_args) - len(lam.args.defaults)
+    inner_local = dict(local)
+    for p, t in zip(pos_args, param_types, strict=True):
+        inner_local[p.arg] = t
+    ret_type = expr_type_of(lam.body, known, inner_local)
+    if ret_type is None:
+        return None
+    return _build_local_lambda_def(
+        fname, pos_args, param_types, ret_type, lam, calls, min_pos, stmt, ctx
+    )
+
+
+def _build_local_lambda_def(
+    fname: str,
+    pos_args: list[ast.arg],
+    param_types: list[ast.expr],
+    ret_type: ast.expr,
+    lam: ast.Lambda,
+    calls: list[ast.Call],
+    min_pos: int,
+    stmt: ast.Assign,
+    ctx: Ctx,
+) -> list[ast.stmt]:
+    prefix: list[ast.stmt] = []
+    fn_defaults: list[ast.expr] = []
+    if all(isinstance(d, ast.Constant) for d in lam.args.defaults):
+        fn_defaults = [copy.deepcopy(d) for d in lam.args.defaults]
+    else:
+        saved_names: list[str] = []
+        for d in lam.args.defaults:
+            sname = ctx.new_name("ldef")
+            saved_names.append(sname)
+            prefix.append(
+                ast.copy_location(
+                    ast.Assign([ast.Name(sname, ast.Store())], copy.deepcopy(d)),
+                    stmt,
+                )
+            )
+        _fill_omitted_calls(calls, min_pos, saved_names)
+    fn_args = ast.arguments(
+        [],
+        [
+            ast.arg(p.arg, annotation=t)
+            for p, t in zip(pos_args, param_types, strict=True)
+        ],
+        None,
+        [],
+        [],
+        None,
+        fn_defaults,
+    )
+    fn_def = ast.FunctionDef(
+        name=fname,
+        args=fn_args,
+        body=[ast.Return(copy.deepcopy(lam.body))],
+        decorator_list=[],
+        returns=copy.deepcopy(ret_type),
+    )
+    ast.fix_missing_locations(ast.copy_location(fn_def, stmt))
+    return [*prefix, fn_def]
+
+
+def is_local_defaulted_lambda(node: ast.AST, ctx: Ctx) -> bool:
+    """Match a function body that defines a direct-call local defaulted lambda."""
+    _ = ctx
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    return any(
+        isinstance(s, ast.Assign)
+        and len(s.targets) == 1
+        and isinstance(s.targets[0], ast.Name)
+        and isinstance(s.value, ast.Lambda)
+        and bool(s.value.args.defaults)
+        for s in node.body
+    )
+
+
+def lower_local_defaulted_lambda(node: ast.AST, ctx: Ctx) -> ast.AST:
+    """Lower direct-call local ``f = lambda x, y=1: ...`` to a local ``def``."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node
+    known = build_known(ctx.module, ctx.enclosing_class) if ctx.module else _Known()
+    local = local_types_of(node, known)
+    new_body: list[ast.stmt] = []
+    changed = False
+    for stmt in node.body:
+        if isinstance(stmt, ast.Assign):
+            rebuilt = _rewrite_local_defaulted_lambda(stmt, node.body, known, local, ctx)
+            if rebuilt is not None:
+                new_body.extend(rebuilt)
+                changed = True
+                continue
+        new_body.append(stmt)
+    if changed:
+        node.body = new_body
+        ast.fix_missing_locations(ast.copy_location(node, node))
+    return node
+
+
 def is_closure_root(node: ast.AST, ctx: Ctx) -> bool:
     """Match an outermost function that contains nested defs, classes, or lambdas."""
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -512,6 +721,29 @@ def _record_target(
             _record_target(scope, elt, in_loop=in_loop, seen_def=seen_def)
 
 
+def _scan_lambda(
+    scope: _Scope,
+    expr: ast.Lambda,
+    bound: set[str],
+    *,
+    in_loop: bool,
+    seen_def: bool,
+    ctx: Ctx,
+) -> None:
+    if expr.args.vararg is not None or expr.args.kwarg is not None:
+        ctx.error(expr, "lambda with *args or **kwargs is not supported")
+    for default in [*expr.args.defaults, *expr.args.kw_defaults]:
+        if default is not None:
+            _scan_expr(
+                scope, default, bound, in_loop=in_loop, seen_def=seen_def, ctx=ctx
+            )
+    child = _Scope(expr, scope)
+    scope.children.append(child)
+    _scan_expr(
+        child, expr.body, set(child.params), in_loop=False, seen_def=False, ctx=ctx
+    )
+
+
 def _scan_expr(
     scope: _Scope,
     expr: ast.AST,
@@ -532,21 +764,8 @@ def _scan_expr(
         )
         return
     if isinstance(expr, ast.Lambda):
-        if expr.args.defaults or any(d is not None for d in expr.args.kw_defaults):
-            ctx.error(
-                expr,
-                "default arguments on lambdas are not supported; "
-                "bind the value in an outer variable or helper function",
-            )
-        child = _Scope(expr, scope)
-        scope.children.append(child)
-        _scan_expr(
-            child,
-            expr.body,
-            set(child.params),
-            in_loop=False,
-            seen_def=False,
-            ctx=ctx,
+        _scan_lambda(
+            scope, expr, bound, in_loop=in_loop, seen_def=seen_def, ctx=ctx
         )
         return
     if isinstance(expr, ast.NamedExpr):
@@ -854,16 +1073,37 @@ def _box_field_type(kind: ast.expr) -> ast.expr:
     return copy.deepcopy(kind)
 
 
-def _get_or_create_box_class(field_type: ast.expr, origin: ast.AST, ctx: Ctx) -> str:
-    key = ast.unparse(field_type)
+def _get_or_create_box_class(
+    field_type: ast.expr,
+    origin: ast.AST,
+    ctx: Ctx,
+    *,
+    with_init: bool = False,
+) -> str:
+    key = f"g:{ast.unparse(field_type)}" if with_init else ast.unparse(field_type)
     existing = ctx.box_classes.get(key)
     if existing is not None:
         return existing
-    cls_name = ctx.new_name("Box")
+    cls_name = ctx.new_name("GBox" if with_init else "Box")
+    init_args = (
+        [ast.arg("self"), ast.arg("v", annotation=copy.deepcopy(field_type))]
+        if with_init
+        else [ast.arg("self")]
+    )
+    init_body: list[ast.stmt] = (
+        [
+            ast.Assign(
+                [ast.Attribute(ast.Name("self", ast.Load()), "v", ast.Store())],
+                ast.Name("v", ast.Load()),
+            )
+        ]
+        if with_init
+        else [ast.Pass()]
+    )
     init_fn = ast.FunctionDef(
         name="__init__",
-        args=ast.arguments([], [ast.arg("self")], None, [], [], None, []),
-        body=[ast.Pass()],
+        args=ast.arguments([], init_args, None, [], [], None, []),
+        body=init_body,
         decorator_list=[],
         returns=ast.Constant(None),
     )
@@ -971,6 +1211,13 @@ class _ScopedWalker(ABC):
         if isinstance(expr, ast.Call):
             return self.rewrite_call(expr, bound)
         if isinstance(expr, ast.Lambda):
+            expr.args.defaults = [
+                self.rewrite_expr(d, bound) for d in expr.args.defaults
+            ]
+            expr.args.kw_defaults = [
+                None if d is None else self.rewrite_expr(d, bound)
+                for d in expr.args.kw_defaults
+            ]
             expr.body = self.rewrite_expr(
                 expr.body, bound.union(arg_names(expr.args))
             )
@@ -1172,23 +1419,33 @@ class _ClosureRewriter(_ScopedWalker):
 
     def _def_as_value(self, node: ast.Name, target_def: _Scope) -> ast.expr:
         fn = _fn_node(target_def)
-        if fn.args.defaults or any(d is not None for d in fn.args.kw_defaults):
+        if fn.args.vararg is not None or fn.args.kwarg is not None:
             self.ctx.error(
                 node,
-                f"nested function '{fn.name}' with default arguments cannot be "
-                "used as a value; wrap it in a helper or pass all arguments",
+                f"nested function '{fn.name}' with *args or **kwargs cannot be "
+                "used as a value",
             )
+        has_defaults = bool(
+            fn.args.defaults or any(d is not None for d in fn.args.kw_defaults)
+        )
         caps = self._capture_args_for(target_def)
-        if not caps and not _has_plain_list_param(fn):
+        if not caps and not _has_plain_list_param(fn) and not has_defaults:
             return ast.Name(target_def.hoisted_name, ast.Load())
-        arg_names = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+        pos_names = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+        kw_names = [a.arg for a in fn.args.kwonlyargs]
         lam_args = ast.arguments(
-            [], [ast.arg(a) for a in arg_names], None, [], [], None, []
+            [],
+            [ast.arg(a) for a in pos_names],
+            None,
+            [ast.arg(a) for a in kw_names],
+            [copy.deepcopy(d) for d in fn.args.kw_defaults],
+            None,
+            [copy.deepcopy(d) for d in fn.args.defaults],
         )
         call = ast.Call(
             ast.Name(target_def.hoisted_name, ast.Load()),
-            [*caps, *(ast.Name(a, ast.Load()) for a in arg_names)],
-            [],
+            [*caps, *(ast.Name(a, ast.Load()) for a in pos_names)],
+            [ast.keyword(a, ast.Name(a, ast.Load())) for a in kw_names],
         )
         return ast.Lambda(lam_args, call)
 
@@ -1507,20 +1764,24 @@ def lower_closure_root(node: ast.AST, ctx: Ctx) -> ast.AST:
     return node
 
 
-_ALLOWED_GLOBAL_TYPES = frozenset({"int", "str", "float"})
+_LIST_GLOBAL_TYPES = frozenset(
+    {"int", "str", "float", "bool", "long", "double", "bytes", "object"}
+)
 
 
-def prepare_globals(tree: ast.Module, ctx: Ctx) -> None:
-    """Validate module globals collected in pass 1 and assign 1-item list names."""
-    ctx.processor = "global_decl"
+def _collect_global_defs(
+    tree: ast.Module,
+) -> tuple[
+    dict[str, ast.AST],
+    dict[str, tuple[ast.stmt, ast.expr | None, ast.expr | None]],
+]:
     imported: dict[str, ast.AST] = {}
+    defs: dict[str, tuple[ast.stmt, ast.expr | None, ast.expr | None]] = {}
     for stmt in tree.body:
         if isinstance(stmt, ast.ImportFrom):
             for alias in stmt.names:
                 imported[alias.asname or alias.name] = stmt
-    defs: dict[str, tuple[ast.stmt, ast.expr | None, ast.expr | None]] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             defs[stmt.target.id] = (stmt, stmt.annotation, stmt.value)
         elif (
             isinstance(stmt, ast.Assign)
@@ -1528,36 +1789,59 @@ def prepare_globals(tree: ast.Module, ctx: Ctx) -> None:
             and isinstance(stmt.targets[0], ast.Name)
         ):
             defs[stmt.targets[0].id] = (stmt, None, stmt.value)
+    return imported, defs
+
+
+def _register_one_global(
+    name: str,
+    tree: ast.Module,
+    imported: dict[str, ast.AST],
+    defs: dict[str, tuple[ast.stmt, ast.expr | None, ast.expr | None]],
+    known: _Known,
+    ctx: Ctx,
+) -> None:
+    if name in imported:
+        ctx.error(
+            imported[name],
+            f"cross-module mutable global '{name}' is not supported; "
+            "pass a box object or call a helper in that module",
+        )
+    if name not in defs:
+        ctx.error(
+            tree,
+            f"global '{name}' must be initialized at module level",
+        )
+    stmt, ann, val = defs[name]
+    if val is None:
+        ctx.error(stmt, f"mutable module global '{name}' must have an initial value")
+    is_none = isinstance(val, ast.Constant) and val.value is None
+    if is_none and ann is None:
+        ctx.error(
+            stmt,
+            f"mutable module global '{name}' initialized to None requires "
+            "a type annotation such as 'T | None'",
+        )
+    inferred = ann if ann is not None else expr_type_of(val, known, {})
+    if inferred is None:
+        ctx.error(
+            stmt,
+            f"cannot infer type of mutable module global '{name}'; "
+            "add a type annotation",
+        )
+    ctx.global_boxes[name] = ctx.new_name(f"glob_{name}")
+    if ast.unparse(inferred) not in _LIST_GLOBAL_TYPES:
+        ctx.global_boxed[name] = _get_or_create_box_class(
+            _box_field_type(inferred), stmt, ctx, with_init=True
+        )
+
+
+def prepare_globals(tree: ast.Module, ctx: Ctx) -> None:
+    """Validate module globals collected in pass 1 and assign box or list names."""
+    ctx.processor = "global_decl"
+    imported, defs = _collect_global_defs(tree)
     known = build_known(tree)
     for name in sorted(ctx.global_names):
-        if name in imported:
-            ctx.error(
-                imported[name],
-                f"cross-module mutable global '{name}' is not supported; "
-                "pass a box object or call a helper in that module",
-            )
-        if name not in defs:
-            ctx.error(
-                tree,
-                f"global '{name}' must be initialized at module level "
-                "with int, str, or float",
-            )
-        stmt, ann, val = defs[name]
-        if val is None or (isinstance(val, ast.Constant) and val.value is None):
-            ctx.error(
-                stmt,
-                f"mutable module global '{name}' cannot be None; "
-                "only int, str, and float module globals are supported",
-            )
-        inferred = ann if ann is not None else expr_type_of(val, known, {})
-        type_text = ast.unparse(inferred) if inferred is not None else "unknown"
-        if type_text not in _ALLOWED_GLOBAL_TYPES:
-            ctx.error(
-                stmt,
-                f"mutable module global '{name}' of type '{type_text}' is not "
-                "supported; only int, str, and float module globals are supported",
-            )
-        ctx.global_boxes[name] = ctx.new_name(f"glob_{name}")
+        _register_one_global(name, tree, imported, defs, known, ctx)
     ctx.processor = ""
 
 
@@ -1596,6 +1880,14 @@ def lower_global_decl(node: ast.AST, ctx: Ctx) -> ast.AST:
     if ann is None or val is None:
         return node
     box_name = ctx.global_boxes[name]
+    boxed_cls = ctx.global_boxed.get(name)
+    if boxed_cls is not None:
+        return ast.AnnAssign(
+            target=ast.Name(box_name, ast.Store()),
+            annotation=ast.Name(boxed_cls, ast.Load()),
+            value=ast.Call(ast.Name(boxed_cls, ast.Load()), [val], []),
+            simple=1,
+        )
     list_ann = ast.Subscript(ast.Name("list", ast.Load()), ann, ast.Load())
     return ast.AnnAssign(
         target=ast.Name(box_name, ast.Store()),
@@ -1612,16 +1904,20 @@ def _glob_sub(box_name: str, mode: ast.expr_context) -> ast.Subscript:
 
 
 class _GlobalRewriter(_ScopedWalker):
-    """Rewrite active mutable globals inside one function body to ``$glob[0]``."""
+    """Rewrite active mutable globals inside one function body."""
 
     def __init__(self, active_globals: dict[str, str], ctx: Ctx) -> None:
         super().__init__(ctx)
         self.active = active_globals
 
     def box_slot(self, name: str, mode: ast.expr_context) -> ast.expr | None:
-        """Return ``$glob[0]`` for an active mutable global."""
+        """Return ``$glob.v`` or ``$glob[0]`` for an active mutable global."""
         box_name = self.active.get(name)
-        return None if box_name is None else _glob_sub(box_name, mode)
+        if box_name is None:
+            return None
+        if name in self.ctx.global_boxed:
+            return _box_attr(box_name, mode)
+        return _glob_sub(box_name, mode)
 
     def rewrite_own_stmt(self, stmt: ast.stmt) -> list[ast.stmt] | None:
         """Keep nested defs, and strip boxed names from ``global``."""

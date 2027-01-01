@@ -333,6 +333,9 @@ register_processor("pow_call", _calls.is_pow_call, _calls.lower_pow_call)
 register_processor("empty_test", _calls.is_empty_test, _calls.lower_empty_test)
 register_processor("from_keys", _calls.is_from_keys, _calls.lower_from_keys)
 register_processor("many_loops", _calls.is_many_loops, _calls.lower_many_loops)
+register_processor(
+    "dict_ior_pairs", _calls.is_dict_ior_pairs, _calls.lower_dict_ior_pairs
+)
 register_processor("made_container", _calls.is_made_container, _calls.lower_made_container)
 register_processor(
     "loaded_dataclass", _calls.is_loaded_dataclass, _calls.lower_loaded_dataclass
@@ -365,6 +368,11 @@ register_processor(
     "await_suspend",
     _await_suspend.is_await_suspend,
     _await_suspend.lower_await_suspend,
+)
+register_processor(
+    "local_defaulted_lambda",
+    _closures.is_local_defaulted_lambda,
+    _closures.lower_local_defaulted_lambda,
 )
 register_processor(
     "closures_nested", _closures.is_closure_root, _closures.lower_closure_root
