@@ -27,11 +27,28 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 6. **Auto-Reconciliation**: Run `sila goals` to scan commits, mark 🟢 **Implemented**, and clear the claim lock.
 
 ## Summary
-- **Total Goals**: 33
-- 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🟢 **Implemented**: 33 (1 verified 📜, 32 stale ⚠️, 0 unverified)
-- 🎯 **By Tier**: 2 immediate (Tier 1), 31 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 651/651 completed (100%)
+- **Total Goals**: 42
+- 🟡 **Ready to Execute (Pending)**: 2 (0 independent ⚡, 2 unblocked 🔗)
+- ⛔ **Blocked on Prerequisites**: 7
+- 🟢 **Implemented**: 33 (0 verified 📜, 33 stale ⚠️, 0 unverified)
+- 🎯 **By Tier**: 2 immediate (Tier 1), 40 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
+- 📋 **Execution Tasks Progress**: 651/712 completed (91%)
+
+---
+
+## 🟡 Ready to Execute (Pending Goals)
+
+| Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| [`pass2-syntax-chores`](pass2-syntax-chores/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#49)` | Deps met: ast-passes, closures, text-formats | Close small syntax, global, lambda, slice, and format chores — Close seven small Python-to-Jasmin gaps (plus four directly related bugs in the ... | `/goal goals/pass2-syntax-chores/goal.md` |
+| [`bytes-percent-format`](bytes-percent-format/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#51)` | Deps met: text-formats | Support bytes percent formatting including %b — Support `bytes % values` templates (including `b"%b"`, `b"%s"`, `b"%d"`, `b"%x"`... | `/goal goals/bytes-percent-format/goal.md` |
+| [`class-annotation-chores`](class-annotation-chores/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#50)` | Prereqs: pass2-syntax-chores | Close trivial dataclass, property deleter, Queue[T], gzip, and doc chores — Close four small class, annotation, and stdlib gaps plus clean up stale entries ... | `/goal goals/class-annotation-chores/goal.md` |
+| [`slice-objects`](slice-objects/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#52)` | Prereqs: pass2-syntax-chores | Support first-class runtime slice objects and tuple subscripts — Support storing `slice(...)` objects in variables (`s = slice(1, 5, 2); xs[s]`, ... | `/goal goals/slice-objects/goal.md` |
+| [`optional-slice-bounds`](optional-slice-bounds/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#53)` | Prereqs: pass2-syntax-chores | Fix runtime None slice bounds (a[:n] where n is int | None) — Fix the runtime crash when a slice bound expression has type `int | None` (boxed... | `/goal goals/optional-slice-bounds/goal.md` |
+| [`cross-module-globals`](cross-module-globals/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#54)` | Prereqs: pass2-syntax-chores | Support cross-module mutable globals — Support importing and mutating a module-level global variable across modules (`f... | `/goal goals/cross-module-globals/goal.md` |
+| [`callable-signatures`](callable-signatures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#55)` | Prereqs: pass2-syntax-chores | Support lambda *args/**kwargs, keyword calls, and multi-arity Callable values — Extend first-class function values (`py2apk$fn$`) to support `lambda *args, **kw... | `/goal goals/callable-signatures/goal.md` |
+| [`runtime-format-templates`](runtime-format-templates/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#56)` | Prereqs: pass2-syntax-chores | Support runtime format templates, *args/**kwargs in str.format, and dynamic tuple % args — Support non-literal runtime format templates (`local_tmpl.format(...)`, `local_t... | `/goal goals/runtime-format-templates/goal.md` |
+| [`dict-operator-protocol`](dict-operator-protocol/goal.md) | `🗺️ Roadmap` | `🚢 SHIP ⛔ Blocked (#57)` | Prereqs: pass2-syntax-chores | Support unannotated empty dict merge and custom __or__/__ior__ operators — Support unannotated empty dict merge (`a = {}; a |= {...}`) via alias-safe type ... | `/goal goals/dict-operator-protocol/goal.md` |
 
 ---
 
@@ -59,7 +76,7 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`collection-pop-and-views`](collection-pop-and-views/goal.md) | `⚡ Indep` | 🚢 SHIP | stale ⚠️ | Git Commit | `6a12046` |
 | [`closures`](closures/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `fb9dc00` |
 | [`call-forms`](call-forms/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
-| [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `0c558a6` |
+| [`refactor-compiler-hotspots`](refactor-compiler-hotspots/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `9ab7e9a` |
 | [`text-formats`](text-formats/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c164c0c` |
 | [`typed-rewrites`](typed-rewrites/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `d15107e` |
 | [`writer-scans`](writer-scans/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `ae972e3` |
