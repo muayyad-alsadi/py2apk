@@ -252,14 +252,6 @@ _REJECTION_CASES: dict[str, str] = {
         "def run(s: str) -> str:\n"
         "    return s.substring()\n"
     ),
-    "function_value_keyword_call": (
-        "from typing import Callable\n"
-        "def add(a: int, b: int = 2) -> int:\n"
-        "    return a + b\n"
-        "def run() -> int:\n"
-        "    fn: Callable[[int, int], int] = add\n"
-        "    return fn(1, b=2)\n"
-    ),
 }
 
 
@@ -292,7 +284,6 @@ _REJECTION_MESSAGES: dict[str, str] = {
     "duplicate_keyword": "duplicate keyword argument 'b'",
     "keyword_positional_overlap": "keyword argument 'a' overlaps a positional argument",
     "java_method_omit_arg": "unknown method signature java/lang/String.substring",
-    "function_value_keyword_call": "keyword arguments are unsupported",
 }
 
 

@@ -24,14 +24,17 @@ from Py2APK.compiler_j.generators import (
     _iterator_slice,
 )
 from Py2APK.compiler_j.generic import (
+    _array_of,
     _container_type,
+    _grown_list,
     _items_of,
     _map_type,
     _tuple_of,
     _Typed,
 )
-from Py2APK.compiler_j.infer import InferredField, infer_types
+from Py2APK.compiler_j.infer import InferredField, get_global_names, infer_types
 from Py2APK.compiler_j.types import (
+    _ASYNCIO_QUEUE,
     _BUILTIN_TYPES,
     _DATACLASS_DECORATOR,
     _DATACLASS_FIELD_TYPES,
@@ -49,12 +52,13 @@ from Py2APK.compiler_j.types import (
     _callable_parts,
     _constant_annotation_descriptor,
     _dataclass_default_message,
+    _dataclass_options,
     _DefaultField,
     _descriptor,
     _field_default,
     _function_type,
     _internal_name,
-    _is_dataclass_def,
+    _is_asyncio_queue_ref,
     _is_promise_ref,
     _MethodSignature,
     _module_constant_literal,
@@ -161,10 +165,11 @@ def _parse_source_for_index(source: Path) -> _ParsedSource:
         for node in tree.body
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     ]
+    module_internal = _indexed_module_name(source)
     constants = _index_module_constants(tree, source)
     has_module = bool(functions or constants)
     class_package = (
-        _indexed_module_name(source)
+        module_internal
         if has_module or (_in_stdlib(source) and len(classes) != 1)
         else package
     )
@@ -172,6 +177,7 @@ def _parse_source_for_index(source: Path) -> _ParsedSource:
         imports.setdefault(
             node.name, "/".join(filter(None, (class_package, node.name)))
         )
+    _index_module_globals(tree, imports, module_internal, constants)
     reexports = _module_reexports(tree)
     has_reexports = _in_stdlib(source) and len(classes) > 1 and any(
         not target.startswith(("java/", "javax/")) for target in reexports.values()
@@ -188,7 +194,7 @@ def _parse_source_for_index(source: Path) -> _ParsedSource:
         has_module=has_module,
         has_reexports=has_reexports,
         class_package=class_package,
-        module_internal=_indexed_module_name(source),
+        module_internal=module_internal,
     )
 
 
@@ -233,6 +239,69 @@ def _index_module_constants(tree: ast.Module, source: Path) -> dict[str, str]:
             )
         constants[statement.target.id] = descriptor
     return constants
+
+
+_LIST_GLOBAL_TYPES = frozenset(
+    {"int", "str", "float", "bool", "long", "double", "bytes", "object"}
+)
+
+
+def _global_value_descriptor(
+    annotation: ast.expr,
+    imports: dict[str, str],
+    module_internal: str,
+) -> str | None:
+    """Return the typed descriptor for a module-level mutable global."""
+    if (
+        isinstance(annotation, ast.Subscript)
+        and isinstance(annotation.value, ast.Name)
+        and annotation.value.id == "list"
+    ):
+        try:
+            elem = _type_from_expr(annotation.slice, imports, module_internal, "")
+        except _NodeError:
+            return None
+        return _grown_list(elem)
+    try:
+        return _type_from_expr(annotation, imports, module_internal, "")
+    except _NodeError:
+        return None
+
+
+def _index_module_globals(
+    tree: ast.Module,
+    imports: dict[str, str],
+    module_internal: str,
+    constants: dict[str, str],
+) -> None:
+    """Record mutable module globals and their ``$glob_<name>`` box statics."""
+    global_names = get_global_names(tree)
+    if not global_names:
+        return
+    for statement in tree.body:
+        if not isinstance(statement, ast.AnnAssign) or not isinstance(
+            statement.target, ast.Name
+        ):
+            continue
+        name = statement.target.id
+        if name not in global_names:
+            continue
+        descriptor = _global_value_descriptor(
+            statement.annotation, imports, module_internal
+        )
+        if descriptor is None or descriptor == "V":
+            continue
+        constants[name] = descriptor
+        use_list = (
+            ast.unparse(statement.annotation) in _LIST_GLOBAL_TYPES
+            and statement.value is not None
+            and _module_constant_literal(statement.value, descriptor) is not None
+        )
+        constants[f"$glob_{name}"] = (
+            _array_of(descriptor)
+            if use_list
+            else _descriptor(f"{module_internal}/$GBox_{name}")
+        )
 
 
 def _read_tree(source: Path) -> ast.Module:
@@ -459,6 +528,7 @@ class _ClassIndex:
     static_fields: dict[str, str] = field(default_factory=dict)
     properties: set[str] = field(default_factory=set)
     setters: set[str] = field(default_factory=set)
+    deleters: set[str] = field(default_factory=set)
     inferred: set[str] = field(default_factory=set)
     methods: dict[str, _MethodSignature] = field(default_factory=dict)
     generators: dict[str, str] = field(default_factory=dict)
@@ -476,8 +546,10 @@ class _ClassIndex:
     constructor_default_fields: dict[str, _DefaultField] = field(
         default_factory=dict
     )
+    dc_init: bool = False
     dc_params: list[str] = field(default_factory=list)
     dc_names: list[str] = field(default_factory=list)
+    dc_defaults: dict[str, ast.Constant] = field(default_factory=dict)
     serial: int = 0
     async_serial: int = 0
     context_serial: int = 0
@@ -508,6 +580,7 @@ def _local_type_from_class_index(
         async_iter_returns=state.async_iter_returns,
         properties=state.properties,
         setters=state.setters,
+        deleters=state.deleters,
         inferred=state.inferred,
     )
 
@@ -527,18 +600,25 @@ def _index_class(
         else None
     )
     base = base_type[1:-1] if base_type and base_type.startswith("L") else base_type
+    dc_options = _dataclass_options(node, imports)
     state = _ClassIndex(
-        internal, node.name, imports, _is_dataclass_def(node, imports), found
+        internal,
+        node.name,
+        imports,
+        dc_options is not None,
+        found,
+        dc_init=dc_options.init if dc_options is not None else False,
     )
     for item in node.body:
         _index_class_member(state, item)
-    if state.is_dataclass and not state.constructor:
+    if state.dc_init and not state.constructor:
         state.constructor = tuple(state.dc_params)
         state.constructor_names = tuple(state.dc_names)
+        state.constructor_defaults = state.dc_defaults
     text_fields = all(
         _unboxed(kind) in _DATACLASS_FIELD_TYPES for kind in state.fields.values()
     )
-    if state.is_dataclass and text_fields and "from_json" not in state.methods:
+    if state.dc_init and text_fields and "from_json" not in state.methods:
         state.methods["from_json"] = _MethodSignature(
             (_STRING,),
             f"L{internal};",
@@ -568,7 +648,7 @@ def _index_class_value(state: _ClassIndex, item: ast.AnnAssign) -> None:
         state.fields,
         state.dc_params,
         state.dc_names,
-        state.constructor_defaults,
+        state.dc_defaults,
     )
 
 
@@ -584,6 +664,8 @@ def _index_class_member(state: _ClassIndex, item: ast.AST) -> None:
         state.properties.add(item.name)
     elif kind == "setter":
         state.setters.add(item.name)
+    elif kind == "deleter":
+        state.deleters.add(item.name)
     cparams = _index_callable_params(
         item,
         state.imports,
@@ -663,7 +745,12 @@ def _index_class_function(
     _record_indexed_promise(state.promises, item.name, result)
     kind = Py2APK.compiler_j.ast_util.method_kind(item)
     static = kind == "staticmethod"
-    key = f"$set${item.name}" if kind == "setter" else item.name
+    if kind == "setter":
+        key = f"$set${item.name}"
+    elif kind == "deleter":
+        key = f"$del${item.name}"
+    else:
+        key = item.name
     state.methods[key] = _indexed_signature(
         cparams,
         result,
@@ -1010,6 +1097,12 @@ def _type_alias_target(module: str | None, name: str) -> str | None:
     return None
 
 
+def _single_type_arg(node: ast.Subscript, label: str) -> ast.expr:
+    if isinstance(node.slice, ast.Tuple):
+        raise _NodeError(node, f"{label} accepts one type argument")
+    return node.slice
+
+
 def _named_subscript_type(
     node: ast.expr,
     imports: dict[str, str],
@@ -1023,23 +1116,22 @@ def _named_subscript_type(
         and node.value.id == "type"
         and node.value.id not in imports
     ):
-        if isinstance(node.slice, ast.Tuple):
-            raise _NodeError(node, "type accepts one type argument")
-        _ = _type_from_expr(node.slice, imports, class_internal, class_name)
+        arg = _single_type_arg(node, "type")
+        _ = _type_from_expr(arg, imports, class_internal, class_name)
         return _descriptor("java/lang/Class")
+    if _is_asyncio_queue_ref(node.value, imports):
+        arg = _single_type_arg(node, "Queue")
+        _ = _type_from_expr(arg, imports, class_internal, class_name)
+        return _descriptor(_ASYNCIO_QUEUE)
     if _is_promise_ref(node.value, imports):
-        if isinstance(node.slice, ast.Tuple):
-            raise _NodeError(node, "Promise accepts one type argument")
+        arg = _single_type_arg(node, "Promise")
         return _promise_type(
-            _type_from_expr(node.slice, imports, class_internal, class_name)
+            _type_from_expr(arg, imports, class_internal, class_name)
         )
     interface = _async_interface_ref(node.value, imports)
     if interface is not None:
-        if isinstance(node.slice, ast.Tuple):
-            raise _NodeError(
-                node, "async iterator annotations accept one type argument"
-            )
-        _ = _type_from_expr(node.slice, imports, class_internal, class_name)
+        arg = _single_type_arg(node, "async iterator annotations")
+        _ = _type_from_expr(arg, imports, class_internal, class_name)
         return _descriptor(interface)
     if not isinstance(node.value, ast.Name):
         return None
@@ -1061,9 +1153,13 @@ def _callable_type_from_expr(
     if parts is None:
         return None
     parameters, result = parts
-    decoded = tuple(
-        _type_from_expr(item, imports, class_internal, class_name)
-        for item in parameters
+    decoded = (
+        ("...",)
+        if parameters is None
+        else tuple(
+            _type_from_expr(item, imports, class_internal, class_name)
+            for item in parameters
+        )
     )
     produced = _type_from_expr(result, imports, class_internal, class_name)
     return _function_type(decoded, produced)

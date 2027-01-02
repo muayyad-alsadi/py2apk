@@ -400,12 +400,6 @@ def main(args: list[str]) -> None:
                 "local classes inside functions are not supported",
             ),
             (
-                "lambda_varargs",
-                "def outer() -> None:\n"
-                "    f = lambda *args: len(args)\n",
-                "lambda with *args or **kwargs is not supported",
-            ),
-            (
                 "unclear_captured_type",
                 "def outer() -> None:\n"
                 "    x = []\n"
@@ -427,10 +421,10 @@ def main(args: list[str]) -> None:
                 "requires a type annotation",
             ),
             (
-                "cross_module_global",
+                "cross_module_global_untyped",
                 "from other import count\n"
-                "def f() -> None:\n    global count\n    count = 1\n",
-                "cross-module mutable global 'count' is not supported",
+                "def f() -> None:\n    global count\n    count = unknown_val\n",
+                "cannot infer type of imported mutable global 'count'",
             ),
         )
         for label, source, expected in cases:
@@ -541,9 +535,6 @@ class TextFormatsPassTests(unittest.TestCase):
         cases = (
             "def format(x: int) -> str:\n    return str(x)\n"
             "def f(x: int) -> str:\n    return format(x)\n",
-            "def f(t: str) -> str:\n    return t.format(1)\n",
-            "def f(t: str, m: dict[str, str]) -> str:\n"
-            "    return t.format_map(m)\n",
             "def f(x: str) -> str:\n    return String.format('%s', x)\n",
         )
         for source in cases:
@@ -557,14 +548,6 @@ class TextFormatsPassTests(unittest.TestCase):
             "non_str_format_spec": (
                 "def f(x: int) -> str:\n    return format(x, 5)\n",
                 "str",
-            ),
-            "starred_format_args": (
-                "def f(xs: list[int]) -> str:\n    return '{}'.format(*xs)\n",
-                "starred",
-            ),
-            "kwargs_format": (
-                "def f(m: dict[str, int]) -> str:\n    return '{a}'.format(**m)\n",
-                r"\*\*kwargs",
             ),
             "mixed_auto_manual": (
                 "def f() -> str:\n    return '{} {0}'.format(1, 2)\n",
@@ -629,8 +612,8 @@ class TextFormatsPassTests(unittest.TestCase):
             '    FMT = "y={}"\n'
             "    return FMT.format(n)\n"
         )
-        with self.assertRaises(JasminCompilerError):
-            _ = lower(ast.parse(global_src))
+        lowered_global = ast.unparse(lower(ast.parse(global_src)))
+        self.assertIn("str_format(", lowered_global)
 
         bad_src = (
             'BAD = "x={"\n'
@@ -890,6 +873,125 @@ class Pass2SyntaxChoresTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 out = ast.unparse(lower(ast.parse(bad)))
                 self.assertIn("slice(", out)
+
+    def test_class_annotation_chores_rejections(self) -> None:
+        from _compile_helpers import _compiled_with_stdlib
+
+        bad_cases = (
+            (
+                "order_without_eq",
+                "from dataclasses import dataclass\n"
+                "@dataclass(order=True, eq=False)\n"
+                "class Bad:\n"
+                "    x: int\n",
+            ),
+            (
+                "non_bool_dc_flag",
+                "from dataclasses import dataclass\n"
+                "@dataclass(eq=1)\n"
+                "class Bad:\n"
+                "    x: int\n",
+            ),
+            (
+                "deleter_extra_arg",
+                "class Bad:\n"
+                "    _x: int\n"
+                "    @property\n"
+                "    def x(self) -> int:\n"
+                "        return self._x\n"
+                "    @x.deleter\n"
+                "    def x(self, v: int) -> None:\n"
+                "        self._x = v\n",
+            ),
+            (
+                "del_plain_field",
+                "class Bad:\n"
+                "    x: int\n"
+                "    def clear(self) -> None:\n"
+                "        del self.x\n",
+            ),
+            (
+                "queue_two_args",
+                "import asyncio\n"
+                "def bad(q: asyncio.Queue[int, str]) -> None:\n"
+                "    pass\n",
+            ),
+        )
+        for label, src in bad_cases:
+            with self.subTest(case=label), self.assertRaises(JasminCompilerError):
+                _ = _compiled_with_stdlib(src)
+
+    def test_cross_module_globals_jvm_parity(self) -> None:
+        import subprocess
+        import sys
+        import tempfile
+
+        from _compile_helpers import _alias_catalog, _find_jvm_tools
+
+        from Py2APK.cli_compile import compile_project
+
+        tools = _find_jvm_tools()
+        if tools is None:
+            self.skipTest("jasmin or JDK not available")
+        jasmin_jar, _javac_bin, java_bin = tools
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "app"
+            (root / "src").mkdir(parents=True)
+            (root / "AndroidManifest.xml").write_text(
+                '<manifest package="app"/>\n', encoding="utf-8"
+            )
+            _ = _alias_catalog(root / "jars.db")
+            (root / "src" / "shared.py").write_text(
+                "count: int = 10\n"
+                "def bump() -> None:\n"
+                "    global count\n"
+                "    count += 1\n"
+                "def read() -> int:\n"
+                "    return count\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "Main.py").write_text(
+                "import shared\n"
+                "from shared import count\n"
+                "def local_rebind() -> None:\n"
+                "    global count\n"
+                "    count = 99\n"
+                "def main(args: list[str]) -> None:\n"
+                '    print("init", shared.count, shared.read(), count)\n'
+                "    shared.count += 5\n"
+                '    print("after_attr", shared.count, shared.read())\n'
+                "    shared.bump()\n"
+                '    print("after_bump", shared.count, shared.read())\n'
+                "    local_rebind()\n"
+                '    print("after_rebind", count, shared.count, shared.read())\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(compile_project(root), 0)
+            classes = root / "classes"
+            classes.mkdir()
+            jfiles = sorted(str(p) for p in (root / ".py2apk" / "j").rglob("*.j"))
+            subprocess.run(  # noqa: S603
+                [java_bin, "-jar", str(jasmin_jar), "-d", str(classes), *jfiles],
+                check=True,
+            )
+            jvm_out = subprocess.run(  # noqa: S603
+                [java_bin, "-Xverify:all", "-cp", str(classes), "Main"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            cpy_out = subprocess.run(  # noqa: S603
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); import Main; Main.main([])",
+                    str(root / "src"),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            self.assertEqual(jvm_out, cpy_out)
 
 
 if __name__ == "__main__":

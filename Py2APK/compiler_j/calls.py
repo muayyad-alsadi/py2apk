@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import chain
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, cast
 
 from Py2APK.classfile import parameter_descriptors
 from Py2APK.compiler_j.base import _CompilerBase, reject_newer_member
@@ -21,12 +21,16 @@ from Py2APK.compiler_j.generic import (
     _is_empty_container,
     _items_of,
     _tuple_items,
+    _tuple_of,
 )
 from Py2APK.compiler_j.methods import BUILTIN_RESULTS
 from Py2APK.compiler_j.types import (
+    _ARRAY_LIST,
     _BOX_METHODS,
+    _HASH_SET,
     _JSON_DUMPS,
     _JSON_OBJECT,
+    _LINKED_HASH_MAP,
     _NUMERIC_CASTS,
     _PARSE_METHODS,
     _STRING,
@@ -46,7 +50,7 @@ from Py2APK.compiler_j.types import (
     _fits_int,
     _function_type,
     _internal_name,
-    _is_function_type,
+    _is_none,
     _java_method_name,
     _jvm_descriptor,
     _list_element,
@@ -167,6 +171,12 @@ def _positional_compatible(
 # These builtins need a number. Python raises for None, and so does the app.
 _NUMBER_CALLS = {"abs", "chr", "double", "float", "int", "max", "min", "range"}
 _PROMISE_DESCRIPTOR = "Lpy2apk/Promise;"
+_SLICE_DESCRIPTOR = "Lpy2apk/Slice;"
+_SLICE_OWNER = "py2apk/Slice"
+_SLICE_BOXED_INT = "Ljava/lang/Integer;"
+_SLICE_FIELDS = frozenset({"start", "stop", "step"})
+_SLICE_ARG_TYPES = frozenset({"I", "Z", _SLICE_BOXED_INT, "null"})
+_CONTAINER_OWNERS = frozenset({_ARRAY_LIST, _LINKED_HASH_MAP, _HASH_SET, _OBJECT})
 _ASYNC_PROTOCOLS = frozenset({"__aenter__", "__aexit__"})
 _UNTYPED_CASTS = {
     "I": (f"invokestatic py2apk/to_int({_OBJECT})I",),
@@ -1256,6 +1266,53 @@ def _plan_parse_builtin(
     return _BuiltinPlan(result, lambda: compiler._numeric_cast(node, actual, result))
 
 
+def _emit_slice_arg(compiler: _CallsMixin, arg: ast.expr | None) -> None:
+    if arg is None or _is_none(arg):
+        compiler._instruction("aconst_null")
+        return
+    actual = compiler._expression(arg)
+    if actual in {"null", _SLICE_BOXED_INT}:
+        return
+    if actual in {"I", "Z"}:
+        compiler._instruction(
+            "invokestatic java/lang/Integer/valueOf(I)Ljava/lang/Integer;"
+        )
+        return
+    raise compiler.error(arg, "slice bound must be int or None")
+
+
+def _emit_slice_call(compiler: _CallsMixin, node: ast.Call) -> None:
+    count = len(node.args)
+    if count == 1:
+        parts: tuple[ast.expr | None, ast.expr | None, ast.expr | None] = (
+            None,
+            node.args[0],
+            None,
+        )
+    elif count == 2:
+        parts = (node.args[0], node.args[1], None)
+    else:
+        parts = (node.args[0], node.args[1], node.args[2])
+    compiler._instruction(f"new {_SLICE_OWNER}")
+    compiler._instruction("dup")
+    for part in parts:
+        _emit_slice_arg(compiler, part)
+    compiler._instruction(
+        f"invokespecial {_SLICE_OWNER}/<init>"
+        f"({_SLICE_BOXED_INT}{_SLICE_BOXED_INT}{_SLICE_BOXED_INT})V"
+    )
+
+
+def _plan_slice_builtin(
+    compiler: _CallsMixin, node: ast.Call, types: tuple[str, ...]
+) -> _BuiltinPlan:
+    if not 1 <= len(types) <= 3:
+        raise compiler.error(node, "slice() takes 1 to 3 arguments")
+    if not all(kind in _SLICE_ARG_TYPES for kind in types):
+        raise compiler.error(node, "slice bound must be int or None")
+    return _BuiltinPlan(_SLICE_DESCRIPTOR, lambda: _emit_slice_call(compiler, node))
+
+
 def _plan_builtin_op(
     compiler: _CallsMixin, node: ast.Call, name: str, types: tuple[str, ...]
 ) -> _BuiltinPlan:
@@ -1269,6 +1326,8 @@ def _plan_builtin_op(
         return _BuiltinPlan("V", lambda: _emit_print_call(compiler, node))
     if name == "chr" and types == ("I",):
         return _BuiltinPlan(BUILTIN_RESULTS[name], lambda: compiler._emit_chr(node))
+    if name == "slice":
+        return _plan_slice_builtin(compiler, node, types)
     if name == "range" and 1 <= len(types) <= 3 and set(types) == {"I"}:
         compiler.generator_elements["py2apk$gen$1"] = "I"
         return _BuiltinPlan("Lpy2apk$gen$1;", lambda: compiler._emit_range(node))
@@ -1634,6 +1693,8 @@ class _CallsMixin(_CompilerBase):
         if not named and self._is_type_reference(value):
             return None
         descriptor = _jvm_descriptor(self._type_of(value))
+        if descriptor == _SLICE_DESCRIPTOR and node.attr in _SLICE_FIELDS:
+            return _SLICE_OWNER, _SLICE_BOXED_INT
         owner = self._owner_of(descriptor)
         field_type = self._instance_field(owner, node.attr, node) if owner else None
         if field_type is not None:
@@ -1727,8 +1788,7 @@ class _CallsMixin(_CompilerBase):
 
         constant = self._constant_owner(node)
         if constant is not None:
-            self._instruction(f"getstatic {constant[0]}/{node.attr} {constant[1]}")
-            return constant[1]
+            return self._load_static_field(constant[0], node.attr, constant[1])
         owner = self._resolve_type_name(node.value)
         found = self.catalog.field(owner, node.attr)
         if found is None or not found[1]:
@@ -1764,10 +1824,72 @@ class _CallsMixin(_CompilerBase):
         called = _dispatch_named_call(self, node, emit=emit)
         if called is not None:
             return called
+        sliced = self._slice_or_delitem_call(node, emit=emit)
+        if sliced is not None:
+            return sliced
         made = self._container_call(node, emit=emit)
         if made is not None:
             return made
         return self._instance_static(node) or node
+
+    def _slice_or_delitem_call(self, node: ast.Call, *, emit: bool) -> str | None:
+        func = node.func
+        if not isinstance(func, ast.Attribute) or _is_empty_container(func.value):
+            return None
+        if self._is_type_reference(func.value):
+            return None
+        if func.attr == "indices" and self._type_of(func.value) == _SLICE_DESCRIPTOR:
+            return self._slice_indices_call(node, func.value, emit=emit)
+        if func.attr == "pop" and len(node.args) == 1 and not node.keywords:
+            return self._pop_slice_or_delitem(node, func.value, emit=emit)
+        return None
+
+    def _slice_indices_call(
+        self, node: ast.Call, receiver: ast.expr, *, emit: bool
+    ) -> str:
+        if node.keywords or len(node.args) != 1:
+            raise self.error(node, "slice.indices() takes 1 int argument")
+        if self._type_of(node.args[0]) not in {"I", "Z"}:
+            raise self.error(node.args[0], "slice.indices() argument must be int")
+        if emit:
+            _ = self._expression(receiver)
+            _ = self._expression(node.args[0])
+            self._instruction(f"invokevirtual {_SLICE_OWNER}/indices(I)[I")
+        return _tuple_of("I")
+
+    def _pop_slice_or_delitem(
+        self, node: ast.Call, receiver_expr: ast.expr, *, emit: bool
+    ) -> str | None:
+        receiver = self._type_of(receiver_expr)
+        if (
+            _list_element(receiver) is not None
+            and self._type_of(node.args[0]) == _SLICE_DESCRIPTOR
+        ):
+            if emit:
+                _ = self._expression(receiver_expr)
+                self._emit_runtime_slice_args(node.args[0])
+                self._instruction(
+                    "invokestatic py2apk/list_slice_delete_step"
+                    "(Ljava/util/ArrayList;IIIII)V"
+                )
+            return "V"
+        if not receiver.startswith("L") or receiver in _CONTAINER_OWNERS:
+            return None
+        if (
+            self._find_method(
+                _internal_name(receiver),
+                "pop",
+                self._argument_types(node),
+                static=False,
+                call=node,
+            )
+            is not None
+        ):
+            return None
+        dunder = self._dunder_call(receiver_expr, "__delitem__", [node.args[0]])
+        if dunder is None:
+            return None
+        return self._expression(dunder) if emit else self._type_of(dunder)
 
     def _plan_call(self, node: ast.Call) -> _CallPlan:
         """Decide the form of a call. This writes no code."""
@@ -2589,20 +2711,7 @@ class _CallsMixin(_CompilerBase):
             return
         if _emit_empty_tuple(self, argument, wanted):
             return
-        if isinstance(argument, ast.Lambda) and _is_function_type(wanted):
-            _ = self._emit_function_lambda(argument, wanted)
-            return
-        function = _parse_function_type(wanted)
-        if (
-            function is not None
-            and isinstance(argument, ast.Attribute)
-            and self._is_method_reference(argument)
-        ):
-            bound = self._method_reference_lambda(argument, function[1], function[2])
-            _ = self._emit_function_lambda(bound, wanted)
-            return
-        if isinstance(argument, ast.Lambda) or self._is_method_reference(argument):
-            self._emit_listener(argument, wanted)
+        if _emit_expected_callable(self, argument, wanted):
             return
         grown = _list_element(wanted)
         if grown is not None and isinstance(argument, ast.Name):
@@ -2662,15 +2771,39 @@ def _emit_generator_control(
     return None
 
 
+def _is_variadic_descriptor(descriptor: str) -> bool:
+    parsed = _parse_fn_type(descriptor)
+    return parsed is not None and _is_variadic_params(parsed[1])
+
+
 def _has_vararg_target(compiler: _CallsMixin, node: ast.Call) -> bool:
     """Return whether ``node`` has ``*args`` and targets a vararg callable."""
     if not _has_starred(node):
         return False
+    if isinstance(node.func, ast.Lambda):
+        return node.func.args.vararg is not None
     if isinstance(node.func, ast.Name):
+        local = compiler.locals.get(node.func.id)
+        if local is not None and _is_variadic_descriptor(local[1]):
+            return True
         return _name_has_vararg(compiler, node.func)
     if isinstance(node.func, ast.Attribute):
+        if _self_field_is_variadic(compiler, node.func):
+            return True
         return _attr_has_vararg(compiler, node.func)
     return False
+
+
+def _self_field_is_variadic(compiler: _CallsMixin, func: ast.Attribute) -> bool:
+    if not (
+        isinstance(func.value, ast.Name)
+        and func.value.id == "self"
+        and func.attr not in compiler.methods
+    ):
+        return False
+    return _is_variadic_descriptor(
+        compiler._instance_field(compiler.class_internal, func.attr) or ""
+    )
 
 
 def _name_has_vararg(compiler: _CallsMixin, func: ast.Name) -> bool:
@@ -3041,19 +3174,109 @@ def _lower_super_call(
     return signature.result
 
 
+_VARIADIC_PARAMS: tuple[str, ...] = ("...",)
+
+
+def _is_variadic_params(parameters: tuple[str, ...]) -> bool:
+    return parameters == _VARIADIC_PARAMS
+
+
+def _parse_fn_type(descriptor: str) -> tuple[str, tuple[str, ...], str] | None:
+    parsed = _parse_function_type(descriptor)
+    if parsed is not None:
+        return parsed
+    prefix = "Lpy2apk$fn$var_r_"
+    if not (descriptor.startswith(prefix) and descriptor.endswith(";")):
+        return None
+    tail = descriptor[len(prefix) :]
+    probe = _parse_function_type(f"Lpy2apk$fn$_r_{tail}")
+    if probe is None:
+        return None
+    return descriptor[1:-1], _VARIADIC_PARAMS, probe[2]
+
+
+def _variadic_fn_type(result: str) -> str:
+    zero = _function_type((), result)
+    return zero.replace("Lpy2apk$fn$_r_", "Lpy2apk$fn$var_r_", 1)
+
+
+def _variadic_ref_lambda(node: ast.Name, sig: _MethodSignature) -> ast.Lambda:
+    reg = sig.regular_count
+    names = sig.parameter_names[:reg] or tuple(f"$p{i}" for i in range(reg))
+    pos_count = sig.positional_count
+    pos_args = [ast.arg(n) for n in names[:pos_count]]
+    kwonly = [ast.arg(n) for n in names[pos_count:]]
+    pos_defaults: list[ast.expr] = [
+        sig.parameter_defaults[n]
+        for n in names[:pos_count]
+        if n in sig.parameter_defaults
+    ]
+    kw_defaults: list[ast.expr | None] = [
+        sig.parameter_defaults.get(n) for n in names[pos_count:]
+    ]
+    vararg = ast.arg(sig.vararg[0]) if sig.vararg is not None else None
+    kwarg = ast.arg(sig.kwarg[0]) if sig.kwarg is not None else None
+    call_args: list[ast.expr] = [ast.Name(n, ast.Load()) for n in names[:pos_count]]
+    if vararg is not None:
+        call_args.append(ast.Starred(ast.Name(vararg.arg, ast.Load()), ast.Load()))
+    call_kws: list[ast.keyword] = [
+        ast.keyword(n, ast.Name(n, ast.Load())) for n in names[pos_count:]
+    ]
+    if kwarg is not None:
+        call_kws.append(ast.keyword(None, ast.Name(kwarg.arg, ast.Load())))
+    lam = ast.Lambda(
+        ast.arguments(
+            [], pos_args, vararg, kwonly, kw_defaults, kwarg, pos_defaults
+        ),
+        ast.Call(ast.Name(node.id, ast.Load()), call_args, call_kws),
+    )
+    return ast.fix_missing_locations(ast.copy_location(lam, node))
+
+
+def _lambda_call_signature(
+    compiler: _CompilerBase, func: ast.Lambda, node: ast.Call
+) -> tuple[str, tuple[str, ...], str] | None:
+    if (
+        not node.keywords
+        and not _has_starred(node)
+        and func.args.kwarg is None
+    ):
+        arg_types = compiler._argument_types(node)
+        result = compiler._infer_lambda_result(func, arg_types)
+        return _parse_fn_type(_function_type(arg_types, result))
+    if (
+        func.args.vararg is not None
+        or func.args.kwarg is not None
+        or _has_starred(node)
+        or any(kw.arg is None for kw in node.keywords)
+    ):
+        result = compiler._infer_lambda_result(func, _VARIADIC_PARAMS)
+        return _parse_fn_type(_variadic_fn_type(result))
+    pos_count = len(func.args.posonlyargs) + len(func.args.args)
+    kw_count = len(func.args.kwonlyargs)
+    probe_sig = _lambda_method_signature(
+        func, (_OBJECT,) * (pos_count + kw_count), _OBJECT
+    )
+    bound = _bind_call(node, probe_sig)
+    if isinstance(bound, str):
+        raise compiler.error(node, _failure_message(bound))
+    arg_types = tuple(
+        compiler._type_of(slot) if isinstance(slot, ast.expr) else slot.descriptor
+        for slot in bound.regular
+    )
+    result = compiler._infer_lambda_result(func, arg_types)
+    return _parse_fn_type(_function_type(arg_types, result))
+
+
 def _function_value_signature(
     compiler: _CompilerBase, node: ast.Call
 ) -> tuple[str, tuple[str, ...], str] | None:
     """Return the function type of a called local, ``self`` field, or lambda."""
     func = node.func
     if isinstance(func, ast.Lambda):
-        if node.keywords or _has_starred(node):
-            return None
-        arg_types = compiler._argument_types(node)
-        result = compiler._infer_lambda_result(func, arg_types)
-        return _parse_function_type(_function_type(arg_types, result))
+        return _lambda_call_signature(compiler, func, node)
     if isinstance(func, ast.Name) and func.id in compiler.locals:
-        return _parse_function_type(compiler.locals[func.id][1])
+        return _parse_fn_type(compiler.locals[func.id][1])
     if (
         isinstance(func, ast.Attribute)
         and isinstance(func.value, ast.Name)
@@ -3061,8 +3284,161 @@ def _function_value_signature(
         and func.attr not in compiler.methods
     ):
         held = compiler._instance_field(compiler.class_internal, func.attr)
-        return _parse_function_type(held or "")
+        return _parse_fn_type(held or "")
     return None
+
+
+def _emit_expected_callable(
+    compiler: _CallsMixin, argument: ast.expr, wanted: str
+) -> bool:
+    function = _parse_fn_type(wanted)
+    if isinstance(argument, ast.Lambda) and function is not None:
+        _ = compiler._emit_function_lambda(argument, wanted)
+        return True
+    if (
+        function is not None
+        and _is_variadic_params(function[1])
+        and isinstance(argument, ast.Name)
+    ):
+        binding = compiler._function_ref_binding(argument.id, argument)
+        if binding is not None:
+            _ = compiler._emit_function_lambda(
+                _variadic_ref_lambda(argument, binding[2]), wanted
+            )
+            return True
+    if (
+        function is not None
+        and isinstance(argument, ast.Attribute)
+        and compiler._is_method_reference(argument)
+    ):
+        bound = compiler._method_reference_lambda(argument, function[1], function[2])
+        _ = compiler._emit_function_lambda(bound, wanted)
+        return True
+    if isinstance(argument, ast.Lambda) or compiler._is_method_reference(argument):
+        compiler._emit_listener(argument, wanted)
+        return True
+    return False
+
+
+def _assigned_rhs(stmt: ast.AST, name: str) -> ast.expr | None:
+    if (
+        isinstance(stmt, ast.AnnAssign)
+        and isinstance(stmt.target, ast.Name)
+        and stmt.target.id == name
+    ):
+        return stmt.value
+    if isinstance(stmt, ast.Assign) and any(
+        isinstance(target, ast.Name) and target.id == name for target in stmt.targets
+    ):
+        return stmt.value
+    return None
+
+
+def _single_local_assignment(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str
+) -> ast.expr | None:
+    found: ast.expr | None = None
+    for stmt in ast.walk(fn):
+        rhs = _assigned_rhs(stmt, name)
+        if rhs is None:
+            continue
+        if found is not None:
+            return None
+        found = rhs
+    return found
+
+
+def _lambda_method_signature(
+    lam: ast.Lambda, params: tuple[str, ...], result: str
+) -> _MethodSignature:
+    pos_args = list(lam.args.posonlyargs) + list(lam.args.args)
+    kwonly = list(lam.args.kwonlyargs)
+    names = tuple(a.arg for a in (*pos_args, *kwonly))
+    min_pos = len(pos_args) - len(lam.args.defaults)
+    defaults: dict[str, ast.Constant] = {}
+    for idx, expr in enumerate(lam.args.defaults, start=min_pos):
+        if isinstance(expr, ast.Constant):
+            defaults[pos_args[idx].arg] = expr
+    for param, expr in zip(kwonly, lam.args.kw_defaults, strict=True):
+        if isinstance(expr, ast.Constant):
+            defaults[param.arg] = expr
+    return _MethodSignature(
+        parameters=params,
+        result=result,
+        parameter_names=names,
+        parameter_defaults=defaults,
+        posonly_count=len(lam.args.posonlyargs),
+        kwonly_count=len(kwonly),
+    )
+
+
+def _known_callable_signature(
+    compiler: _CompilerBase,
+    func: ast.expr,
+    params: tuple[str, ...],
+    result: str,
+) -> _MethodSignature | None:
+    if isinstance(func, ast.Lambda):
+        return _lambda_method_signature(func, params, result)
+    if not isinstance(func, ast.Name) or compiler._current_function is None:
+        return None
+    rhs = _single_local_assignment(compiler._current_function, func.id)
+    if isinstance(rhs, ast.Lambda):
+        total = (
+            len(rhs.args.posonlyargs)
+            + len(rhs.args.args)
+            + len(rhs.args.kwonlyargs)
+        )
+        if total == len(params):
+            return _lambda_method_signature(rhs, params, result)
+        return None
+    if isinstance(rhs, ast.Name):
+        binding = compiler._function_ref_binding(rhs.id, func)
+        if binding is None:
+            return None
+        sig = binding[2]
+        if len(sig.parameters) != len(params):
+            return None
+        return _MethodSignature(
+            parameters=params,
+            result=result,
+            parameter_names=sig.parameter_names,
+            parameter_defaults=sig.parameter_defaults,
+            posonly_count=sig.posonly_count,
+            kwonly_count=sig.kwonly_count,
+            default_fields=sig.default_fields,
+        )
+    return None
+
+
+def _dispatch_keyword_callable(
+    compiler: _CompilerBase,
+    node: ast.Call,
+    internal: str,
+    params: tuple[str, ...],
+    result: str,
+    *,
+    emit: bool,
+) -> str:
+    sig = _known_callable_signature(compiler, node.func, params, result)
+    if sig is None:
+        raise compiler.error(node, "keyword arguments are unsupported")
+    problem = _keyword_problem(node, allow_unpack=False)
+    if problem is not None:
+        raise compiler.error(node, problem)
+    bound = _bind_call(node, sig)
+    if isinstance(bound, str):
+        msg = (
+            "keyword arguments are unsupported"
+            if bound == "nameless"
+            else _failure_message(bound)
+        )
+        raise compiler.error(node, msg)
+    if emit:
+        return _emit_local_function_call(
+            compiler, node, (internal, params, result), signature=sig
+        )
+    return result
 
 
 def _dispatch_named_call(
@@ -3071,19 +3447,49 @@ def _dispatch_named_call(
     found = _function_value_signature(compiler, node)
     if found is None:
         return None
+    internal, params, result = found
+    if _is_variadic_params(params):
+        return (
+            _emit_variadic_function_call(compiler, node, internal, result)
+            if emit
+            else result
+        )
     if node.keywords:
-        raise compiler.error(node, "keyword arguments are unsupported")
+        return _dispatch_keyword_callable(
+            compiler, node, internal, params, result, emit=emit
+        )
     if _has_starred(node):
-        raise compiler.error(node, "starred arguments are unsupported on function values")
-    if emit:
-        return _emit_local_function_call(compiler, node, found)
-    return found[2]
+        raise compiler.error(
+            node, "starred arguments are unsupported on function values"
+        )
+    return _emit_local_function_call(compiler, node, found) if emit else result
+
+
+def _emit_variadic_function_call(
+    compiler: _CompilerBase, node: ast.Call, internal: str, result: str
+) -> str:
+    if isinstance(node.func, ast.Lambda):
+        _ = compiler._emit_function_lambda(node.func, _variadic_fn_type(result))
+    else:
+        _ = compiler._expression(node.func)
+    _emit_varargs(cast("_CallsMixin", compiler), _OBJECT, tuple(node.args), {})
+    if node.keywords:
+        pairs = tuple((kw.arg, kw.value) for kw in node.keywords)
+        _emit_kwargs(cast("_CallsMixin", compiler), _OBJECT, pairs, {})
+    else:
+        compiler._instruction("aconst_null")
+    compiler._instruction(
+        f"invokevirtual {internal}/call([{_OBJECT}Ljava/util/LinkedHashMap;){result}"
+    )
+    return result
 
 
 def _emit_local_function_call(
     compiler: _CompilerBase,
     node: ast.Call,
     fn: tuple[str, tuple[str, ...], str],
+    *,
+    signature: _MethodSignature | None = None,
 ) -> str:
     internal, params, result = fn
     if isinstance(node.func, ast.Lambda):
@@ -3092,6 +3498,9 @@ def _emit_local_function_call(
         )
     else:
         _ = compiler._expression(node.func)
-    compiler._emit_arguments(node, params)
+    if signature is not None:
+        _emit_call_arguments(cast("_CallsMixin", compiler), node, signature)
+    else:
+        compiler._emit_arguments(node, params)
     compiler._instruction(f"invokevirtual {internal}/call({''.join(params)}){result}")
     return result

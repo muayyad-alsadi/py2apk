@@ -87,6 +87,13 @@ _FORMAT_VALUE_SIG = (
     "invokestatic py2apk/format_value"
     "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/String;"
 )
+_PERCENT_FORMAT_SIG = (
+    "invokestatic py2apk/percent_format"
+    "(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/String;"
+)
+_BYTES_PERCENT_FORMAT_SIG = (
+    "invokestatic py2apk/bytes_percent_format([BLjava/lang/Object;)[B"
+)
 _PERCENT_CODES = {"s": 115, "r": 114, "a": 97}
 _PERCENT_INT_CONVERSIONS = frozenset("diuoxX")
 
@@ -480,8 +487,11 @@ class _ExprMixin(_CompilerBase):
             if left == _STRING:
                 return _emit_percent_format(self, node)
             if left == "[B":
-                raise self.error(node, "bytes percent formatting is not supported")
+                return _emit_bytes_percent_format(self, node)
         right = self._operand_type(node.right)
+        dunder = self._bitor_dunder(node, left, right)
+        if dunder is not None:
+            return self._expression(dunder)
         if _OBJECT in {left, right} and type(node.op) in _UNTYPED_OPERATORS:
             self._emit_as(node.left, _OBJECT)
             self._emit_as(node.right, _OBJECT)
@@ -501,6 +511,13 @@ class _ExprMixin(_CompilerBase):
             )
             return _STRING
         return self._arithmetic(node, self._numeric_kind(node, node.op, left, right))
+
+    def _bitor_dunder(
+        self, node: ast.BinOp, left: str, right: str
+    ) -> ast.Call | None:
+        if not isinstance(node.op, ast.BitOr) or "null" in {left, right}:
+            return None
+        return self._dunder_call(node.left, "__or__", [node.right])
 
     def _operand_type(self, node: ast.expr) -> str:
         """Return the type of an operand. An empty list has no item type."""
@@ -669,11 +686,18 @@ class _ExprMixin(_CompilerBase):
         left = self._operand_type(node.left)
         if isinstance(node.op, ast.Mod):
             if left == _STRING:
-                _ = _validate_percent_format(self, node)
+                if _needs_runtime_percent_format(self, node):
+                    _validate_runtime_percent_template(self, node)
+                else:
+                    _ = _validate_percent_format(self, node)
                 return _STRING
             if left == "[B":
-                raise self.error(node, "bytes percent formatting is not supported")
+                _validate_bytes_percent_template(self, node)
+                return "[B"
         right = self._operand_type(node.right)
+        dunder = self._bitor_dunder(node, left, right)
+        if dunder is not None:
+            return self._type_of(dunder)
         if _OBJECT in {left, right} and type(node.op) in _UNTYPED_OPERATORS:
             return _OBJECT
         made = self._container_binop(node, left, right, emit=False)
@@ -1249,7 +1273,57 @@ def _percent_pattern_text(parts: list[PercentPart], patterns: list[str]) -> str:
     )
 
 
+def _needs_runtime_percent_format(compiler: _ExprMixin, node: ast.BinOp) -> bool:
+    if not (isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)):
+        return True
+    if not isinstance(node.right, ast.Tuple):
+        right_desc = compiler._type_of(node.right)
+        if _is_tuple(right_desc) or right_desc == _OBJECT:
+            return True
+    return False
+
+
+def _validate_runtime_percent_template(compiler: _ExprMixin, node: ast.BinOp) -> None:
+    if not (isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)):
+        return
+    try:
+        _ = _parse_percent_template(node.left.value, allow_extended=True)
+    except ValueError as exc:
+        raise compiler.error(node.left, str(exc)) from exc
+
+
+def _emit_runtime_percent_format(compiler: _ExprMixin, node: ast.BinOp) -> str:
+    _ = compiler._expression(node.left)
+    compiler._emit_as(node.right, _OBJECT)
+    compiler._instruction(_PERCENT_FORMAT_SIG)
+    return _STRING
+
+
+def _validate_bytes_percent_template(compiler: _ExprMixin, node: ast.BinOp) -> None:
+    if not (isinstance(node.left, ast.Constant) and isinstance(node.left.value, bytes)):
+        return
+    try:
+        _ = _parse_percent_template(
+            node.left.value.decode("latin-1"),
+            allow_extended=True,
+            bytes_mode=True,
+        )
+    except ValueError as exc:
+        raise compiler.error(node.left, str(exc)) from exc
+
+
+def _emit_bytes_percent_format(compiler: _ExprMixin, node: ast.BinOp) -> str:
+    _validate_bytes_percent_template(compiler, node)
+    _ = compiler._expression(node.left)
+    compiler._emit_as(node.right, _OBJECT)
+    compiler._instruction(_BYTES_PERCENT_FORMAT_SIG)
+    return "[B"
+
+
 def _emit_percent_format(compiler: _ExprMixin, node: ast.BinOp) -> str:
+    if _needs_runtime_percent_format(compiler, node):
+        _validate_runtime_percent_template(compiler, node)
+        return _emit_runtime_percent_format(compiler, node)
     parts, bound = _validate_percent_format(compiler, node)
     if not bound:
         literal = "".join(part.literal for part in parts if part.literal is not None)

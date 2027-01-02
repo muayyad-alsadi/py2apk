@@ -17,6 +17,7 @@ from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _STRING,
     JasminCompilerError,
+    LocalType,
     _descriptor,
     _internal_name,
     _jvm_descriptor,
@@ -121,42 +122,45 @@ class _PlacesMixin(_CompilerBase):
             return
         self._instruction("aload_0")
 
-    def _property_setter(self, target: ast.Attribute) -> _MethodSignature | None:
-        """Return the setter signature if ``target`` names a ``@property``."""
+    def _local_mro(self, start: str) -> list[LocalType]:
+        seen: set[str] = set()
+        chain: list[LocalType] = []
+        owner = start
+        while owner and owner not in seen:
+            seen.add(owner)
+            local = self.project.get(owner)
+            if local is None:
+                break
+            chain.append(local)
+            owner = local.base or ""
+        return chain
+
+    def _property_member(
+        self, target: ast.Attribute, kind: str
+    ) -> _MethodSignature | None:
         value = target.value
         if isinstance(value, ast.Name) and value.id not in self.locals:
             return None
         if not isinstance(value, ast.Name) and self._is_type_reference(value):
             return None
-        start = self._owner_of(self._type_of(value))
-        seen: set[str] = set()
-        owner = start
-        is_prop = False
-        while owner and owner not in seen:
-            seen.add(owner)
-            local = self.project.get(owner)
-            if local is None:
-                break
-            if target.attr in local.properties:
-                is_prop = True
-                break
-            owner = local.base or ""
-        if not is_prop:
+        chain = self._local_mro(self._owner_of(self._type_of(value)))
+        if not any(target.attr in local.properties for local in chain):
             return None
-        seen.clear()
-        owner = start
-        setter_name = f"$set${target.attr}"
-        while owner and owner not in seen:
-            seen.add(owner)
-            local = self.project.get(owner)
-            if local is None:
-                break
-            if target.attr in local.setters:
-                method = local.methods.get(setter_name)
-                if method is not None:
-                    return method
-            owner = local.base or ""
-        raise self.error(target, f"property {target.attr!r} has no setter")
+        prefix = "$set$" if kind == "setter" else "$del$"
+        method_name = f"{prefix}{target.attr}"
+        for local in chain:
+            members = local.setters if kind == "setter" else local.deleters
+            if target.attr in members and method_name in local.methods:
+                return local.methods[method_name]
+        raise self.error(target, f"property {target.attr!r} has no {kind}")
+
+    def _property_setter(self, target: ast.Attribute) -> _MethodSignature | None:
+        """Return the setter signature if ``target`` names a ``@property``."""
+        return self._property_member(target, "setter")
+
+    def _property_deleter(self, target: ast.Attribute) -> _MethodSignature | None:
+        """Return the deleter signature if ``target`` names a ``@property``."""
+        return self._property_member(target, "deleter")
 
     def _property_access(
         self, target: ast.Attribute

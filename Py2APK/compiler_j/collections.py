@@ -89,6 +89,64 @@ _READONLY_LIST_BUILTINS = frozenset(
 
 _JAVA_ITEMS = (_HASH_SET, "Ljava/util/Set;", "Ljava/util/Collection;")
 """The types of a set, ``d.keys()``, and ``d.values()``."""
+_BOXED_INT = "Ljava/lang/Integer;"
+_SLICE = "Lpy2apk/Slice;"
+_SLICE_OWNER = "py2apk/Slice"
+_SLICE_BOUND_TYPES = frozenset({"I", _BOXED_INT})
+
+
+def _is_sliceable_sequence(descriptor: str) -> bool:
+    return (
+        descriptor == _STRING
+        or descriptor.startswith("[")
+        or _list_element(descriptor) is not None
+    )
+
+
+def _slice_name_set(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, body: list[ast.stmt]
+) -> set[str]:
+    names: set[str] = set()
+    for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+        if isinstance(arg.annotation, ast.Name) and arg.annotation.id == "slice":
+            names.add(arg.arg)
+    for stmt in ast.walk(ast.Module(body=body, type_ignores=[])):
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and isinstance(stmt.annotation, ast.Name)
+            and stmt.annotation.id == "slice"
+        ):
+            names.add(stmt.target.id)
+        elif (
+            isinstance(stmt, ast.Assign)
+            and isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Name)
+            and stmt.value.func.id == "slice"
+        ):
+            names.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
+    return names
+
+
+def _runtime_slice_targets(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, body: list[ast.stmt]
+) -> set[str]:
+    slice_names = _slice_name_set(node, body)
+    if not slice_names:
+        return set()
+    found: set[str] = set()
+    for stmt in ast.walk(ast.Module(body=body, type_ignores=[])):
+        if not isinstance(stmt, ast.Assign):
+            continue
+        for target in stmt.targets:
+            if (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and isinstance(target.slice, ast.Name)
+                and target.slice.id in slice_names
+            ):
+                found.add(target.value.id)
+    return found
 
 
 def _sortable_collection_element(descriptor: str) -> str | None:
@@ -102,15 +160,23 @@ def _sortable_collection_element(descriptor: str) -> str | None:
     return None
 
 
+def _optional_step(bounds: ast.Slice) -> ast.expr | None:
+    if bounds.step is None or _is_none(bounds.step):
+        return None
+    return bounds.step
+
+
 def _slice_step_is_one(bounds: ast.Slice) -> bool:
-    if bounds.step is None:
+    step = _optional_step(bounds)
+    if step is None:
         return True
-    return _literal_int(bounds.step) == 1
+    return _literal_int(step) == 1
 
 
 class _CollectionsMixin(_CompilerBase):
     EXPR_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Subscript: "_subscript_load",
+        ast.Slice: "_slice_literal",
         ast.List: "_list_literal",
         ast.Tuple: "_tuple_literal",
         ast.Dict: "_dict_literal",
@@ -118,6 +184,7 @@ class _CollectionsMixin(_CompilerBase):
     }
     TYPE_HANDLERS: ClassVar[dict[type[Any], str]] = {
         ast.Subscript: "_type_of_subscript",
+        ast.Slice: "_type_of_slice",
         ast.List: "_type_of_list",
         ast.Tuple: "_type_of_tuple",
         ast.Dict: "_type_of_dict",
@@ -151,9 +218,53 @@ class _CollectionsMixin(_CompilerBase):
     def _type_of_set(self, node: ast.Set) -> str:
         return _set_type(self._element_type(node))
 
-    def _subscript_load(self, node: ast.Subscript) -> str:
+    def _type_of_slice(self, node: ast.Slice) -> str:
+        _ = node
+        return _SLICE
+
+    def _emit_slice_field_arg(self, bound: ast.expr | None) -> None:
+        if bound is None or _is_none(bound):
+            self._instruction("aconst_null")
+            return
+        actual = self._expression(bound)
+        if actual == "null" or actual == _BOXED_INT:
+            return
+        if actual in {"I", "Z"}:
+            self._instruction("invokestatic java/lang/Integer/valueOf(I)Ljava/lang/Integer;")
+            return
+        raise self.error(bound, "slice bound must be int or None")
+
+    def _slice_literal(self, node: ast.Slice) -> str:
+        self._instruction(f"new {_SLICE_OWNER}")
+        self._instruction("dup")
+        self._emit_slice_field_arg(node.lower)
+        self._emit_slice_field_arg(node.upper)
+        self._emit_slice_field_arg(node.step)
+        self._instruction(
+            f"invokespecial {_SLICE_OWNER}/<init>({_BOXED_INT}{_BOXED_INT}{_BOXED_INT})V"
+        )
+        return _SLICE
+
+    def _is_runtime_slice(self, node: ast.expr) -> bool:
+        return not isinstance(node, ast.Slice) and self._type_of(node) == _SLICE
+
+    def _slice_subscript_load(self, node: ast.Subscript) -> str | None:
         if isinstance(node.slice, ast.Slice):
+            if not _is_sliceable_sequence(self._type_of(node.value)):
+                call = self._dunder_call(node.value, "__getitem__", [node.slice])
+                if call is not None:
+                    return self._expression(call)
             return self._subscript_slice_load(node)
+        if self._is_runtime_slice(node.slice) and _is_sliceable_sequence(
+            self._type_of(node.value)
+        ):
+            return self._subscript_slice_load(node)
+        return None
+
+    def _subscript_load(self, node: ast.Subscript) -> str:
+        sliced = self._slice_subscript_load(node)
+        if sliced is not None:
+            return sliced
         special = self._special_item(node)
         if special is not None:
             return special
@@ -203,9 +314,22 @@ class _CollectionsMixin(_CompilerBase):
                 "inner lists are stored as fixed arrays and would copy instead of aliasing",
             )
 
-    def _subscript_store(self, target: ast.Subscript, value: ast.expr) -> None:
+    def _slice_subscript_store(self, target: ast.Subscript, value: ast.expr) -> bool:
+        is_lit = isinstance(target.slice, ast.Slice)
+        if not is_lit and not self._is_runtime_slice(target.slice):
+            return False
+        if not _is_sliceable_sequence(
+            self._type_of(target.value)
+        ) and self._dict_store(target, value):
+            return True
         if isinstance(target.slice, ast.Slice):
             self._slice_store(target, target.slice, value)
+        else:
+            self._runtime_slice_store(target, value)
+        return True
+
+    def _subscript_store(self, target: ast.Subscript, value: ast.expr) -> None:
+        if self._slice_subscript_store(target, value):
             return
         self._reject_grown_subscript_store(target, value)
         if self._dict_store(target, value):
@@ -237,9 +361,7 @@ class _CollectionsMixin(_CompilerBase):
         )
         self._instruction("pop")
 
-    def _validate_slice_target(
-        self, target: ast.Subscript, bounds: ast.Slice
-    ) -> str:
+    def _validate_slice_list_target(self, target: ast.Subscript) -> str:
         sequence = self._type_of(target.value)
         if sequence == "[B":
             raise self.error(target, "a slice is only supported as a for iterable")
@@ -250,42 +372,114 @@ class _CollectionsMixin(_CompilerBase):
         element = _list_element(sequence)
         if element is None:
             raise self.error(target, "slice assignment needs a list")
-        if bounds.lower is not None and self._type_of(bounds.lower) != "I":
-            raise self.error(bounds.lower, "slice bound must be int")
-        if bounds.upper is not None and self._type_of(bounds.upper) != "I":
-            raise self.error(bounds.upper, "slice bound must be int")
-        if bounds.step is not None and self._type_of(bounds.step) != "I":
-            raise self.error(bounds.step, "slice bound must be int")
         return element
 
+    def _validate_slice_target(
+        self, target: ast.Subscript, bounds: ast.Slice
+    ) -> str:
+        element = self._validate_slice_list_target(target)
+        self._validate_slice_bound(bounds.lower)
+        self._validate_slice_bound(bounds.upper)
+        self._validate_slice_bound(bounds.step)
+        return element
+
+    def _validate_slice_bound(self, bound: ast.expr | None) -> None:
+        if bound is None or _is_none(bound):
+            return
+        if self._type_of(bound) not in _SLICE_BOUND_TYPES:
+            raise self.error(bound, "slice bound must be int")
+
+    def _emit_optional_int_branch(
+        self,
+        label: str,
+        non_null_tail: tuple[str, ...],
+        null_body: tuple[str, ...],
+    ) -> None:
+        is_null = self._label(f"{label}null")
+        done = self._label(f"{label}done")
+        for op in (
+            "dup",
+            f"ifnull {is_null}",
+            "invokevirtual java/lang/Integer/intValue()I",
+            *non_null_tail,
+            f"goto {done}",
+        ):
+            self._instruction(op)
+        self._instruction(f"{is_null}:", indented=False)
+        for op in ("pop", *null_body):
+            self._instruction(op)
+        self._instruction(f"{done}:", indented=False)
+
+    def _emit_slice_bound_pair(self, bound: ast.expr | None) -> None:
+        if bound is None or _is_none(bound):
+            self._instruction("iconst_0")
+            self._instruction("iconst_0")
+            return
+        if self._expression(bound) != _BOXED_INT:
+            self._instruction("iconst_1")
+            return
+        self._emit_optional_int_branch("slice", ("iconst_1",), ("iconst_0", "iconst_0"))
+
+    def _emit_slice_step_value(self, step: ast.expr) -> None:
+        if self._expression(step) != _BOXED_INT:
+            return
+        self._emit_optional_int_branch("step", (), ("iconst_1",))
+
     def _emit_slice_bounds(self, bounds: ast.Slice) -> None:
-        if bounds.lower is None:
-            self._instruction("iconst_0")
-            self._instruction("iconst_0")
+        self._emit_slice_bound_pair(bounds.lower)
+        self._emit_slice_bound_pair(bounds.upper)
+
+    def _validate_slice_rhs(self, value: ast.expr, element: str) -> None:
+        if _is_empty_container(value):
+            return
+        rhs_type = self._type_of(value)
+        rhs_element = self._sequence_element(rhs_type)
+        if rhs_element is None or rhs_type in {"[B", _STRING}:
+            raise self.error(value, "slice assignment needs a list")
+        if rhs_element != element and not self._compatible(rhs_element, element):
+            raise self.error(
+                value, f"element type {rhs_element} does not match {element}"
+            )
+
+    def _emit_runtime_slice_args(self, slice_expr: ast.expr) -> None:
+        """Push start, has_start, stop, has_stop, step from a runtime Slice."""
+        _ = self._expression(slice_expr)
+        held = self._hold_temp(_SLICE)
+        for field in ("start", "stop"):
+            self._load_local(held)
+            self._instruction(f"getfield {_SLICE_OWNER}/{field} {_BOXED_INT}")
+            self._emit_optional_int_branch(
+                "slice", ("iconst_1",), ("iconst_0", "iconst_0")
+            )
+        self._load_local(held)
+        self._instruction(f"getfield {_SLICE_OWNER}/step {_BOXED_INT}")
+        self._emit_optional_int_branch("step", (), ("iconst_1",))
+
+    def _runtime_slice_store(self, target: ast.Subscript, value: ast.expr) -> None:
+        element = self._validate_slice_list_target(target)
+        self._validate_slice_rhs(value, element)
+        rhs_slot = self.next_local
+        self.next_local += 1
+        if _is_empty_container(value) or _list_element(self._type_of(value)) is not None:
+            self._emit_as(value, _grown_list(element))
         else:
-            _ = self._expression(bounds.lower)
-            self._instruction("iconst_1")
-        if bounds.upper is None:
-            self._instruction("iconst_0")
-            self._instruction("iconst_0")
-        else:
-            _ = self._expression(bounds.upper)
-            self._instruction("iconst_1")
+            _ = self._expression(_listed(value))
+        self._instruction(f"astore {rhs_slot}")
+        _ = self._expression(target.value)
+        self._emit_runtime_slice_args(target.slice)
+        self._instruction(f"aload {rhs_slot}")
+        self._instruction(
+            "invokestatic py2apk/list_slice_assign_step"
+            "(Ljava/util/ArrayList;IIIIILjava/util/Collection;)V"
+        )
 
     def _slice_store(
         self, target: ast.Subscript, bounds: ast.Slice, value: ast.expr
     ) -> None:
         element = self._validate_slice_target(target, bounds)
-        if not _is_empty_container(value):
-            rhs_type = self._type_of(value)
-            rhs_element = self._sequence_element(rhs_type)
-            if rhs_element is None or rhs_type in {"[B", _STRING}:
-                raise self.error(value, "slice assignment needs a list")
-            if rhs_element != element and not self._compatible(rhs_element, element):
-                raise self.error(
-                    value, f"element type {rhs_element} does not match {element}"
-                )
-        if bounds.step is None and _is_empty_container(value):
+        self._validate_slice_rhs(value, element)
+        step = _optional_step(bounds)
+        if step is None and _is_empty_container(value):
             _ = self._expression(target.value)
             self._emit_slice_bounds(bounds)
             self._emit_as(value, _grown_list(element))
@@ -303,8 +497,8 @@ class _CollectionsMixin(_CompilerBase):
         self._instruction(f"astore {rhs_slot}")
         _ = self._expression(target.value)
         self._emit_slice_bounds(bounds)
-        if bounds.step is not None:
-            _ = self._expression(bounds.step)
+        if step is not None:
+            self._emit_slice_step_value(step)
             self._instruction(f"aload {rhs_slot}")
             self._instruction(
                 "invokestatic py2apk/list_slice_assign_step"
@@ -318,19 +512,33 @@ class _CollectionsMixin(_CompilerBase):
         )
 
     def _slice_delete(self, target: ast.Subscript, bounds: ast.Slice) -> None:
+        if not _is_sliceable_sequence(self._type_of(target.value)):
+            call = self._dunder_call(target.value, "__delitem__", [bounds])
+            if call is not None:
+                self._statement(ast.copy_location(ast.Expr(call), target))
+                return
         _ = self._validate_slice_target(target, bounds)
         _ = self._expression(target.value)
         self._emit_slice_bounds(bounds)
-        if bounds.step is None:
+        step = _optional_step(bounds)
+        if step is None:
             self._instruction("iconst_1")
         else:
-            _ = self._expression(bounds.step)
+            self._emit_slice_step_value(step)
         self._instruction(
             "invokestatic py2apk/list_slice_delete_step(Ljava/util/ArrayList;IIIII)V"
         )
 
     def _type_of_subscript(self, node: ast.Subscript) -> str:
         if isinstance(node.slice, ast.Slice):
+            if not _is_sliceable_sequence(self._type_of(node.value)):
+                call = self._dunder_call(node.value, "__getitem__", [node.slice])
+                if call is not None:
+                    return self._type_of(call)
+            return self._type_of_subscript_slice(node)
+        if self._is_runtime_slice(node.slice) and _is_sliceable_sequence(
+            self._type_of(node.value)
+        ):
             return self._type_of_subscript_slice(node)
         special = self._special_item_type(node)
         if special is not None:
@@ -362,14 +570,15 @@ class _CollectionsMixin(_CompilerBase):
 
     def _type_of_tuple_slice(self, bounds: ast.expr, sequence: str) -> str:
         """Return the type of a slice of a tuple with items of different types."""
-        parts = (
-            (bounds.lower, bounds.upper, bounds.step)
-            if isinstance(bounds, ast.Slice)
-            else ()
-        )
-        found = [None if part is None else _literal_int(part) for part in parts]
+        if not isinstance(bounds, ast.Slice):
+            return _tuple_of(_OBJECT)
+        parts = (bounds.lower, bounds.upper, bounds.step)
+        found = [
+            None if part is None or _is_none(part) else _literal_int(part)
+            for part in parts
+        ]
         if any(
-            number is None and part is not None
+            number is None and part is not None and not _is_none(part)
             for part, number in zip(parts, found, strict=True)
         ):
             return _tuple_of(_OBJECT)
@@ -378,8 +587,6 @@ class _CollectionsMixin(_CompilerBase):
 
     def _subscript_slice_load(self, node: ast.Subscript) -> str:
         bounds = node.slice
-        if not isinstance(bounds, ast.Slice):
-            raise self.error(node, "subscript needs an array, a list, or a string")
         descriptor = self._type_of_subscript_slice(node)
         produced = self._expression(node.value)
         if _list_element(produced) is not None:
@@ -390,11 +597,17 @@ class _CollectionsMixin(_CompilerBase):
             node, produced, bounds
         )
         if descriptor == _STRING:
-            return self._emit_string_slice(node, bounds, sequence, start, stop, step)
+            if isinstance(bounds, ast.Slice):
+                return self._emit_string_slice(node, bounds, sequence, start, stop, step)
+            self._emit_string_gather(node, sequence, start, stop, step)
+            return _STRING
         if descriptor.startswith("["):
-            return self._emit_array_slice(
-                node, bounds, descriptor, sequence, start, stop, step
-            )
+            if isinstance(bounds, ast.Slice):
+                return self._emit_array_slice(
+                    node, bounds, descriptor, sequence, start, stop, step
+                )
+            self._emit_array_gather(node, descriptor, sequence, start, stop, step)
+            return descriptor
         return self._emit_list_slice(node, descriptor, sequence, start, stop, step)
 
     def _emit_string_slice(
@@ -942,6 +1155,7 @@ class _CollectionsMixin(_CompilerBase):
         lists = facts.lists
         body = node.body if statements is None else statements
         grown = lists.growing(partial(self._accepts_list_array, lists))
+        grown = grown | _runtime_slice_targets(node, body)
         tuples = tuple_locals(node, body, self.tree)
         self.mutable_lists = {
             name

@@ -25,6 +25,7 @@ from Py2APK.compiler_j.types import (
     _ARRAY_LIST_OWNER,
     _ARRAY_LOAD,
     _ARRAY_STORE,
+    _ASYNCIO_QUEUE,
     _BOX_METHODS,
     _BUILTIN_TYPES,
     _EXIT_ARG,
@@ -48,7 +49,9 @@ from Py2APK.compiler_j.types import (
     _float_text,
     _function_type,
     _internal_name,
+    _is_asyncio_queue_ref,
     _is_function_type,
+    _is_none,
     _list_element,
     _literal_int,
     _MethodSignature,
@@ -910,6 +913,11 @@ class _CompilerCore:
                 raise self.error(node, "type accepts one type argument")
             _ = self._annotation(node.slice)
             return _descriptor("java/lang/Class")
+        if _is_asyncio_queue_ref(node.value, self.imports):
+            if isinstance(node.slice, ast.Tuple):
+                raise self.error(node, "Queue accepts one type argument")
+            _ = self._annotation(node.slice)
+            return _descriptor(_ASYNCIO_QUEUE)
         special = self._named_async_annotation(node)
         if special is not None:
             return special
@@ -929,7 +937,11 @@ class _CompilerCore:
         if parts is None:
             return None
         parameters, result = parts
-        decoded = tuple(self._annotation(item) for item in parameters)
+        decoded = (
+            ("...",)
+            if parameters is None
+            else tuple(self._annotation(item) for item in parameters)
+        )
         return _function_type(decoded, self._annotation(result))
 
     def _java_class(self, internal: str) -> bool:
@@ -1039,7 +1051,7 @@ class _CompilerCore:
 
     def _emit_slice_step(self, bounds: ast.Slice | None, _node: ast.AST) -> None:
         step = None if bounds is None else bounds.step
-        if step is None:
+        if step is None or _is_none(step):
             self._emit_int(1)
             return
         literal = _literal_int(step)
@@ -1048,7 +1060,23 @@ class _CompilerCore:
                 raise self.error(step, "slice step cannot be zero")
             self._emit_int(literal)
             return
-        self._emit_int_expr(step)
+        if self._type_of(step) == "Ljava/lang/Integer;":
+            is_null = self._label("stepnull")
+            done = self._label("stepval")
+            _ = self._expression(step)
+            for op in (
+                "dup",
+                f"ifnull {is_null}",
+                "invokevirtual java/lang/Integer/intValue()I",
+                f"goto {done}",
+            ):
+                self._instruction(op)
+            self._instruction(f"{is_null}:", indented=False)
+            self._instruction("pop")
+            self._emit_int(1)
+            self._instruction(f"{done}:", indented=False)
+        else:
+            self._emit_int_expr(step)
         ok = self._label("stepok")
         self._instruction("dup")
         self._instruction(f"ifne {ok}")
@@ -1101,14 +1129,35 @@ class _CompilerCore:
         length: str,
         step: str,
     ) -> None:
-        self._load_local(length)
-        if bound is None:
-            self._emit_int(0)
-        else:
-            self._emit_int_expr(bound)
-        self._load_local(step)
-        self._emit_int(0 if bound is None else 1)
         name = "slice_start" if is_start else "slice_stop"
+        self._load_local(length)
+        if bound is None or _is_none(bound):
+            self._emit_int(0)
+            self._load_local(step)
+            self._emit_int(0)
+            self._instruction(f"invokestatic py2apk/{name}(IIII)I")
+            return
+        if self._type_of(bound) == "Ljava/lang/Integer;":
+            is_null = self._label("slicenull")
+            done = self._label("slicedone")
+            _ = self._expression(bound)
+            self._instruction("dup")
+            self._instruction(f"ifnull {is_null}")
+            self._instruction("invokevirtual java/lang/Integer/intValue()I")
+            self._load_local(step)
+            self._emit_int(1)
+            self._instruction(f"goto {done}")
+            self._instruction(f"{is_null}:", indented=False)
+            self._instruction("pop")
+            self._emit_int(0)
+            self._load_local(step)
+            self._emit_int(0)
+            self._instruction(f"{done}:", indented=False)
+            self._instruction(f"invokestatic py2apk/{name}(IIII)I")
+            return
+        self._emit_int_expr(bound)
+        self._load_local(step)
+        self._emit_int(1)
         self._instruction(f"invokestatic py2apk/{name}(IIII)I")
 
     def _emit_sequence_length(self, sequence: str, descriptor: str) -> None:
@@ -1155,7 +1204,7 @@ class _CompilerCore:
         self._instruction(f"invokestatic java/lang/String/valueOf(C){_STRING}")
 
     def _bind_slice_locals(
-        self, origin: ast.AST, descriptor: str, bounds: ast.Slice
+        self, origin: ast.AST, descriptor: str, bounds: ast.expr
     ) -> tuple[str, str, str, str, str]:
         """Keep the sequence, then length, step, start, and stop."""
         sequence = self._cursor_name("seq")
@@ -1166,6 +1215,18 @@ class _CompilerCore:
         self._keep(sequence, descriptor, origin)
         self._emit_sequence_length(sequence, descriptor)
         self._keep(length, "I", origin)
+        if not isinstance(bounds, ast.Slice):
+            bounds_arr = self._cursor_name("sidx")
+            _ = self._expression(bounds)
+            self._load_local(length)
+            self._instruction("invokevirtual py2apk/Slice/indices(I)[I")
+            self._keep(bounds_arr, "[I", origin)
+            for idx, target in enumerate((start, stop, step)):
+                self._load_local(bounds_arr)
+                self._emit_int(idx)
+                self._instruction("iaload")
+                self._keep(target, "I", origin)
+            return sequence, length, step, start, stop
         self._emit_slice_step(bounds, origin)
         self._keep(step, "I", origin)
         self._reject_zero_step(bounds, step, origin)
@@ -1311,6 +1372,20 @@ class _CompilerCore:
 
     def _slice_delete(self, target: ast.Subscript, bounds: ast.Slice) -> None:
         raise NotImplementedError((target, bounds))
+
+    def _load_static_field(self, owner: str, name: str, descriptor: str) -> str:
+        raise NotImplementedError((owner, name, descriptor))
+
+    def _constant_owner(self, node: ast.Attribute) -> tuple[str, str] | None:
+        raise NotImplementedError(node)
+
+    def _emit_runtime_slice_args(self, slice_expr: ast.expr) -> None:
+        raise NotImplementedError(slice_expr)
+
+    def _property_deleter(
+        self, target: ast.Attribute
+    ) -> _MethodSignature | None:
+        raise NotImplementedError(target)
 
     def _emit_listener(self, node: ast.expr, expected: str) -> None:
         raise NotImplementedError((node, expected))

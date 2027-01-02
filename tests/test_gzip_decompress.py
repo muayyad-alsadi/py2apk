@@ -44,7 +44,7 @@ class GzipDecompressTests(unittest.TestCase):
         for label, source in cases:
             with self.subTest(label=label):
                 jasmin = _compiled_with_stdlib(source)
-                self.assertIn("invokestatic gzip/compress([B)[B", jasmin)
+                self.assertIn("invokestatic gzip/compress([BII)[B", jasmin)
                 self.assertIn("invokestatic gzip/decompress([B)[B", jasmin)
 
     def test_cached_gzip_jasmin_emits_streams_and_close(self) -> None:
@@ -53,7 +53,8 @@ class GzipDecompressTests(unittest.TestCase):
             _ = ensure_stdlib_jasmin(cache=cache)
             gzip_j = (cache / "gzip.j").read_text(encoding="utf-8")
             self.assertIn("java/util/zip/GZIPInputStream", gzip_j)
-            self.assertIn("java/util/zip/GZIPOutputStream", gzip_j)
+            self.assertIn("java/util/zip/Deflater", gzip_j)
+            self.assertIn("java/util/zip/CRC32", gzip_j)
             self.assertIn("java/io/ByteArrayInputStream", gzip_j)
             self.assertIn("java/io/ByteArrayOutputStream", gzip_j)
             self.assertIn("close()V", gzip_j)
@@ -85,8 +86,8 @@ class GzipDecompressTests(unittest.TestCase):
                 "import gzip\n\ndef bad(raw: bytes) -> bytes:\n    return gzip.decompress(raw, raw)\n",
             ),
             (
-                "compress_two_args",
-                "import gzip\n\ndef bad(raw: bytes) -> bytes:\n    return gzip.compress(raw, 9)\n",
+                "compress_four_args",
+                "import gzip\n\ndef bad(raw: bytes) -> bytes:\n    return gzip.compress(raw, 9, 0, 1)\n",
             ),
             (
                 "unsupported_open",

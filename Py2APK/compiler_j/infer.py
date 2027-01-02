@@ -30,8 +30,10 @@ from Py2APK.compiler_j.types import (
     _STRING,
     _STRING_ARRAY,
     ORDER_METHODS,
+    _DataclassOptions,
     _fits_int,
     _NodeError,
+    _parse_dataclass_options,
 )
 
 
@@ -183,6 +185,9 @@ class _Reader:
         left = self.type_of(node.left)
         if left is None:
             return None
+        dunder = self._bitor_method_return(node, left)
+        if dunder is not None:
+            return dunder
         if Py2APK.compiler_j.ast_util._text(left) == "str":
             return left if isinstance(node.op, ast.Mod | ast.Mult) else self._same(node)
         right = self.type_of(node.right)
@@ -192,6 +197,14 @@ class _Reader:
             wide = "long" in {Py2APK.compiler_j.ast_util._text(left), Py2APK.compiler_j.ast_util._text(right)}
             return _named("double" if wide else "float", node)
         return None if isinstance(node.op, ast.Pow) else _join(left, right)
+
+    def _bitor_method_return(
+        self, node: ast.BinOp, left: ast.expr
+    ) -> ast.expr | None:
+        if not isinstance(node.op, ast.BitOr) or not isinstance(left, ast.Name):
+            return None
+        methods = self.known.class_methods.get(left.id)
+        return None if methods is None else methods.get("__or__")
 
     def _container_binop(self, node: ast.BinOp) -> ast.expr | None:
         if isinstance(node.op, ast.BitOr):
@@ -337,6 +350,11 @@ class _Reader:
             return self.known.fields.get(node.attr)
         owner = self.type_of(node.value)
         if isinstance(owner, ast.Name):
+            if owner.id == "slice" and node.attr in {"start", "stop", "step"}:
+                return ast.copy_location(
+                    ast.BinOp(_named("int", node), ast.BitOr(), _named("None", node)),
+                    node,
+                )
             fields = self.known.class_fields.get(owner.id)
             if fields is not None:
                 return fields.get(node.attr)
@@ -350,7 +368,13 @@ class _Reader:
         if receiver is None:
             return None
         text = Py2APK.compiler_j.ast_util._text(receiver)
-        if isinstance(node.slice, ast.Slice):
+        slice_type = (
+            None if isinstance(node.slice, ast.Slice) else self.type_of(node.slice)
+        )
+        is_slice = isinstance(node.slice, ast.Slice) or (
+            isinstance(slice_type, ast.Name) and slice_type.id == "slice"
+        )
+        if is_slice:
             if text in {"str", "bytes"}:
                 return receiver
             parts = _subscript_parts(receiver)
@@ -497,6 +521,17 @@ class _Reader:
             return func
         receiver = self.type_of(func.value)
         if receiver is not None:
+            if (
+                isinstance(receiver, ast.Name)
+                and receiver.id == "slice"
+                and func.attr == "indices"
+                and len(node.args) == 1
+            ):
+                return Py2APK.compiler_j.ast_util._subscript(
+                    "tuple",
+                    [_named("int", node), _named("int", node), _named("int", node)],
+                    node,
+                )
             methods = self.known.class_methods.get(Py2APK.compiler_j.ast_util._text(receiver))
             if methods is not None:
                 return methods.get(func.attr)
@@ -559,6 +594,8 @@ class _Reader:
             return self.type_of(node.args[0])
         if name == "pow" and count == 3:
             return self.type_of(node.args[2])
+        if name == "slice" and 1 <= count <= 3:
+            return _named("slice", node)
         return None
 
     def _iter_result(self, node: ast.Call) -> ast.expr | None:
@@ -926,6 +963,398 @@ def _linked_self_fields(methods: list[_Function]) -> dict[str, set[str]]:
     return groups
 
 
+def _ior_dict_parts(
+    reader: _Reader, value: ast.expr
+) -> tuple[ast.expr, ast.expr] | None:
+    """Return ``(key_type, val_type)`` merged by ``d |= value``, or ``None``."""
+    direct = _dict_parts(reader.type_of(value))
+    if direct is not None:
+        return direct
+    elem = reader.iter_element_type(value)
+    if elem is None:
+        return None
+    parts = _subscript_parts(elem)
+    if parts is None:
+        if Py2APK.compiler_j.ast_util._text(elem) == "str":
+            return _named("str", value), _named("str", value)
+        return None
+    head, args = parts
+    if head == "tuple" and len(args) == 2:
+        return (args[0], args[0]) if _is_ellipsis(args[1]) else (args[0], args[1])
+    if head in {"list", GROWN_LIST} and len(args) == 1:
+        return args[0], args[0]
+    return None
+
+
+def _target_hits(target: ast.expr, names: set[str]) -> bool:
+    return any(
+        isinstance(node, ast.Name) and node.id in names for node in ast.walk(target)
+    )
+
+
+def _mutates_dict_name(node: ast.AST, names: set[str]) -> bool:
+    if isinstance(node, ast.Nonlocal) and names.intersection(node.names):
+        return True
+    if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+        return node.target.id in names
+    if isinstance(node, ast.Assign):
+        return any(
+            isinstance(t, ast.Subscript)
+            and isinstance(t.value, ast.Name)
+            and t.value.id in names
+            for t in node.targets
+        )
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"update", "setdefault"}
+        and isinstance(node.func.value, ast.Name)
+    ):
+        return node.func.value.id in names
+    return False
+
+
+def _nested_mutates_dict(nodes: list[ast.AST], names: set[str]) -> bool:
+    for item in nodes:
+        if not isinstance(item, _Function):
+            continue
+        if any(_mutates_dict_name(sub, names) for sub in ast.walk(item)):
+            return True
+    return False
+
+
+def _assign_target_evidence(
+    target: ast.expr,
+    value: ast.expr,
+    alias_names: set[str],
+    reader: _Reader,
+    keys: list[ast.expr],
+    vals: list[ast.expr],
+) -> bool:
+    if isinstance(target, ast.Name) and target.id in alias_names:
+        if _is_empty_dict(value) or (
+            isinstance(value, ast.Name) and value.id in alias_names
+        ):
+            return True
+        parts = _dict_parts(reader.type_of(value))
+        if parts is None:
+            return False
+        keys.append(parts[0])
+        vals.append(parts[1])
+        return True
+    if (
+        isinstance(target, ast.Subscript)
+        and isinstance(target.value, ast.Name)
+        and target.value.id in alias_names
+    ):
+        key, val = reader.type_of(target.slice), reader.type_of(value)
+        if key is None or val is None:
+            return False
+        keys.append(key)
+        vals.append(val)
+        return True
+    if isinstance(target, ast.Tuple | ast.List):
+        return not _target_hits(target, alias_names)
+    return True
+
+
+def _update_dict_evidence(
+    call: ast.Call,
+    reader: _Reader,
+    keys: list[ast.expr],
+    vals: list[ast.expr],
+) -> bool:
+    if len(call.args) != 1 or call.keywords:
+        return False
+    if _is_empty_dict(call.args[0]):
+        return True
+    parts = _ior_dict_parts(reader, call.args[0])
+    if parts is None:
+        return False
+    keys.append(parts[0])
+    vals.append(parts[1])
+    return True
+
+
+def _setdefault_dict_evidence(
+    call: ast.Call,
+    reader: _Reader,
+    keys: list[ast.expr],
+    vals: list[ast.expr],
+) -> bool:
+    if len(call.args) != 2 or call.keywords:
+        return False
+    key, val = reader.type_of(call.args[0]), reader.type_of(call.args[1])
+    if key is None or val is None:
+        return False
+    keys.append(key)
+    vals.append(val)
+    return True
+
+
+def _call_dict_evidence(
+    call: ast.Call,
+    alias_names: set[str],
+    reader: _Reader,
+    keys: list[ast.expr],
+    vals: list[ast.expr],
+) -> bool:
+    if not isinstance(call.func, ast.Attribute) or not isinstance(
+        call.func.value, ast.Name
+    ):
+        return True
+    if call.func.value.id not in alias_names:
+        return True
+    if call.func.attr == "update":
+        return _update_dict_evidence(call, reader, keys, vals)
+    if call.func.attr == "setdefault":
+        return _setdefault_dict_evidence(call, reader, keys, vals)
+    return True
+
+
+def _binds_other_stmt(item: ast.AST, alias_names: set[str]) -> bool:
+    if isinstance(item, ast.For | ast.AsyncFor):
+        return _target_hits(item.target, alias_names)
+    if isinstance(item, ast.With | ast.AsyncWith):
+        return any(
+            w.optional_vars is not None and _target_hits(w.optional_vars, alias_names)
+            for w in item.items
+        )
+    if isinstance(item, ast.ExceptHandler):
+        return item.name in alias_names
+    if isinstance(item, ast.NamedExpr):
+        return item.target.id in alias_names
+    return False
+
+
+def _ann_assign_dict_evidence(
+    item: ast.AnnAssign,
+    alias_names: set[str],
+    keys: list[ast.expr],
+    vals: list[ast.expr],
+) -> bool:
+    if not isinstance(item.target, ast.Name) or item.target.id not in alias_names:
+        return True
+    parts = _dict_parts(item.annotation)
+    if parts is None:
+        return False
+    keys.append(parts[0])
+    vals.append(parts[1])
+    return True
+
+
+def _aug_assign_dict_evidence(
+    item: ast.AugAssign,
+    alias_names: set[str],
+    reader: _Reader,
+    keys: list[ast.expr],
+    vals: list[ast.expr],
+) -> tuple[bool, bool]:
+    if not isinstance(item.target, ast.Name) or item.target.id not in alias_names:
+        return True, False
+    if not isinstance(item.op, ast.BitOr):
+        return False, False
+    if _is_empty_dict(item.value):
+        return True, False
+    parts = _ior_dict_parts(reader, item.value)
+    if parts is None:
+        return False, False
+    keys.append(parts[0])
+    vals.append(parts[1])
+    return True, True
+
+
+def _stmt_dict_evidence(
+    item: ast.AST,
+    alias_names: set[str],
+    reader: _Reader,
+    keys: list[ast.expr],
+    vals: list[ast.expr],
+) -> tuple[bool, bool]:
+    if isinstance(item, ast.AnnAssign):
+        return _ann_assign_dict_evidence(item, alias_names, keys, vals), False
+    if isinstance(item, ast.Assign):
+        ok = all(
+            _assign_target_evidence(t, item.value, alias_names, reader, keys, vals)
+            for t in item.targets
+        )
+        return ok, False
+    if isinstance(item, ast.AugAssign):
+        return _aug_assign_dict_evidence(item, alias_names, reader, keys, vals)
+    if isinstance(item, ast.Call):
+        return _call_dict_evidence(item, alias_names, reader, keys, vals), False
+    return not _binds_other_stmt(item, alias_names), False
+
+
+def _infer_component_dict_type(
+    nodes: list[ast.AST],
+    comp: set[tuple[str, str]],
+    blocked: set[str],
+    reader: _Reader,
+) -> ast.expr | None:
+    if any(tag != "name" for tag, _ in comp):
+        return None
+    alias_names = {ident for _, ident in comp}
+    if alias_names & blocked or _nested_mutates_dict(nodes, alias_names):
+        return None
+    keys: list[ast.expr] = []
+    vals: list[ast.expr] = []
+    saw_ior = False
+    for item in nodes:
+        ok, is_ior = _stmt_dict_evidence(item, alias_names, reader, keys, vals)
+        if not ok:
+            return None
+        saw_ior = saw_ior or is_ior
+    if not saw_ior:
+        return None
+    key = _join_all(list(keys))
+    val = _join_all(list(vals))
+    if key is None or val is None:
+        return None
+    if Py2APK.compiler_j.ast_util._is_none(key) or Py2APK.compiler_j.ast_util._is_none(
+        val
+    ):
+        return None
+    return Py2APK.compiler_j.ast_util._subscript("dict", [key, val], keys[0])
+
+
+def _child_stmt_lists(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    if isinstance(stmt, _Function | ast.ClassDef):
+        return []
+    lists: list[list[ast.stmt]] = []
+    for attr in ("body", "orelse", "finalbody"):
+        inner = getattr(stmt, attr, None)
+        if isinstance(inner, list):
+            lists.append(inner)
+    lists.extend(handler.body for handler in getattr(stmt, "handlers", ()))
+    lists.extend(case.body for case in getattr(stmt, "cases", ()))
+    return lists
+
+
+def _rewrite_empty_dict_stmts(statements: list[ast.stmt], resolved: _Types) -> bool:
+    changed = False
+    for index, stmt in enumerate(statements):
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and _is_empty_dict(stmt.value)
+        ):
+            kind = resolved.get(stmt.targets[0].id)
+            if kind is not None:
+                ann = ast.AnnAssign(
+                    stmt.targets[0], copy.deepcopy(kind), stmt.value, 1
+                )
+                statements[index] = ast.fix_missing_locations(
+                    ast.copy_location(ann, stmt)
+                )
+                changed = True
+                continue
+        for inner in _child_stmt_lists(stmt):
+            changed = _rewrite_empty_dict_stmts(inner, resolved) or changed
+    return changed
+
+
+def _infer_empty_dicts_in_body(
+    body: list[ast.stmt], reader: _Reader, blocked: set[str]
+) -> bool:
+    """Annotate alias-safe ``a = {}`` targets that are later merged with ``|=``."""
+    nodes = list(own_nodes(body))
+    candidates = {
+        item.targets[0].id
+        for item in nodes
+        if isinstance(item, ast.Assign)
+        and len(item.targets) == 1
+        and isinstance(item.targets[0], ast.Name)
+        and _is_empty_dict(item.value)
+    }
+    if not candidates:
+        return False
+    graph = Py2APK.compiler_j.list_promotion._scope_alias_graph(nodes)
+    scope = scope_names(body)
+    all_blocked = blocked | scope.globals | scope.nonlocals
+    seen: set[str] = set()
+    resolved: _Types = {}
+    for name in sorted(candidates):
+        if name in seen:
+            continue
+        comp = Py2APK.compiler_j.list_promotion._connected_nodes(graph, ("name", name))
+        seen.update(ident for tag, ident in comp if tag == "name")
+        kind = _infer_component_dict_type(nodes, comp, all_blocked, reader)
+        if kind is None:
+            continue
+        for tag, ident in comp:
+            if tag == "name" and ident in candidates:
+                resolved[ident] = kind
+    return bool(resolved) and _rewrite_empty_dict_stmts(body, resolved)
+
+
+def _infer_empty_dicts_in_function(
+    node: _Function, known: _Known, outer: _Types | None = None
+) -> None:
+    """Infer alias-safe ``a = {}; a |= ...`` annotations in ``node`` and nested defs."""
+    reader = _function_reader(node, known, outer)
+    params = function_names(node).params
+    if _infer_empty_dicts_in_body(node.body, reader, params):
+        reader = _function_reader(node, known, outer)
+    for item in own_nodes(node.body):
+        if isinstance(item, _Function):
+            _infer_empty_dicts_in_function(item, known, reader.local)
+
+
+def _collect_field_ior(
+    item: ast.AST,
+    kind: str,
+    method_places: set[str],
+    reader: _Reader,
+    keys: list[ast.expr | None],
+    items: list[ast.expr | None],
+) -> bool:
+    if kind != "dict" or not isinstance(item, ast.AugAssign):
+        return True
+    if not isinstance(item.op, ast.BitOr):
+        return True
+    if Py2APK.compiler_j.ast_util._text(item.target) not in method_places:
+        return True
+    if _is_empty_dict(item.value):
+        return True
+    parts = _ior_dict_parts(reader, item.value)
+    if parts is None:
+        return False
+    keys.append(parts[0])
+    items.append(parts[1])
+    return True
+
+
+def _collect_field_item(
+    item: ast.AST,
+    kind: str,
+    method_places: set[str],
+    reader: _Reader,
+    keys: list[ast.expr | None],
+    items: list[ast.expr | None],
+) -> tuple[str, bool]:
+    added = added_items(item)
+    if (
+        added is not None
+        and Py2APK.compiler_j.ast_util._text(added.place) in method_places
+    ):
+        read = reader.iter_element_type if added.spreads else reader.type_of
+        items.append(read(added.value))
+        kind = "set" if added.container == "set" else kind
+    if not _collect_field_ior(item, kind, method_places, reader, keys, items):
+        return kind, False
+    if isinstance(item, ast.Assign):
+        for target in item.targets:
+            if (
+                isinstance(target, ast.Subscript)
+                and Py2APK.compiler_j.ast_util._text(target.value) in method_places
+            ):
+                keys.append(reader.type_of(target.slice))
+                items.append(reader.type_of(item.value))
+    return kind, True
+
+
 def _filled_type(
     name: str, value: ast.expr, methods: list[_Function], known: _Known
 ) -> ast.expr | None:
@@ -945,20 +1374,11 @@ def _filled_type(
                     method_places.add(ident)
         reader = _function_reader(method, known)
         for item in nodes:
-            added = added_items(item)
-            if added is not None and Py2APK.compiler_j.ast_util._text(added.place) in method_places:
-                read = reader.iter_element_type if added.spreads else reader.type_of
-                items.append(read(added.value))
-                kind = "set" if added.container == "set" else kind
-            if not isinstance(item, ast.Assign):
-                continue
-            for target in item.targets:
-                if (
-                    isinstance(target, ast.Subscript)
-                    and Py2APK.compiler_j.ast_util._text(target.value) in method_places
-                ):
-                    keys.append(reader.type_of(target.slice))
-                    items.append(reader.type_of(item.value))
+            kind, ok = _collect_field_item(
+                item, kind, method_places, reader, keys, items
+            )
+            if not ok:
+                return None
     joined = _join_all(items)
     if joined is None or Py2APK.compiler_j.ast_util._is_none(joined):
         return None
@@ -1051,11 +1471,12 @@ def _record_names(tree: ast.Module) -> frozenset[str]:
     return frozenset(found)
 
 
-def _is_dataclass(node: ast.ClassDef, known: _Known) -> bool:
-    return any(
-        Py2APK.compiler_j.ast_util._text(item.func if isinstance(item, ast.Call) else item) in known.records
-        for item in node.decorator_list
-    )
+def _dataclass_decorator(node: ast.ClassDef, known: _Known) -> ast.expr | None:
+    for item in node.decorator_list:
+        target = item.func if isinstance(item, ast.Call) else item
+        if Py2APK.compiler_j.ast_util._text(target) in known.records:
+            return item
+    return None
 
 
 def _factory_value(node: ast.expr) -> ast.expr:
@@ -1084,18 +1505,6 @@ def _add_methods(node: ast.ClassDef, source: str) -> None:
             for part in ast.walk(item):
                 _ = ast.copy_location(part, node)
             node.body.append(item)
-
-
-def _has_true_option(node: ast.ClassDef, name: str) -> bool:
-    """Return whether a decorator of ``node`` has ``name=True``."""
-    return any(
-        keyword.arg == name
-        and isinstance(keyword.value, ast.Constant)
-        and keyword.value.value is True
-        for item in node.decorator_list
-        if isinstance(item, ast.Call)
-        for keyword in item.keywords
-    )
 
 
 def _add_field_order(node: ast.ClassDef, names: list[str]) -> None:
@@ -1211,7 +1620,9 @@ def _ordering_names(tree: ast.Module) -> frozenset[str]:
     )
 
 
-def _complete_dataclass(node: ast.ClassDef) -> None:
+def _complete_dataclass(
+    node: ast.ClassDef, options: _DataclassOptions
+) -> None:
     """Add the methods that ``@dataclass`` makes."""
     names: list[str] = []
     for item in node.body:
@@ -1219,18 +1630,24 @@ def _complete_dataclass(node: ast.ClassDef) -> None:
             names.append(item.target.id)
             if item.value is not None:
                 item.value = _factory_value(item.value)
-    shown = ", ".join(f"{name}={{self.{name}!r}}" for name in names)
-    tests = "".join(
-        f"    if self.{name} != that.{name}:\n        return False\n" for name in names
-    )
-    _add_methods(
-        node,
-        f"def __repr__(self) -> str:\n    return f'{node.name}({shown})'\n"
-        f"def __eq__(self, other: object) -> bool:\n"
-        f"    if not isinstance(other, {node.name}):\n        return False\n"
-        f"    that = cast({node.name}, other)\n{tests}    return True\n",
-    )
-    if _has_true_option(node, "order"):
+    if options.repr:
+        shown = ", ".join(f"{name}={{self.{name}!r}}" for name in names)
+        _add_methods(
+            node,
+            f"def __repr__(self) -> str:\n    return f'{node.name}({shown})'\n",
+        )
+    if options.eq:
+        tests = "".join(
+            f"    if self.{name} != that.{name}:\n        return False\n"
+            for name in names
+        )
+        _add_methods(
+            node,
+            f"def __eq__(self, other: object) -> bool:\n"
+            f"    if not isinstance(other, {node.name}):\n        return False\n"
+            f"    that = cast({node.name}, other)\n{tests}    return True\n",
+        )
+    if options.order:
         _add_field_order(node, names)
 
 
@@ -1308,9 +1725,10 @@ def _infer_class(node: ast.ClassDef, known: _Known) -> None:
     own = replace(known, names=names)
     _lower_not_implemented(node)
     _complete_ordering(node, known)
-    record = _is_dataclass(node, known)
-    if record:
-        _complete_dataclass(node)
+    dc_decorator = _dataclass_decorator(node, known)
+    record = dc_decorator is not None
+    if dc_decorator is not None:
+        _complete_dataclass(node, _parse_dataclass_options(dc_decorator))
     else:
         _add_to_init(node, _class_values(node, known))
     own.fields = _declared_fields(node)
@@ -1318,6 +1736,7 @@ def _infer_class(node: ast.ClassDef, known: _Known) -> None:
     for _pass in range(2):
         for item in node.body:
             if isinstance(item, _Function):
+                _infer_empty_dicts_in_function(item, own)
                 _write_return(item, own)
         own.methods = _method_returns(node)
         known.class_methods[node.name] = dict(own.methods)
@@ -1402,12 +1821,18 @@ def _collect_global_names(tree: ast.Module) -> frozenset[str]:
 
 def infer_types(tree: ast.Module) -> ast.Module:
     """Return ``tree`` with the annotations that its values make clear."""
-    setattr(tree, _GLOBAL_NAMES_ATTR, _collect_global_names(tree))
+    global_names = _collect_global_names(tree)
+    setattr(tree, _GLOBAL_NAMES_ATTR, global_names)
     known = _start_known(tree)
     _annotate_module(tree, known, literal=True)
     functions = [item for item in tree.body if isinstance(item, _Function)]
     for _pass in range(2):
+        if _infer_empty_dicts_in_body(
+            tree.body, _Reader(known, dict(known.names)), set(global_names)
+        ):
+            known.names = _declared_fields(tree)
         for item in functions:
+            _infer_empty_dicts_in_function(item, known)
             _write_return(item, known)
         known.returns = {
             item.name: item.returns for item in functions if item.returns is not None

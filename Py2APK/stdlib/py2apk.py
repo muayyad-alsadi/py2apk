@@ -3553,6 +3553,923 @@ def fmt_f2d(value: float) -> double:
     return Double.parseDouble(Float.toString(value))
 
 
+def _ascii_text(value: Object) -> str:
+    if isinstance(value, String):
+        return fmt_repr_str(value, True)
+    raw = cast(String, represent(value))
+    out = StringBuilder()
+    length = raw.length()
+    pos = 0
+    while pos < length:
+        cp = raw.codePointAt(pos)
+        pos = pos + Character.charCount(cp)
+        if cp > 126:
+            _append_hex_escape(out, cp)
+        else:
+            out.appendCodePoint(cp)
+    return out.toString()
+
+
+def _is_all_ascii_digits(text_val: str) -> bool:
+    j_val = cast(String, text_val)
+    length = j_val.length()
+    if length == 0:
+        return False
+    pos = 0
+    while pos < length:
+        if not _is_ascii_digit(j_val.codePointAt(pos)):
+            return False
+        pos = pos + 1
+    return True
+
+
+def _parse_nonneg_int(text_val: str) -> int:
+    j_val = cast(String, text_val)
+    length = j_val.length()
+    num = 0
+    pos = 0
+    while pos < length:
+        num = num * 10 + (j_val.codePointAt(pos) - 48)
+        if num > 1000000:
+            raise IllegalArgumentException("Format index too large")
+        pos = pos + 1
+    return num
+
+
+def _find_balanced(
+    j_text: String,
+    start: int,
+    length: int,
+    open_cp: int,
+    close_cp: int,
+    err: str,
+) -> int:
+    depth = 1
+    pos = start
+    while pos < length:
+        cp = j_text.codePointAt(pos)
+        if cp == open_cp:
+            depth = depth + 1
+        elif cp == close_cp:
+            depth = depth - 1
+            if depth == 0:
+                return pos
+        pos = pos + Character.charCount(cp)
+    raise IllegalArgumentException(err)
+
+
+def _find_field_delims(j_body: String, length: int) -> list[int]:
+    """Return ``[bang, colon]`` positions at brace depth 0."""
+    colon = -1
+    bang = -1
+    pos = 0
+    while pos < length:
+        cp = j_body.codePointAt(pos)
+        if cp == 123:
+            raise IllegalArgumentException("unexpected '{' in field name")
+        if cp == 58:
+            colon = pos
+            break
+        if cp == 33 and bang < 0:
+            bang = pos
+        pos = pos + Character.charCount(cp)
+    return [bang, colon]
+
+
+def _split_format_field(body: str) -> list[str]:
+    """Return ``[field_name, conversion, format_spec]`` for a ``{...}`` body."""
+    j_body = cast(String, body)
+    length = j_body.length()
+    delims = _find_field_delims(j_body, length)
+    bang = delims[0]
+    colon = delims[1]
+    spec = "" if colon < 0 else j_body.substring(colon + 1, length)
+    head_end = length if colon < 0 else colon
+    if bang < 0:
+        return [j_body.substring(0, head_end), "", spec]
+    conv = j_body.substring(bang + 1, head_end)
+    if conv != "s" and conv != "r" and conv != "a":
+        raise IllegalArgumentException("Unknown conversion specifier " + conv)
+    return [j_body.substring(0, bang), conv, spec]
+
+
+def _split_field_root(field_name: str) -> list[str]:
+    j_name = cast(String, field_name)
+    length = j_name.length()
+    pos = 0
+    while pos < length:
+        cp = j_name.codePointAt(pos)
+        if cp == 46 or cp == 91:
+            return [j_name.substring(0, pos), j_name.substring(pos, length)]
+        pos = pos + Character.charCount(cp)
+    return [field_name, ""]
+
+
+def _format_getattr(obj: Object, attr: str) -> Object:
+    if obj is None:
+        raise NullPointerException(
+            "'NoneType' object has no attribute '" + attr + "'"
+        )
+    try:
+        method = obj.getClass().getMethod(attr, None)
+        return method.invoke(obj, None)
+    except InvocationTargetException as exc:
+        cause = exc.getCause()
+        if cause is not None:
+            raise cause  # noqa: B904
+        raise
+    except Exception:
+        raise NullPointerException(  # noqa: B904
+            "'"
+            + obj.getClass().getSimpleName()
+            + "' object has no attribute '"
+            + attr
+            + "'"
+        )
+
+
+def _format_getitem_int(obj: Object, idx: int) -> Object:
+    if isinstance(obj, Map):
+        return dict_item(obj, find_key(obj, Integer.valueOf(idx)))
+    if isinstance(obj, String):
+        j_str = cast(String, obj)
+        if idx >= j_str.length():
+            raise IndexOutOfBoundsException("string index out of range")
+        return j_str.substring(idx, idx + 1)
+    if isinstance(obj, List):
+        lst = cast(List, obj)
+        if idx >= lst.size():
+            raise IndexOutOfBoundsException("list index out of range")
+        return lst.get(idx)
+    if is_array(obj):
+        arr = as_array(obj)
+        if idx >= len(arr):
+            raise IndexOutOfBoundsException("tuple index out of range")
+        return arr[idx]
+    raise ClassCastException(
+        "'" + obj.getClass().getSimpleName() + "' object is not subscriptable"
+    )
+
+
+def _format_getitem(obj: Object, key_text: str) -> Object:
+    if obj is None:
+        raise ClassCastException("'NoneType' object is not subscriptable")
+    if _is_all_ascii_digits(key_text):
+        return _format_getitem_int(obj, _parse_nonneg_int(key_text))
+    if isinstance(obj, Map):
+        return dict_item(obj, key_text)
+    raise ClassCastException(
+        "'" + obj.getClass().getSimpleName() + "' object is not subscriptable"
+    )
+
+
+def _read_attr_end(j_rest: String, start: int, length: int) -> int:
+    pos = start
+    while pos < length:
+        nc = j_rest.codePointAt(pos)
+        if nc == 46 or nc == 91:
+            break
+        pos = pos + Character.charCount(nc)
+    if pos == start:
+        raise IllegalArgumentException("Empty attribute in format string")
+    return pos
+
+
+def _read_index_end(j_rest: String, start: int) -> int:
+    close = j_rest.indexOf("]", start)
+    if close < 0:
+        raise IllegalArgumentException("Missing ']' in format string")
+    if close == start:
+        raise IllegalArgumentException("Empty attribute in format string")
+    return close
+
+
+def _resolve_field_rest(obj: Object, rest: str) -> Object:
+    j_rest = cast(String, rest)
+    length = j_rest.length()
+    pos = 0
+    current = obj
+    while pos < length:
+        cp = j_rest.codePointAt(pos)
+        if cp == 46:
+            end = _read_attr_end(j_rest, pos + 1, length)
+            current = _format_getattr(current, j_rest.substring(pos + 1, end))
+            pos = end
+        elif cp == 91:
+            close = _read_index_end(j_rest, pos + 1)
+            current = _format_getitem(current, j_rest.substring(pos + 1, close))
+            pos = close + 1
+        else:
+            raise IllegalArgumentException(
+                "Only '.' or '[' may follow ']' in format field specifier"
+            )
+    return current
+
+
+def _resolve_format_root(
+    root: str,
+    args: tuple[Object, ...],
+    kwargs: Map,
+    mapping_mode: bool,
+    state: list[int],
+) -> Object:
+    if mapping_mode:
+        if len(root) == 0:
+            raise IllegalArgumentException("Format string contains positional fields")
+        return dict_item(kwargs, root)
+    if len(root) == 0:
+        if state[0] == 2:
+            raise IllegalArgumentException(
+                "cannot switch from manual field specification to automatic field numbering"
+            )
+        state[0] = 1
+        idx = state[1]
+        state[1] = idx + 1
+        if idx >= len(args):
+            raise IndexOutOfBoundsException(
+                "Replacement index "
+                + str(idx)
+                + " out of range for positional args tuple"
+            )
+        return args[idx]
+    if _is_all_ascii_digits(root):
+        if state[0] == 1:
+            raise IllegalArgumentException(
+                "cannot switch from automatic field numbering to manual field specification"
+            )
+        state[0] = 2
+        idx = _parse_nonneg_int(root)
+        if idx >= len(args):
+            raise IndexOutOfBoundsException(
+                "Replacement index " + root + " out of range for positional args tuple"
+            )
+        return args[idx]
+    return dict_item(kwargs, root)
+
+
+def _apply_format_conversion(value: Object, conv: str) -> Object:
+    if len(conv) == 0:
+        return value
+    if conv == "s":
+        return text(value)
+    if conv == "r":
+        return represent(value)
+    return _ascii_text(value)
+
+
+def _expand_nested_spec(
+    spec: str,
+    args: tuple[Object, ...],
+    kwargs: Map,
+    mapping_mode: bool,
+    state: list[int],
+    depth: int,
+) -> str:
+    j_spec = cast(String, spec)
+    if j_spec.indexOf("{") < 0 and j_spec.indexOf("}") < 0:
+        return spec
+    spec_buf = StringBuilder()
+    _format_template_into(spec, args, kwargs, mapping_mode, state, spec_buf, depth + 1)
+    return spec_buf.toString()
+
+
+def _emit_format_field(
+    body: str,
+    args: tuple[Object, ...],
+    kwargs: Map,
+    mapping_mode: bool,
+    state: list[int],
+    out: StringBuilder,
+    depth: int,
+) -> None:
+    parts = _split_format_field(body)
+    root_rest = _split_field_root(parts[0])
+    val = _resolve_format_root(root_rest[0], args, kwargs, mapping_mode, state)
+    if len(root_rest[1]) > 0:
+        val = _resolve_field_rest(val, root_rest[1])
+    val = _apply_format_conversion(val, parts[1])
+    spec = _expand_nested_spec(parts[2], args, kwargs, mapping_mode, state, depth)
+    out.append(format_value(val, spec))
+
+
+def _format_template_into(
+    template: str,
+    args: tuple[Object, ...],
+    kwargs: Map,
+    mapping_mode: bool,
+    state: list[int],
+    out: StringBuilder,
+    depth: int,
+) -> None:
+    if depth > 2:
+        raise IllegalArgumentException("Max string recursion exceeded")
+    j_tmpl = cast(String, template)
+    length = j_tmpl.length()
+    pos = 0
+    while pos < length:
+        cp = j_tmpl.codePointAt(pos)
+        if cp == 123:
+            if pos + 1 < length and j_tmpl.codePointAt(pos + 1) == 123:
+                out.append("{")
+                pos = pos + 2
+                continue
+            end = _find_balanced(
+                j_tmpl, pos + 1, length, 123, 125, "Single '{' encountered in format string"
+            )
+            _emit_format_field(
+                j_tmpl.substring(pos + 1, end), args, kwargs, mapping_mode, state, out, depth
+            )
+            pos = end + 1
+            continue
+        if cp == 125:
+            if pos + 1 < length and j_tmpl.codePointAt(pos + 1) == 125:
+                out.append("}")
+                pos = pos + 2
+                continue
+            raise IllegalArgumentException("Single '}' encountered in format string")
+        out.appendCodePoint(cp)
+        pos = pos + Character.charCount(cp)
+
+
+def str_format(template: str, /, *args: Object, **kwargs: Object) -> str:
+    """Runtime ``str.format(*args, **kwargs)``."""
+    out = StringBuilder()
+    _format_template_into(template, args, cast(Map, kwargs), False, [0, 0], out, 0)
+    return out.toString()
+
+
+def str_format_map(template: str, mapping: Object) -> str:
+    """Runtime ``str.format_map(mapping)``."""
+    if mapping is None or not isinstance(mapping, Map):
+        raise ClassCastException("format_map() argument must be a mapping")
+    out = StringBuilder()
+    _format_template_into(template, (), mapping, True, [0, 0], out, 0)
+    return out.toString()
+
+
+def _pct_next_arg(
+    arg: Object, is_tup: bool, tup_items: list[Object], idx_box: list[int]
+) -> Object:
+    idx = idx_box[0]
+    if is_tup:
+        if idx >= len(tup_items):
+            raise ClassCastException("not enough arguments for format string")
+        idx_box[0] = idx + 1
+        return tup_items[idx]
+    if idx > 0:
+        raise ClassCastException("not enough arguments for format string")
+    idx_box[0] = 1
+    return arg
+
+
+def _pct_star_int(val: Object) -> int:
+    if isinstance(val, Boolean):
+        return 1 if val.booleanValue() else 0
+    if isinstance(val, Integer):
+        return val.intValue()
+    if isinstance(val, Long):
+        return int(val.longValue())
+    raise ClassCastException("* wants int")
+
+
+def _fmt_long_pct(
+    value: long,
+    align: str,
+    sign: str,
+    alt: bool,
+    zero: bool,
+    width: int,
+    precision: int,
+    kind: str,
+) -> str:
+    digits = _long_digits(value, kind)
+    extra = precision - len(digits)
+    if extra > 0:
+        padded = StringBuilder()
+        _append_repeat(padded, "0", extra)
+        padded.append(digits)
+        digits = padded.toString()
+    prefix = _fmt_sign_prefix(value < 0, sign) + _int_base_prefix(alt, kind)
+    return _fmt_pad_aligned(digits, prefix, " ", align, zero, width)
+
+
+def _format_pct_int(
+    val: Object,
+    conv: str,
+    alt: bool,
+    zero: bool,
+    left_align: bool,
+    sign: str,
+    width: int,
+    precision: int,
+) -> str:
+    eff_kind = "d" if (conv == "d" or conv == "i" or conv == "u") else conv
+    eff_zero = zero and not left_align and precision < 0
+    eff_align = "<" if left_align else ""
+    if isinstance(val, Long):
+        return _fmt_long_pct(
+            val.longValue(), eff_align, sign, alt, eff_zero, width, precision, eff_kind
+        )
+    if isinstance(val, Boolean):
+        ival = 1 if val.booleanValue() else 0
+        return fmt_int(
+            ival, " ", eff_align, sign, alt, eff_zero, width, "", precision, eff_kind
+        )
+    if isinstance(val, Integer):
+        return fmt_int(
+            val.intValue(),
+            " ",
+            eff_align,
+            sign,
+            alt,
+            eff_zero,
+            width,
+            "",
+            precision,
+            eff_kind,
+        )
+    if isinstance(val, Float | Double) and eff_kind == "d":
+        ival = fmt_float_to_int(wide(val))
+        return fmt_int(
+            ival, " ", eff_align, sign, alt, eff_zero, width, "", precision, "d"
+        )
+    raise ClassCastException("%" + conv + " format: an integer is required")
+
+
+def _format_pct_char(val: Object, left_align: bool, width: int) -> str:
+    align = "<" if left_align else ">"
+    if isinstance(val, String):
+        return fmt_pct_char_str(val, " ", align, width)
+    if isinstance(val, Boolean):
+        return fmt_char(1 if val.booleanValue() else 0, " ", align, width)
+    if isinstance(val, Integer):
+        return fmt_char(val.intValue(), " ", align, width)
+    if isinstance(val, Long):
+        lval = val.longValue()
+        if lval < 0 or lval > 1114111:
+            raise ArithmeticException("%c arg not in range(0x110000)")
+        return fmt_char(int(lval), " ", align, width)
+    raise ClassCastException("%c requires int or char")
+
+
+def _format_pct_float(
+    val: Object,
+    conv: str,
+    alt: bool,
+    zero: bool,
+    left_align: bool,
+    sign: str,
+    width: int,
+    precision: int,
+) -> str:
+    if not isinstance(val, Number | Boolean):
+        raise ClassCastException("must be real number")
+    dval = (
+        (1.0 if val.booleanValue() else 0.0)
+        if isinstance(val, Boolean)
+        else wide(val)
+    )
+    return fmt_float(
+        dval,
+        " ",
+        "<" if left_align else "",
+        sign,
+        alt,
+        zero and not left_align,
+        width,
+        "",
+        precision,
+        conv,
+    )
+
+
+def _format_pct_item(
+    val: Object,
+    conv: str,
+    alt: bool,
+    zero: bool,
+    left_align: bool,
+    sign: str,
+    width: int,
+    precision: int,
+) -> str:
+    text_align = "<" if left_align else ">"
+    if conv == "s":
+        return fmt_str(text(val), " ", text_align, width, precision)
+    if conv == "r":
+        return fmt_str(represent(val), " ", text_align, width, precision)
+    if conv == "a":
+        return fmt_str(_ascii_text(val), " ", text_align, width, precision)
+    if conv == "c":
+        return _format_pct_char(val, left_align, width)
+    if len(conv) == 1 and cast(String, "diuoxX").indexOf(conv) >= 0:
+        return _format_pct_int(
+            val, conv, alt, zero, left_align, sign, width, precision
+        )
+    if len(conv) == 1 and cast(String, "eEfFgG").indexOf(conv) >= 0:
+        return _format_pct_float(
+            val, conv, alt, zero, left_align, sign, width, precision
+        )
+    raise IllegalArgumentException("unsupported format character '" + conv + "'")
+
+
+def _parse_pct_flags(j_tmpl: String, pos: int, length: int) -> list[int]:
+    """Return ``[new_pos, alt, zero, left_align, sign_code]``."""
+    alt = 0
+    zero = 0
+    left = 0
+    sign_code = 0
+    while pos < length:
+        cp = j_tmpl.codePointAt(pos)
+        if cp == 35:
+            alt = 1
+        elif cp == 48:
+            zero = 1
+        elif cp == 45:
+            left = 1
+        elif cp == 43:
+            sign_code = 2
+        elif cp == 32:
+            if sign_code == 0:
+                sign_code = 1
+        else:
+            break
+        pos = pos + 1
+    return [pos, alt, zero, left, sign_code]
+
+
+def _parse_pct_width(
+    j_tmpl: String,
+    pos: int,
+    length: int,
+    arg: Object,
+    is_tup: bool,
+    tup_items: list[Object],
+    idx_box: list[int],
+) -> list[int]:
+    """Return ``[width, new_pos, force_left]``."""
+    if pos < length and j_tmpl.codePointAt(pos) == 42:
+        width = _pct_star_int(_pct_next_arg(arg, is_tup, tup_items, idx_box))
+        if width < 0:
+            return [-width, pos + 1, 1]
+        return [width, pos + 1, 0]
+    w_res = _parse_spec_uint(j_tmpl, pos, length, "width")
+    return [w_res[0], w_res[1], 0]
+
+
+def _parse_pct_precision(
+    j_tmpl: String,
+    pos: int,
+    length: int,
+    arg: Object,
+    is_tup: bool,
+    tup_items: list[Object],
+    idx_box: list[int],
+) -> list[int]:
+    """Return ``[precision, new_pos]``."""
+    if pos >= length or j_tmpl.codePointAt(pos) != 46:
+        return [-1, pos]
+    pos = pos + 1
+    if pos < length and j_tmpl.codePointAt(pos) == 42:
+        prec = _pct_star_int(_pct_next_arg(arg, is_tup, tup_items, idx_box))
+        return [0 if prec < 0 else prec, pos + 1]
+    p_res = _parse_spec_uint(j_tmpl, pos, length, "precision")
+    return [p_res[0] if p_res[1] > pos else 0, p_res[1]]
+
+
+def _skip_pct_length_mod(j_tmpl: String, pos: int, length: int) -> int:
+    if pos >= length:
+        return pos
+    mod_cp = j_tmpl.codePointAt(pos)
+    if mod_cp == 104 or mod_cp == 108 or mod_cp == 76:
+        return pos + 1
+    return pos
+
+
+def _consume_pct_spec(
+    j_tmpl: String,
+    pos: int,
+    length: int,
+    arg: Object,
+    is_tup: bool,
+    tup_items: list[Object],
+    is_map: bool,
+    idx_box: list[int],
+    used_map_box: list[int],
+    out: StringBuilder,
+) -> int:
+    has_key = False
+    map_key = ""
+    if pos < length and j_tmpl.codePointAt(pos) == 40:
+        key_end = _find_balanced(j_tmpl, pos + 1, length, 40, 41, "incomplete format key")
+        map_key = j_tmpl.substring(pos + 1, key_end)
+        pos = key_end + 1
+        has_key = True
+        used_map_box[0] = 1
+        if not is_map:
+            raise ClassCastException("format requires a mapping")
+    flags = _parse_pct_flags(j_tmpl, pos, length)
+    w_info = _parse_pct_width(j_tmpl, flags[0], length, arg, is_tup, tup_items, idx_box)
+    p_info = _parse_pct_precision(j_tmpl, w_info[1], length, arg, is_tup, tup_items, idx_box)
+    pos = _skip_pct_length_mod(j_tmpl, p_info[1], length)
+    if pos >= length:
+        raise IllegalArgumentException("incomplete format")
+    conv_end = pos + Character.charCount(j_tmpl.codePointAt(pos))
+    conv = j_tmpl.substring(pos, conv_end)
+    val = (
+        dict_item(cast(Map, arg), map_key)
+        if has_key
+        else _pct_next_arg(arg, is_tup, tup_items, idx_box)
+    )
+    sign = "+" if flags[4] == 2 else (" " if flags[4] == 1 else "")
+    out.append(
+        _format_pct_item(
+            val,
+            conv,
+            flags[1] == 1,
+            flags[2] == 1,
+            flags[3] == 1 or w_info[2] == 1,
+            sign,
+            w_info[0],
+            p_info[0],
+        )
+    )
+    return conv_end
+
+
+def percent_format(template: str, arg: Object) -> str:
+    """Runtime ``template % arg`` matching CPython's printf-style formatting."""
+    j_tmpl = cast(String, template)
+    length = j_tmpl.length()
+    is_tup = is_tuple(arg)
+    tup_items: list[Object] = as_array(arg) if is_tup else []
+    is_map = isinstance(arg, Map)
+    idx_box = [0]
+    used_map_box = [0]
+    out = StringBuilder()
+    pos = 0
+    while pos < length:
+        cp = j_tmpl.codePointAt(pos)
+        if cp != 37:
+            out.appendCodePoint(cp)
+            pos = pos + Character.charCount(cp)
+            continue
+        if pos + 1 >= length:
+            raise IllegalArgumentException("incomplete format")
+        if j_tmpl.codePointAt(pos + 1) == 37:
+            out.append("%")
+            pos = pos + 2
+            continue
+        pos = _consume_pct_spec(
+            j_tmpl,
+            pos + 1,
+            length,
+            arg,
+            is_tup,
+            tup_items,
+            is_map,
+            idx_box,
+            used_map_box,
+            out,
+        )
+    if used_map_box[0] == 0:
+        if is_tup and idx_box[0] < len(tup_items):
+            raise ClassCastException(
+                "not all arguments converted during string formatting"
+            )
+        if not is_tup and not is_map and idx_box[0] == 0:
+            raise ClassCastException(
+                "not all arguments converted during string formatting"
+            )
+    return out.toString()
+
+
+def _bytes_map_item(items: Map, key: bytes) -> Object:
+    if items.containsKey(key):
+        return items.get(key)
+    for held in items.keySet().toArray():
+        if _is_bytes(held):
+            held_bytes = cast(bytes, held)
+            if len(held_bytes) == len(key) and _has_at(held_bytes, key, 0):
+                return items.get(held)
+    raise KeyError(key)
+
+
+def _write_bytes_padded(
+    out: ByteArrayOutputStream,
+    data: bytes,
+    left_align: bool,
+    width: int,
+    precision: int,
+) -> None:
+    take = len(data)
+    if precision >= 0 and precision < take:
+        take = precision
+    pad = width - take
+    if not left_align:
+        rem = pad
+        while rem > 0:
+            out.write(32)
+            rem = rem - 1
+    if take > 0:
+        out.write(data, 0, take)
+    if left_align:
+        rem = pad
+        while rem > 0:
+            out.write(32)
+            rem = rem - 1
+
+
+def _write_ascii_str(out: ByteArrayOutputStream, text_val: str) -> None:
+    raw = str_encode(text_val, "ISO-8859-1")
+    if len(raw) > 0:
+        out.write(raw, 0, len(raw))
+
+
+def _bpct_char_code(val: Object) -> int:
+    if isinstance(val, Boolean):
+        return 1 if val.booleanValue() else 0
+    if isinstance(val, Integer):
+        code = val.intValue()
+    elif isinstance(val, Long):
+        lval = val.longValue()
+        if lval < 0 or lval > 255:
+            raise ArithmeticException("%c arg not in range(256)")
+        code = int(lval)
+    else:
+        raise ClassCastException(
+            "%c requires an integer in range(256) or a single byte"
+        )
+    if code < 0 or code > 255:
+        raise ArithmeticException("%c arg not in range(256)")
+    return code
+
+
+def _write_bpct_char(
+    out: ByteArrayOutputStream, val: Object, left_align: bool, width: int
+) -> None:
+    if _is_bytes(val):
+        raw = cast(bytes, val)
+        if len(raw) != 1:
+            raise ClassCastException(
+                "%c requires an integer in range(256) or a single byte"
+            )
+        _write_bytes_padded(out, raw, left_align, width, -1)
+        return
+    single = ByteArrayOutputStream()
+    single.write(_bpct_char_code(val))
+    _write_bytes_padded(out, single.toByteArray(), left_align, width, -1)
+
+
+def _write_bpct_item(
+    out: ByteArrayOutputStream,
+    val: Object,
+    conv_code: int,
+    alt: bool,
+    zero: bool,
+    left_align: bool,
+    sign: str,
+    width: int,
+    precision: int,
+) -> None:
+    if conv_code == 98 or conv_code == 115:
+        if not _is_bytes(val):
+            raise ClassCastException("%b requires a bytes-like object")
+        _write_bytes_padded(out, cast(bytes, val), left_align, width, precision)
+        return
+    if conv_code == 97 or conv_code == 114:
+        raw = str_encode(_ascii_text(val), "ISO-8859-1")
+        _write_bytes_padded(out, raw, left_align, width, precision)
+        return
+    if conv_code == 99:
+        _write_bpct_char(out, val, left_align, width)
+        return
+    conv = chr(conv_code)
+    if cast(String, "diuoxX").indexOf(conv) >= 0:
+        _write_ascii_str(
+            out,
+            _format_pct_int(val, conv, alt, zero, left_align, sign, width, precision),
+        )
+        return
+    if cast(String, "eEfFgG").indexOf(conv) >= 0:
+        _write_ascii_str(
+            out,
+            _format_pct_float(
+                val, conv, alt, zero, left_align, sign, width, precision
+            ),
+        )
+        return
+    raise IllegalArgumentException("unsupported format character '" + conv + "'")
+
+
+def _consume_bpct_spec(
+    template: bytes,
+    j_tmpl: String,
+    pos: int,
+    length: int,
+    arg: Object,
+    is_tup: bool,
+    tup_items: list[Object],
+    is_map: bool,
+    idx_box: list[int],
+    used_map_box: list[int],
+    out: ByteArrayOutputStream,
+) -> int:
+    has_key = False
+    map_key = b""
+    if pos < length and template[pos] == 40:
+        key_end = _find_balanced(j_tmpl, pos + 1, length, 40, 41, "incomplete format key")
+        map_key = template[pos + 1 : key_end]
+        pos = key_end + 1
+        has_key = True
+        used_map_box[0] = 1
+        if not is_map:
+            raise ClassCastException("format requires a mapping")
+    flags = _parse_pct_flags(j_tmpl, pos, length)
+    w_info = _parse_pct_width(j_tmpl, flags[0], length, arg, is_tup, tup_items, idx_box)
+    p_info = _parse_pct_precision(
+        j_tmpl, w_info[1], length, arg, is_tup, tup_items, idx_box
+    )
+    pos = _skip_pct_length_mod(j_tmpl, p_info[1], length)
+    if pos >= length:
+        raise IllegalArgumentException("incomplete format")
+    val = (
+        _bytes_map_item(cast(Map, arg), map_key)
+        if has_key
+        else _pct_next_arg(arg, is_tup, tup_items, idx_box)
+    )
+    sign = "+" if flags[4] == 2 else (" " if flags[4] == 1 else "")
+    _write_bpct_item(
+        out,
+        val,
+        template[pos],
+        flags[1] == 1,
+        flags[2] == 1,
+        flags[3] == 1 or w_info[2] == 1,
+        sign,
+        w_info[0],
+        p_info[0],
+    )
+    return pos + 1
+
+
+def _check_bpct_remaining(
+    used_map: int, is_tup: bool, is_map: bool, idx: int, tup_len: int
+) -> None:
+    if used_map != 0:
+        return
+    if is_tup and idx < tup_len:
+        raise ClassCastException(
+            "not all arguments converted during bytes formatting"
+        )
+    if not is_tup and not is_map and idx == 0:
+        raise ClassCastException(
+            "not all arguments converted during bytes formatting"
+        )
+
+
+def bytes_percent_format(template: bytes, arg: Object) -> bytes:
+    """Runtime ``bytes % arg`` matching CPython PEP 461 formatting."""
+    j_tmpl = String(template, "ISO-8859-1")
+    length = len(template)
+    is_tup = is_tuple(arg)
+    tup_items: list[Object] = as_array(arg) if is_tup else []
+    is_map = isinstance(arg, Map)
+    idx_box = [0]
+    used_map_box = [0]
+    out = ByteArrayOutputStream()
+    pos = 0
+    while pos < length:
+        code = template[pos]
+        if code != 37:
+            out.write(code)
+            pos = pos + 1
+            continue
+        if pos + 1 >= length:
+            raise IllegalArgumentException("incomplete format")
+        if template[pos + 1] == 37:
+            out.write(37)
+            pos = pos + 2
+            continue
+        pos = _consume_bpct_spec(
+            template,
+            j_tmpl,
+            pos + 1,
+            length,
+            arg,
+            is_tup,
+            tup_items,
+            is_map,
+            idx_box,
+            used_map_box,
+            out,
+        )
+    _check_bpct_remaining(
+        used_map_box[0], is_tup, is_map, idx_box[0], len(tup_items)
+    )
+    return out.toByteArray()
+
+
 def is_ui_thread() -> bool:
     return False
 
@@ -3740,6 +4657,61 @@ def aclose_promise(thing: Object) -> Promise:
 
 def aclose_object(thing: Object) -> None:
     aclose_promise(thing).get()
+
+
+class Slice:  # noqa: PLW1641
+    """Runtime representation of a Python ``slice(start, stop, step)`` object."""
+
+    start: int | None
+    stop: int | None
+    step: int | None
+
+    def __init__(
+        self, start: int | None, stop: int | None, step: int | None
+    ) -> None:
+        self.start = start
+        self.stop = stop
+        self.step = step
+
+    def indices(self, length: int) -> tuple[int, int, int]:
+        if length < 0:
+            raise IllegalArgumentException("length should not be negative")
+        step = 1 if self.step is None else self.step
+        if step == 0:
+            raise IllegalArgumentException("slice step cannot be zero")
+        lo = slice_start(
+            length,
+            0 if self.start is None else self.start,
+            step,
+            0 if self.start is None else 1,
+        )
+        hi = slice_stop(
+            length,
+            0 if self.stop is None else self.stop,
+            step,
+            0 if self.stop is None else 1,
+        )
+        return (lo, hi, step)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Slice):
+            return False
+        return (
+            same(self.start, other.start)
+            and same(self.stop, other.stop)
+            and same(self.step, other.step)
+        )
+
+    def __str__(self) -> str:
+        return (
+            "slice("
+            + str(self.start)
+            + ", "
+            + str(self.stop)
+            + ", "
+            + str(self.step)
+            + ")"
+        )
 
 
 def range(start: int, stop: int, step: int) -> Iterator[int]:

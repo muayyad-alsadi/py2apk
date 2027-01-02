@@ -124,6 +124,8 @@ class LocalType:
     properties: set[str] = field(default_factory=set)
     # The names of the properties that ``@<name>.setter`` marks.
     setters: set[str] = field(default_factory=set)
+    # The names of the properties that ``@<name>.deleter`` marks.
+    deleters: set[str] = field(default_factory=set)
     # Fields that only an assignment shows. A base class can own one.
     inferred: set[str] = field(default_factory=set)
 
@@ -148,25 +150,70 @@ _JSON_DUMPS = "json/dumps"
 _JSON_OBJECT = "org/json/JSONObject"
 
 
-def _is_dataclass_def(node: ast.ClassDef, imports: dict[str, str]) -> bool:
-    if len(node.decorator_list) != 1:
-        return False
-    decorator = node.decorator_list[0]
-    if isinstance(decorator, ast.Call):
-        # ``ty`` checks ``frozen``, and each Java object has slots. ``infer``
-        # writes the methods of ``order``.
-        names = {keyword.arg for keyword in decorator.keywords}
-        if decorator.args or not names <= {"frozen", "order", "slots"}:
-            return False
-        decorator = decorator.func
-    if isinstance(decorator, ast.Name):
-        return imports.get(decorator.id) == _DATACLASS_DECORATOR
-    if isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name):
+_DATACLASS_OPTION_NAMES = frozenset(
+    {"init", "repr", "eq", "order", "frozen", "slots"}
+)
+
+
+@dataclass(frozen=True)
+class _DataclassOptions:
+    init: bool = True
+    repr: bool = True
+    eq: bool = True
+    order: bool = False
+    frozen: bool = False
+    slots: bool = False
+
+
+def _parse_dataclass_options(decorator: ast.expr) -> _DataclassOptions:
+    """Validate and parse keyword arguments on ``@dataclass(...)``."""
+    if not isinstance(decorator, ast.Call):
+        return _DataclassOptions()
+    if decorator.args:
+        raise _NodeError(decorator, "dataclass accepts only keyword arguments")
+    values: dict[str, bool] = {}
+    for keyword in decorator.keywords:
+        arg = keyword.arg
+        if arg is None or arg not in _DATACLASS_OPTION_NAMES:
+            raise _NodeError(
+                keyword, f"unsupported dataclass option {arg!r}"
+            )
+        if not (
+            isinstance(keyword.value, ast.Constant)
+            and isinstance(keyword.value.value, bool)
+        ):
+            raise _NodeError(
+                keyword.value,
+                f"dataclass option {arg!r} requires a boolean literal",
+            )
+        values[arg] = keyword.value.value
+    options = _DataclassOptions(**values)
+    if options.order and not options.eq:
+        raise _NodeError(decorator, "eq must be True if order is True")
+    return options
+
+
+def _is_dataclass_target(target: ast.expr, imports: dict[str, str]) -> bool:
+    if isinstance(target, ast.Name):
+        return imports.get(target.id) == _DATACLASS_DECORATOR
+    if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
         return (
-            decorator.attr == "dataclass"
-            and imports.get(decorator.value.id) == _DATACLASS_MODULE
+            target.attr == "dataclass"
+            and imports.get(target.value.id) == _DATACLASS_MODULE
         )
     return False
+
+
+def _dataclass_options(
+    node: ast.ClassDef, imports: dict[str, str]
+) -> _DataclassOptions | None:
+    if len(node.decorator_list) != 1:
+        return None
+    decorator = node.decorator_list[0]
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if not _is_dataclass_target(target, imports):
+        return None
+    return _parse_dataclass_options(decorator)
 
 
 def _match_numeric_literal(
@@ -536,6 +583,7 @@ _BUILTIN_TYPES = {
     "long": "J",
     "str": _STRING,
     "bytes": "[B",
+    "slice": "Lpy2apk/Slice;",
     "type": "Ljava/lang/Class;",
     "None": "V",
 }
@@ -1233,7 +1281,7 @@ def _plan_format_spec(spec: FormatSpec, descriptor: str) -> FormatPlan:
 
 
 def _parse_percent_template(
-    template: str, *, allow_extended: bool = False
+    template: str, *, allow_extended: bool = False, bytes_mode: bool = False
 ) -> list[PercentPart]:
     """Parse a Python literal '%' formatting template into literal and spec parts."""
     parts: list[PercentPart] = []
@@ -1261,7 +1309,7 @@ def _parse_percent_template(
             continue
         flush_literal()
         spec, index = _parse_percent_spec(
-            template, index, allow_extended=allow_extended
+            template, index, allow_extended=allow_extended, bytes_mode=bytes_mode
         )
         parts.append(PercentPart(spec=spec))
     flush_literal()
@@ -1300,8 +1348,19 @@ def _percent_number(
     return _spec_size(template[index:end], label), False, end
 
 
+def _validate_percent_conversion(conv: str, *, bytes_mode: bool) -> None:
+    if conv == "b" and not bytes_mode:
+        raise ValueError("'%b' is not supported in percent formatting")
+    if conv != "b" and conv not in _PERCENT_CONVERSIONS:
+        raise ValueError(f"unsupported percent format conversion {conv!r}")
+
+
 def _parse_percent_spec(
-    template: str, index: int, *, allow_extended: bool = False
+    template: str,
+    index: int,
+    *,
+    allow_extended: bool = False,
+    bytes_mode: bool = False,
 ) -> tuple[PercentSpec, int]:
     """Parse one placeholder that starts after its ``%``; return it and the next index."""
     length = len(template)
@@ -1330,10 +1389,7 @@ def _parse_percent_spec(
     if index >= length:
         raise ValueError("incomplete format at end of template")
     conv = template[index]
-    if conv == "b":
-        raise ValueError("'%b' is not supported in percent formatting")
-    if conv not in _PERCENT_CONVERSIONS:
-        raise ValueError(f"unsupported percent format conversion {conv!r}")
+    _validate_percent_conversion(conv, bytes_mode=bytes_mode)
     spec = PercentSpec(
         flags=flags,
         width=width,
@@ -1556,6 +1612,8 @@ def _project_root(source: Path) -> Path:
 
 def _mangle_descriptor(descriptor: str) -> str:
     """Encode one JVM descriptor so it can sit inside a class name."""
+    if descriptor == "...":
+        return "var"
     if descriptor in _DESCRIPTOR_PRIMITIVES:
         return descriptor
     if descriptor.startswith("["):
@@ -1567,6 +1625,8 @@ def _mangle_descriptor(descriptor: str) -> str:
 
 def _unmangle_descriptor(encoded: str) -> str | None:
     """Invert :func:`_mangle_descriptor`, or return None when it does not."""
+    if encoded == "var":
+        return "..."
     if encoded in _DESCRIPTOR_PRIMITIVES:
         return encoded
     if encoded.startswith("A"):
@@ -1665,10 +1725,17 @@ def _promise_type(element: str) -> str:
     return _Typed(f"L{_PY2APK_PROMISE};", (element,))
 
 
+_ASYNCIO_QUEUE = "asyncio/Queue"
+
+
 def _is_promise_ref(node: ast.expr, imports: dict[str, str]) -> bool:
     return _matches_imported_ref(node, imports, _PY2APK_PROMISE) or (
         _matches_imported_ref(node, imports, "asyncio/Task")
     )
+
+
+def _is_asyncio_queue_ref(node: ast.expr, imports: dict[str, str]) -> bool:
+    return _matches_imported_ref(node, imports, _ASYNCIO_QUEUE)
 
 
 def _async_interface_ref(node: ast.expr, imports: dict[str, str]) -> str | None:
@@ -1681,8 +1748,8 @@ def _async_interface_ref(node: ast.expr, imports: dict[str, str]) -> str | None:
 
 def _callable_parts(
     node: ast.expr, imports: dict[str, str]
-) -> tuple[list[ast.expr], ast.expr] | None:
-    """Return ``Callable[[...], R]`` parts, or None when ``node`` is not one."""
+) -> tuple[list[ast.expr] | None, ast.expr] | None:
+    """Return ``Callable[[...], R]`` or ``Callable[..., R]`` parts, or None."""
     if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
         return None
     if imports.get(node.value.id) != _PY2APK_CALLABLE:
@@ -1694,7 +1761,7 @@ def _callable_parts(
         )
     parameters, result = sliced.elts
     if isinstance(parameters, ast.Constant) and parameters.value is Ellipsis:
-        raise JasminCompilerError("Callable[..., R] is not supported")
+        return None, result
     if not isinstance(parameters, ast.List):
         raise JasminCompilerError(
             "Callable parameters must be a list, as in Callable[[int], int]"

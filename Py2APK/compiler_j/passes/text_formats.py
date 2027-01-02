@@ -211,20 +211,34 @@ def _resolve_or_reject_global(name_node: ast.Name, ctx: Ctx) -> ast.Constant | N
     value = _resolve_const_str(name_node, ctx)
     if value is not None:
         return _const_at(value, name_node)
-    if _is_mutable_str_global_ref(name_node, ctx):
-        ctx.error(
-            name_node,
-            f"format template {name_node.id!r} is a mutable global; "
-            "use a module constant",
-        )
     return None
+
+
+def _is_str_expr(expr: ast.expr, ctx: Ctx) -> bool:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return True
+    if isinstance(expr, ast.JoinedStr):
+        return True
+    if isinstance(expr, ast.Name) and _is_mutable_str_global_ref(expr, ctx):
+        return True
+    known, local = _enclosing_context(ctx)
+    ann = expr_type_of(expr, known, local)
+    return isinstance(ann, ast.Name) and ann.id == "str"
+
+
+def _is_bytes_expr(expr: ast.expr, ctx: Ctx) -> bool:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, bytes):
+        return True
+    known, local = _enclosing_context(ctx)
+    ann = expr_type_of(expr, known, local)
+    return isinstance(ann, ast.Name) and ann.id == "bytes"
 
 
 # --- Processor 0: module-constant format templates and specs ---
 
 
 def is_const_template(node: ast.AST, ctx: Ctx) -> bool:
-    if not ctx.str_constants and not ctx.global_names:
+    if not ctx.str_constants:
         return False
     if isinstance(node, ast.FormattedValue):
         return isinstance(node.format_spec, ast.JoinedStr) and _has_const_spec_piece(
@@ -233,16 +247,7 @@ def is_const_template(node: ast.AST, ctx: Ctx) -> bool:
     target = _template_name_expr(node, ctx)
     if target is None:
         return False
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "format"
-    ):
-        return _resolve_const_str(target, ctx) is not None
-    return (
-        _resolve_const_str(target, ctx) is not None
-        or _is_mutable_str_global_ref(target, ctx)
-    )
+    return _resolve_const_str(target, ctx) is not None
 
 
 def lower_const_template(node: ast.AST, ctx: Ctx) -> ast.AST:
@@ -465,31 +470,43 @@ def _parse_str_format_template(
 # --- Processor 2: str.format ---
 
 
-def _is_literal_str_method(node: ast.AST, attr: str) -> bool:
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == attr
-        and isinstance(node.func.value, ast.Constant)
-        and isinstance(node.func.value.value, str)
+def _py2apk_call(
+    name: str,
+    args: list[ast.expr],
+    ctx: Ctx,
+    keywords: list[ast.keyword] | None = None,
+) -> ast.Call:
+    ctx.ensure_import("py2apk", name)
+    return ast.Call(
+        func=ast.Name(name, ast.Load()),
+        args=args,
+        keywords=[] if keywords is None else keywords,
     )
 
 
 def is_str_format(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
-    return _is_literal_str_method(node, "format")
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and _is_str_expr(node.func.value, ctx)
+    )
 
 
 def lower_str_format(node: ast.AST, ctx: Ctx) -> ast.AST:
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
         return node
     template_node = node.func.value
-    if not (isinstance(template_node, ast.Constant) and isinstance(template_node.value, str)):
-        return node
-    if any(isinstance(arg, ast.Starred) for arg in node.args) or any(
+    has_unpack = any(isinstance(arg, ast.Starred) for arg in node.args) or any(
         kw.arg is None for kw in node.keywords
+    )
+    if (
+        not (isinstance(template_node, ast.Constant) and isinstance(template_node.value, str))
+        or has_unpack
     ):
-        ctx.error(node, "starred or **kwargs arguments are not supported in str.format()")
+        return _py2apk_call(
+            "str_format", [template_node, *node.args], ctx, list(node.keywords)
+        )
 
     all_args: list[ast.expr] = list(node.args)
     kw_index: dict[str, int] = {}
@@ -586,18 +603,22 @@ def _build_format_joined(
 
 
 def is_str_format_map(node: ast.AST, ctx: Ctx) -> bool:
-    _ = ctx
-    return _is_literal_str_method(node, "format_map")
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format_map"
+        and _is_str_expr(node.func.value, ctx)
+    )
 
 
 def lower_str_format_map(node: ast.AST, ctx: Ctx) -> ast.AST:
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
         return node
-    template_node = node.func.value
-    if not (isinstance(template_node, ast.Constant) and isinstance(template_node.value, str)):
-        return node
     if node.keywords or len(node.args) != 1 or isinstance(node.args[0], ast.Starred):
         ctx.error(node, "str.format_map() takes exactly one mapping argument")
+    template_node = node.func.value
+    if not (isinstance(template_node, ast.Constant) and isinstance(template_node.value, str)):
+        return _py2apk_call("str_format_map", [template_node, node.args[0]], ctx)
     mapping = node.args[0]
     items = _parse_str_format_template(
         template_node.value, template_node, ctx, mapping_mode=True
@@ -690,18 +711,33 @@ def _tuple_arity_of(expr: ast.expr, ctx: Ctx) -> int | None:
     return _tuple_arity(expr_type_of(expr, known, local))
 
 
-def is_percent_format(node: ast.AST, ctx: Ctx) -> bool:
-    if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)):
-        return False
-    if not (isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)):
-        return False
-    parts = _try_parse_pct_template(node.left.value)
-    if parts is None:
-        return False
-    if isinstance(node.right, ast.Dict):
+def _is_varlen_tuple_ann(ann: ast.expr | None) -> bool:
+    if isinstance(ann, ast.Name) and ann.id == "tuple":
         return True
-    if not isinstance(node.right, ast.Tuple) and _tuple_arity_of(node.right, ctx) is not None:
-        return True
+    if not (
+        isinstance(ann, ast.Subscript)
+        and isinstance(ann.value, ast.Name)
+        and ann.value.id == "tuple"
+    ):
+        return False
+    sub = ann.slice
+    if isinstance(sub, ast.Tuple):
+        return (
+            len(sub.elts) == 2
+            and isinstance(sub.elts[1], ast.Constant)
+            and sub.elts[1].value is Ellipsis
+        )
+    return isinstance(sub, ast.Constant) and sub.value is Ellipsis
+
+
+def _is_dynamic_pct_rhs(right: ast.expr, ctx: Ctx) -> bool:
+    if isinstance(right, ast.Tuple):
+        return any(isinstance(item, ast.Starred) for item in right.elts)
+    known, local = _enclosing_context(ctx)
+    return _is_varlen_tuple_ann(expr_type_of(right, known, local))
+
+
+def _has_extended_pct_spec(parts: list[PercentPart]) -> bool:
     for part in parts:
         spec = part.spec
         if spec is None:
@@ -714,6 +750,24 @@ def is_percent_format(node: ast.AST, ctx: Ctx) -> bool:
         ):
             return True
     return False
+
+
+def is_percent_format(node: ast.AST, ctx: Ctx) -> bool:
+    if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)):
+        return False
+    if not (isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)):
+        return False
+    parts = _try_parse_pct_template(node.left.value)
+    if parts is None:
+        return False
+    if _is_dynamic_pct_rhs(node.right, ctx) or isinstance(node.right, ast.Dict):
+        return True
+    if (
+        not isinstance(node.right, ast.Tuple)
+        and _tuple_arity_of(node.right, ctx) is not None
+    ):
+        return True
+    return _has_extended_pct_spec(parts)
 
 
 def _append_size(
@@ -1114,10 +1168,11 @@ def lower_percent_format(node: ast.AST, ctx: Ctx) -> ast.AST:
     parts = _try_parse_pct_template(node.left.value)
     if parts is None:
         return node
+    if _is_dynamic_pct_rhs(node.right, ctx):
+        return _py2apk_call("percent_format", [node.left, node.right], ctx)
 
     specs = [part.spec for part in parts if part.spec is not None]
-    has_mapping_key = any(spec.key is not None for spec in specs)
-    if has_mapping_key:
+    if any(spec.key is not None for spec in specs):
         return _lower_percent_mapping(node, parts, ctx)
 
     if not specs and isinstance(node.right, ast.Dict):

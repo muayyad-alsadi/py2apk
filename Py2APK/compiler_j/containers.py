@@ -602,19 +602,32 @@ class _ContainersMixin(_CompilerBase):
         return True
 
     def _delete_statement(self, node: ast.Delete) -> None:
-        """Lower ``del name`` and stepped slice deletion."""
+        """Lower ``del name``, ``del obj.prop``, and stepped slice deletion."""
         for target in node.targets:
             if isinstance(target, ast.Name):
                 if self.locals.pop(target.id, None) is None:
                     raise self.error(target, f"unknown local {target.id!r}")
                 self.list_elements.pop(target.id, None)
                 continue
+            if isinstance(target, ast.Attribute):
+                deleter = self._property_deleter(target)
+                if deleter is None:
+                    raise self.error(
+                        target,
+                        f"cannot delete attribute {target.attr!r} without a deleter",
+                    )
+                _ = self._expression(target.value)
+                self._instruction(
+                    f"invokevirtual {deleter.owner}/$del${target.attr}"
+                    f"{deleter.descriptor}"
+                )
+                continue
             if isinstance(target, ast.Subscript) and isinstance(
                 target.slice, ast.Slice
             ):
                 self._slice_delete(target, target.slice)
                 continue
-            raise self.error(target, "del accepts a name or one item")
+            raise self.error(target, "del accepts a name, property, or one item")
 
     # Literals for a place that has a type
 

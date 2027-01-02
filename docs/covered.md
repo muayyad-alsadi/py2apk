@@ -1619,8 +1619,19 @@ Additional supported forms:
   mutating `list[T]` parameters (keeping read-only `list[T]` and `main(args)`
   as zero-overhead `[T` arrays).
 - Runtime dynamic and composed format specs (`format(x, spec)`,
-  `f"{x:{spec}}"`, `"{:{}}".format(...)`, `z`, `n` in C locale) via
-  `py2apk.format_value`.
+  `f"{x:{spec}}"`, `"{:{}}".format(...)`, `z`, `n` in C locale), runtime
+  non-literal templates (`tmpl.format(...)`, `tmpl.format_map(m)`,
+  `tmpl % x`), `*args`/`**kwargs` in `str.format`, and `bytes %` (including
+  `b"%b"`) via `py2apk` helpers.
+- First-class `slice` objects (`s = slice(...)`, `xs[s]`, `xs[s] = rhs`,
+  `del xs[s]`, `s.indices(n)`), optional `int | None` slice bounds, and
+  multi-index tuple subscripts (`a[1, 2]`).
+- `@dataclass(eq=..., init=..., repr=...)`, `@<name>.deleter` with
+  `del obj.prop`, `asyncio.Queue[T]`, `gzip.compress(data, compresslevel, mtime)`,
+  cross-module mutable globals (`other.x += 1` and `from other import x`),
+  `Callable[..., R]`, `lambda *args`/`**kwargs`, keyword calls on locally
+  bound function values, alias-safe `a = {}; a |= {...}`, and custom
+  `__or__`/`__ior__` on user classes.
 
 ```python
 def square(n: int) -> int:

@@ -65,3 +65,6 @@
 - `gzip.open` and `gzip.GzipFile`.
 - `del obj.attr` on plain fields without a `@<name>.deleter`.
 - Runtime-generic `asyncio.Queue[T]` reification on the JVM.
+
+## Git Pin Points
+- goal claimed: `09af3e8`

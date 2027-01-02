@@ -47,6 +47,8 @@ from Py2APK.compiler_j.infer import InferredField
 from Py2APK.compiler_j.passes.facts import get_function_facts
 from Py2APK.compiler_j.runtime import RUNTIME_METHODS
 from Py2APK.compiler_j.types import (
+    _ARRAY_LOAD,
+    _ARRAY_STORE,
     _ASYNC_ITERATOR_DESCRIPTOR,
     _BOX_METHODS,
     _BOXED,
@@ -72,12 +74,13 @@ from Py2APK.compiler_j.types import (
     _await_generator_return,
     _constant_annotation_descriptor,
     _dataclass_default_message,
+    _dataclass_options,
+    _DataclassOptions,
     _DefaultField,
     _descriptor,
     _field_default,
     _function_type,
     _internal_name,
-    _is_dataclass_def,
     _is_function_type,
     _is_literal_node,
     _is_mutable_literal,
@@ -328,8 +331,9 @@ class _ModuleBaseMixin(_CompilerBase):
             and not _is_contextmanager_def(node, self.imports)
         ):
             raise self.error(
-                node, "the method decorators are @property, @<name>.setter, "
-                "@staticmethod, and @contextmanager"
+                node,
+                "the method decorators are @property, @<name>.setter, "
+                "@<name>.deleter, @staticmethod, and @contextmanager",
             )
         if kind == "staticmethod":
             return self._parameter_signature(node)
@@ -588,10 +592,26 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         if self._container_augmented_assign(node):
             return
         if isinstance(node.target, ast.Name):
-            value = ast.BinOp(node.target, node.op, node.value)
-            self._assign(node.target, ast.copy_location(value, node))
+            load_target = ast.copy_location(
+                ast.Name(node.target.id, ast.Load()), node.target
+            )
+            self._assign_augmented_value(node, node.target, load_target)
             return
         self._place_augmented_assign(node)
+
+    def _assign_augmented_value(
+        self, node: ast.AugAssign, store_target: ast.expr, load_target: ast.expr
+    ) -> None:
+        if isinstance(node.op, ast.BitOr) and not _is_empty_container(node.value):
+            call = self._dunder_call(load_target, "__ior__", [node.value])
+            if call is not None:
+                if self._type_of(call) == "V":
+                    _ = self._expression(call)
+                else:
+                    self._assign(store_target, call)
+                return
+        value = ast.copy_location(ast.BinOp(load_target, node.op, node.value), node)
+        self._assign(store_target, value)
 
     if TYPE_CHECKING:
         def _property_access(
@@ -820,11 +840,11 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
                 ast.Subscript(recv_load, idx_load, ast.Load()), target
             )
         else:
-            value = ast.BinOp(target, node.op, node.value)
-            self._assign(target, ast.copy_location(value, node))
+            load_target = copy.deepcopy(target)
+            load_target.ctx = ast.Load()
+            self._assign_augmented_value(node, target, load_target)
             return
-        value = ast.copy_location(ast.BinOp(load_target, node.op, node.value), node)
-        self._assign(store_target, value)
+        self._assign_augmented_value(node, store_target, load_target)
 
     def _ann_assign(self, node: ast.AnnAssign) -> None:
         if node.value is None:
@@ -891,8 +911,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             constant = self.imported_constants.get(node.id)
             if constant is not None:
                 owner, field_name, descriptor = constant
-                self._instruction(f"getstatic {owner}/{field_name} {descriptor}")
-                return descriptor
+                return self._load_static_field(owner, field_name, descriptor)
             math_value = self._math_constants.get(node.id)
             if math_value is not None:
                 return self._expression(
@@ -1669,15 +1688,17 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self.super_internal = base
         return []
 
-    def _validate_class_header(self, node: ast.ClassDef) -> bool:
-        is_dataclass = _is_dataclass_def(node, self.imports)
-        if node.keywords or (node.decorator_list and not is_dataclass):
+    def _validate_class_header(
+        self, node: ast.ClassDef
+    ) -> _DataclassOptions | None:
+        dc_options = _dataclass_options(node, self.imports)
+        if node.keywords or (node.decorator_list and dc_options is None):
             raise self.error(
                 node, "class decorators and class keywords are unsupported"
             )
-        if is_dataclass and node.bases:
+        if dc_options is not None and node.bases:
             raise self.error(node, "dataclass inheritance is unsupported")
-        return is_dataclass
+        return dc_options
 
     def _collect_class_ann_assign(
         self,
@@ -1708,12 +1729,22 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         constants.extend(_default_clinit_entries(signature))
         if item.name == "__init__":
             return
-        is_setter = Py2APK.compiler_j.ast_util.method_kind(item) == "setter"
-        if is_setter and (len(signature.parameters) != 1 or signature.result != "V"):
-            raise self.error(
-                item, "a property setter takes one value and returns None"
-            )
-        key = f"$set${item.name}" if is_setter else item.name
+        kind = Py2APK.compiler_j.ast_util.method_kind(item)
+        if kind == "setter":
+            if len(signature.parameters) != 1 or signature.result != "V":
+                raise self.error(
+                    item, "a property setter takes one value and returns None"
+                )
+            key = f"$set${item.name}"
+        elif kind == "deleter":
+            if signature.parameters or signature.result != "V":
+                raise self.error(
+                    item,
+                    "a property deleter takes no arguments and returns None",
+                )
+            key = f"$del${item.name}"
+        else:
+            key = item.name
         self.methods[key] = signature
 
     def _collect_class_members(
@@ -1762,7 +1793,8 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self.lines.append("")
 
     def _compile_class(self, node: ast.ClassDef) -> None:
-        is_dataclass = self._validate_class_header(node)
+        dc_options = self._validate_class_header(node)
+        is_dataclass = dc_options is not None
         self._begin_type()
         self.class_name = node.name
         self.class_internal = "/".join(filter(None, (self.package, node.name)))
@@ -1781,7 +1813,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         ) and not _in_stdlib(self.source)
         self._emit_clinit(constants, warm_pool=warm)
 
-        self._emit_class_constructors(node, functions, is_dataclass, dc_defaults)
+        self._emit_class_constructors(node, functions, dc_options, dc_defaults)
         self._bind_generators(functions)
         self._bind_context_managers(functions)
         self._bind_async_generators(functions)
@@ -1989,7 +2021,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         self,
         node: ast.ClassDef,
         functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        is_dataclass: bool,
+        dc_options: _DataclassOptions | None,
         dc_defaults: dict[str, ast.Constant],
     ) -> None:
         constructors = [
@@ -1997,7 +2029,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             for function in functions
             if isinstance(function, ast.FunctionDef) and function.name == "__init__"
         ]
-        if is_dataclass:
+        if dc_options is not None and dc_options.init:
             self._emit_dataclass(node, functions, dc_defaults)
             return
         if len(constructors) > 1:
@@ -2091,6 +2123,7 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             async_iter_returns=dict(self.async_iter_returns),
             properties=known.properties if known is not None else set(),
             setters=known.setters if known is not None else set(),
+            deleters=known.deleters if known is not None else set(),
         )
 
     def _emit_dataclass_constructor(
@@ -2315,9 +2348,13 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
         try:
             if self._compile_special_method(node, constructor=constructor):
                 return
-            method_key = (
-                f"$set${node.name}" if Py2APK.compiler_j.ast_util.method_kind(node) == "setter" else node.name
-            )
+            kind = Py2APK.compiler_j.ast_util.method_kind(node)
+            if kind == "setter":
+                method_key = f"$set${node.name}"
+            elif kind == "deleter":
+                method_key = f"$del${node.name}"
+            else:
+                method_key = node.name
             signature = (
                 self._constructor_signature(node)
                 if constructor
@@ -2585,12 +2622,56 @@ class _ModuleCoreMixin(_ModuleBaseMixin):
             self._load_local(held)
             self._instruction(opcode)
 
+    def _load_static_field(self, owner: str, name: str, descriptor: str) -> str:
+        """Load a static field, unboxing ``$glob_<name>`` for mutable globals."""
+        local = self.project.get(owner)
+        box_field = f"$glob_{name}"
+        box_desc = local.static_fields.get(box_field) if local is not None else None
+        if box_desc is not None:
+            jvm_box = _jvm_descriptor(box_desc)
+            self._instruction(f"getstatic {owner}/{box_field} {jvm_box}")
+            if box_desc.startswith("["):
+                self._instruction("iconst_0")
+                self._instruction(_ARRAY_LOAD.get(descriptor, "aaload"))
+                return descriptor
+            jvm_val = _jvm_descriptor(descriptor)
+            self._instruction(f"getfield {box_desc[1:-1]}/v {jvm_val}")
+            return descriptor
+        self._instruction(f"getstatic {owner}/{name} {_jvm_descriptor(descriptor)}")
+        return descriptor
+
+    def _store_mutable_global(self, target: ast.Attribute, value: ast.expr) -> bool:
+        """Store into ``other.<name>`` when ``other`` exports ``$glob_<name>``."""
+        constant = self._constant_owner(target)
+        if constant is None:
+            return False
+        owner, val_desc = constant
+        local = self.project.get(owner)
+        box_field = f"$glob_{target.attr}"
+        box_desc = local.static_fields.get(box_field) if local is not None else None
+        if box_desc is None:
+            return False
+        jvm_box = _jvm_descriptor(box_desc)
+        self._instruction(f"getstatic {owner}/{box_field} {jvm_box}")
+        if box_desc.startswith("["):
+            self._instruction("iconst_0")
+            self._emit_as(value, val_desc)
+            self._instruction(_ARRAY_STORE.get(val_desc, "aastore"))
+            return True
+        self._emit_as(value, val_desc)
+        self._instruction(f"putfield {box_desc[1:-1]}/v {_jvm_descriptor(val_desc)}")
+        return True
+
     def _assign(self, target: ast.expr, value: ast.expr) -> None:
         if isinstance(target, ast.Tuple | ast.List):
             self._unpack_assign(target, value)
             return
         if isinstance(target, ast.Subscript):
             self._subscript_store(target, value)
+            return
+        if isinstance(target, ast.Attribute) and self._store_mutable_global(
+            target, value
+        ):
             return
         descriptor = self._assigned_value(target, value, self._held_number(target))
         self._record_promise_store(target, value, descriptor, None)

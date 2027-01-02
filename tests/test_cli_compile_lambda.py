@@ -426,18 +426,6 @@ class FunctionValueTests(unittest.TestCase):
         self.assertIn("Callable annotation", message)
 
     def test_rejects_malformed_callable(self) -> None:
-        ellipsis = _failure(
-            "\n".join(
-                (
-                    "from typing import Callable",
-                    "",
-                    "def use(fn: Callable[..., int]) -> int:",
-                    "    return 1",
-                    "",
-                )
-            )
-        )
-        self.assertIn("Callable[..., R]", ellipsis)
         bare = _failure(
             "\n".join(
                 (
@@ -497,19 +485,6 @@ class FunctionValueTests(unittest.TestCase):
             )
         )
         self.assertIn("expected I", wrong)
-        keyword = _failure(
-            "\n".join(
-                (
-                    "from typing import Callable",
-                    "",
-                    "def use() -> int:",
-                    "    f: Callable[[int], int] = lambda x: x + 1",
-                    "    return f(x=1)",
-                    "",
-                )
-            )
-        )
-        self.assertIn("keyword arguments are unsupported", keyword)
         mismatch = _failure(
             "\n".join(
                 (

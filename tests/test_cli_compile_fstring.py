@@ -697,8 +697,6 @@ class FormatSpecCompileTests(unittest.TestCase):
         self.assertIn('ldc "100%"', run)
 
         bad_cases = (
-            ('x = tmpl % count', "tmpl: str, count: int", "string literal template"),
-            ('x = b"%d" % count', "count: int", "bytes percent"),
             ('x = "%b" % count', "count: int", "%b"),
             ('x = "%d %d" % count', "count: int", "not enough arguments"),
             ('x = "%d %d" % (count,)', "count: int", "not enough arguments"),
@@ -707,8 +705,6 @@ class FormatSpecCompileTests(unittest.TestCase):
             ('x = "%d" % label', "label: str", "not supported for str"),
             ('x = "%x" % rate', "rate: double", "not supported for float"),
             ('x = "%d" % None', "count: int", "not supported for None"),
-            ('x = tmpl.format(count)', "tmpl: str, count: int", "format"),
-            ('x = tmpl.format_map(m)', "tmpl: str, m: dict[str, str]", "format_map"),
         )
         for statement, params, expected in bad_cases:
             with self.subTest(statement=statement):

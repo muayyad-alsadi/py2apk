@@ -95,7 +95,7 @@ possible optimizer for that Smali, not part of the current pipeline.
   `cast(int, text[i])` is an intentional JVM `char` codepoint cast).
 * The typed language subset is still the one the templates use, plus
   f-strings and the `java.lang` aliases in the sections below. Keyword
-  arguments are not implemented. `try`, `raise`, and `with` compile.
+  arguments, `try`, `raise`, and `with` compile.
   An expression `lambda` can implement an interface that has one method.
 
 ## Type checking
@@ -135,9 +135,10 @@ literal spec, and constant-template `%` formatting (including `%(name)...`
 mappings, `*` width/precision, and `%ld`/`%hd`/`%Lf`) now compile through
 `String.format(Locale.ROOT, ...)` and `py2apk` helpers.
 
-Still out of scope: non-literal templates (`tmpl.format(...)` / `tmpl % x`),
-`*args`/`**kwargs` in `str.format`, `bytes %` (including `b"%b"`), and
-`!a`/`%a` on non-scalar types.
+Runtime non-literal templates (`tmpl.format(...)`, `tmpl.format_map(m)`,
+`tmpl % x`), `*args`/`**kwargs` in `str.format`, and `bytes %` (including
+`b"%b"`) now compile via `py2apk` helpers. Still out of scope: `!a`/`%a` on
+non-scalar types.
 
 ## Names that stay Java
 
@@ -145,7 +146,6 @@ These are not aliased. The Java call is what you write.
 
 [Python that does not compile](docs/not-covered.md) has the full list.
 
-* `map` of more than one sequence, and `filter(None, xs)`.
 * `range`. `range(stop)`, `range(start, stop)`, and
   `range(start, stop, step)` lower to an `int` generator and compile.
   The result is not a CPython `range` object.

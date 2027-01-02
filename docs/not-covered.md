@@ -81,14 +81,10 @@ def only_pos(x: int, /) -> None: ...
 def show(value: int | str) -> None: ...
 ```
 
-- Positional-only parameters (`/`). (`*args`, `**kwargs`, and keyword-only
-  `*` parameters compile.)
 - A union of two non-`None` types. `T | None` compiles. Use `object` and
   `isinstance` for a value of any type.
-- Decorators on nested functions, local classes inside functions, and
-  `lambda` with `*args` or `**kwargs`.
-- Cross-module mutable `global` (`from other import count`) and unannotated
-  `None` module `global` variables (`x = None` without `T | None`).
+- Decorators on nested functions and local classes inside functions.
+- Unannotated `None` module `global` variables (`x = None` without `T | None`).
 - A default value that is not a literal or module constant, such as a
   function call. Use `None`, and test for it.
 - `f(*items)` into a fixed-arity function with omitted required parameters,
@@ -116,14 +112,12 @@ arguments, so this stays a named class:
 call.enqueue(lambda: self.showStatus("ok"))
 ```
 
-`Callable[..., R]`, `lambda` with `*args`/`**kwargs`, escaping multi-arity
-defaulted callables, and a keyword call of a function value do not compile.
+`Callable[..., R]`, `lambda *args`/`**kwargs`, multi-arity defaulted callables,
+and keyword calls of locally bound function values compile; keyword calls on
+opaque function-typed parameters remain unsupported.
 
 ## Expressions and statements
 
-- Runtime `slice` objects stored in variables (`s = slice(1, 5)`) and
-  `a[1, 2]`. (Inline `xs[slice(...)]`, stepped slice assignment, and
-  stepped slice deletion compile.)
 - `bytearray`.
 - A `yield` that receives a sent value, `yield` in a `lambda`, and
   `yield from` in an `async def` (which CPython also rejects).
@@ -139,14 +133,12 @@ text = local_tmpl.format(count)
 text = local_tmpl % count
 ```
 
-A runtime, local, class, or cross-module non-literal template
-(`local_tmpl.format(...)`, `local_tmpl.format_map(m)`, or
-`local_tmpl % x`), `*args`/`**kwargs` in `str.format`, variable-length
-tuple `%` operands, `%b` (which CPython also rejects on `str`), and
-`bytes %` formatting do not compile. (Module-constant templates,
-dynamic/composed format specs in `f"{x:{spec}}"` and `format(x, spec)`,
-`z` and `n` in C locale, `%.*d`, negative `%0*d` width, and known-arity
-tuple variables in `%` compile.)
+`%b` on `str` (which CPython also rejects with `ValueError`) does not compile.
+(Runtime templates `local_tmpl.format(...)`, `local_tmpl.format_map(m)`,
+`local_tmpl % x`, `*args`/`**kwargs` in `str.format`, variable-length tuple
+`%` operands, `bytes %` including `b"%b"`, dynamic/composed format specs, `z`
+and `n` in C locale, `%.*d`, negative `%0*d` width, and known-arity tuple
+variables in `%` all compile.)
 
 A literal width or precision above 1000000 is rejected at compile time. A
 nested width or precision above 1000000 raises `IllegalArgumentException` at
@@ -299,7 +291,6 @@ all threads at once:
   `from asyncio import to_thread`) that returns a non-primitive class or
   list must be annotated `-> object` with a typed target at the `await`
   site.
-- `asyncio.Queue[int]` does not compile. Write `asyncio.Queue`.
 - No `except*` syntax (`except ExceptionGroup as eg:` works), no event loop
   objects, transports, `start_server`, or subprocesses.
 - Long CPU loops without `await` do not preempt automatically (measured
@@ -327,12 +318,11 @@ class User:
 ```
 
 - Two base classes, a nested class with members, and a decorator other than
-  `@property`, `@<name>.setter`, `@staticmethod`, `@contextmanager`,
-  `@total_ordering`, and `@dataclass`.
-- Property `@<name>.deleter`.
-- `@dataclass` with `eq`, `init`, or `repr`, and a dataclass with a
-  base dataclass. `frozen` and `slots` compile, but only the type checker
-  stops a change of a frozen object.
+  `@property`, `@<name>.setter`, `@<name>.deleter`, `@staticmethod`,
+  `@contextmanager`, `@total_ordering`, and `@dataclass`.
+- A dataclass with a base dataclass. (`eq`, `init`, `repr`, `order`,
+  `frozen`, and `slots` compile; only the type checker stops a change of a
+  frozen object.)
 - Runtime annotations and a generic `Signature`. Retrofit needs them for
   `ApiService`, so declaring it does not compile. Implementing `Callback` in a
   named class does.
@@ -354,9 +344,9 @@ The `minSdkVersion` check covers invokes, catalog static field reads
 
 `bisect`, `itertools`, `fnmatch`, `html.escape`, `urllib.parse`,
 `textwrap`, `shlex`, `colorsys`, `calendar`, `fractions`, `gzip`, `re`, and
-`contextlib` compile from `Py2APK/stdlib`. `gzip.open`, `gzip.GzipFile`,
-and optional `compresslevel` / `mtime` arguments on `gzip.compress` stay
-rejected. Lazy or function-scoped imports are not supported: an `import`
+`contextlib` compile from `Py2APK/stdlib`. `gzip.open` and `gzip.GzipFile`
+stay rejected. (`gzip.compress(data, compresslevel=9, mtime=0)` compiles.)
+Lazy or function-scoped imports are not supported:
 or `from ... import` inside a function or method binds statically for
 the whole module at compile time (not when the line or branch runs), and
 if two functions bind the same local alias to different targets, the
@@ -384,9 +374,7 @@ to JSON. `heapq`, `difflib`, `argparse`, and
   default (`0`/`None`) instead of raising `UnboundLocalError`; the compiler
   emits a compile-time warning.
 - `a += (len(a) for ...)` reading a list while growing is unsupported.
-- Unannotated `a = {}; a |= {...}`, and custom `__or__`/`__ior__` on user
-  classes are unsupported. Mixing `int` and `float` values in `d1 | d2`
-  widens to `float`.
+- Mixing `int` and `float` values in `d1 | d2` widens to `float`.
 - Cross-thread `gen.close()`, and early-exit cleanup for `islice(gen(), 1)`
   or `any(... for x in gen())` are unsupported.
 - Tuple keys in `KeyError`, Java-backed `e.args` on mapped Java exceptions

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import copy
 import json
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 from Py2APK.classfile import parameter_descriptors
@@ -279,58 +280,36 @@ class _LambdasMixin(_CompilerBase):
         result: str,
         captures: list[tuple[str, str]],
         mismatch: str,
+        prologue: Callable[[], None] | None = None,
     ) -> tuple[list[str], int]:
         body_locals, slot = self._lambda_body_locals(parameters, captures)
         saved = (
-            self.instructions,
-            self.locals,
-            self.next_local,
-            self.lambda_body,
-            self.list_elements,
-            self.in_async,
-            self.promise_elements,
-            self._stmt_depth,
-            self._born_inits,
-            self._born_slots,
+            self.instructions, self.locals, self.next_local, self.lambda_body,
+            self.list_elements, self.in_async, self.promise_elements,
+            self._stmt_depth, self._born_inits, self._born_slots,
         )
-        self.instructions = []
-        self.locals = body_locals
-        self.next_local = slot
-        self.lambda_body = True
-        self.in_async = False
-        self._stmt_depth = 0
-        self._born_inits = []
-        self._born_slots = set()
+        self.instructions, self.locals, self.next_local = [], body_locals, slot
+        self.lambda_body, self.in_async, self._stmt_depth = True, False, 0
+        self._born_inits, self._born_slots = [], set()
         self.promise_elements = {
-            name: self.promise_elements[name]
-            for name, _descriptor in captures
-            if name in self.promise_elements
+            n: self.promise_elements[n] for n, _ in captures if n in self.promise_elements
         }
         self.list_elements = {
-            name: self.list_elements[name]
-            for name, _descriptor in captures
-            if name in self.list_elements
+            n: self.list_elements[n] for n, _ in captures if n in self.list_elements
         }
         try:
             self._load_captures(internal, captures, body_locals)
+            if prologue is not None:
+                prologue()
             produced = self._expression_as(node.body, result)
             self._finish_lambda_result(node, produced, result, mismatch)
-            body = [*self._born_inits, *self.instructions]
-            limit = self.next_local
+            return [*self._born_inits, *self.instructions], self.next_local
         finally:
             (
-                self.instructions,
-                self.locals,
-                self.next_local,
-                self.lambda_body,
-                self.list_elements,
-                self.in_async,
-                self.promise_elements,
-                self._stmt_depth,
-                self._born_inits,
-                self._born_slots,
+                self.instructions, self.locals, self.next_local, self.lambda_body,
+                self.list_elements, self.in_async, self.promise_elements,
+                self._stmt_depth, self._born_inits, self._born_slots,
             ) = saved
-        return body, limit
 
     def _load_captures(
         self,
@@ -434,40 +413,25 @@ class _LambdasMixin(_CompilerBase):
         return self._emit_function_lambda(bound, _function_type((), result))
 
     def _emit_function_lambda(self, node: ast.Lambda, expected: str) -> str:
-        parsed = _parse_function_type(expected)
+        parsed = _parse_fn_type(expected)
         if parsed is None:
             raise self.error(node, "expected a Callable type")
         internal, parameters, result = parsed
+        if _is_variadic_params(parameters):
+            return _emit_variadic_lambda(self, node, internal, result, expected)
+        if node.args.vararg is not None or node.args.kwarg is not None:
+            return _emit_fixed_vararg_lambda(
+                self, node, internal, parameters, result, expected
+            )
         node = self._bind_lambda_defaults(node, len(parameters))
         if is_eager_call(node):
             node = self._save_call_parts(node)
         names = [arg.arg for arg in node.args.args]
         captures = self._function_captures(node, set(names))
-        self._ensure_function_base(internal, parameters, result)
-        self.lambda_serial += 1
-        owner = f"{self.class_internal}$fn${self.lambda_serial}"
-        simple = self.class_internal.rsplit("/", 1)[-1]
         paired = tuple(zip(names, parameters, strict=True))
-        body, limit = self._compile_lambda_body(
-            node,
-            owner,
-            paired,
-            result,
-            captures,
-            "lambda has type {produced}, Callable returns {result}",
+        return _emit_fn_subclass(
+            self, node, internal, parameters, result, expected, paired, captures
         )
-        header = f".method public call({''.join(parameters)}){result}"
-        text = self._emit_synthetic_class(
-            self.source.name,
-            owner,
-            internal,
-            None,
-            captures,
-            [(header, body, limit, 32)],
-        )
-        self._push_function_value(owner, captures)
-        self.extra_classes.append((f"{simple}$fn${self.lambda_serial}.j", text))
-        return expected
 
     def _save_call_part(self, value: ast.expr) -> ast.expr:
         """Store ``value`` in a new local, and return the expression to read it."""
@@ -517,13 +481,15 @@ class _LambdasMixin(_CompilerBase):
     def _check_lambda_arity(
         self, node: ast.Lambda, count: int, *, for_listener: bool = False
     ) -> tuple[list[ast.arg], int]:
-        if node.args.vararg or node.args.kwarg:
+        has_vararg = node.args.vararg is not None
+        has_kwarg = node.args.kwarg is not None
+        if for_listener and (has_vararg or has_kwarg):
             raise self.error(node, "lambda arguments must be plain positional names")
         pos_args = list(node.args.posonlyargs) + list(node.args.args)
         defaults = node.args.defaults
         kwonlyargs = node.args.kwonlyargs
         label = "the listener method" if for_listener else "Callable"
-        if not defaults and not kwonlyargs:
+        if not defaults and not kwonlyargs and not has_vararg and not has_kwarg:
             if len(pos_args) != count:
                 raise self.error(
                     node,
@@ -535,6 +501,14 @@ class _LambdasMixin(_CompilerBase):
                 node, "lambda keyword-only arguments require default values"
             )
         min_pos = len(pos_args) - len(defaults)
+        if has_vararg:
+            if count < min_pos:
+                raise self.error(
+                    node,
+                    f"lambda requires at least {min_pos} arguments, "
+                    f"{label} has {count}",
+                )
+            return pos_args, min_pos
         if not (min_pos <= count <= len(pos_args)):
             raise self.error(
                 node,
@@ -551,22 +525,12 @@ class _LambdasMixin(_CompilerBase):
         )
         if not node.args.defaults and not node.args.kwonlyargs:
             return node
-        subst: dict[str, ast.expr] = {}
-        for idx, default_expr in enumerate(node.args.defaults, start=min_pos):
-            saved = self._save_lambda_default(default_expr)
-            if idx >= count:
-                subst[pos_args[idx].arg] = saved
-        for param, default_expr in zip(
-            node.args.kwonlyargs, node.args.kw_defaults, strict=True
-        ):
-            if default_expr is not None:
-                subst[param.arg] = self._save_lambda_default(default_expr)
-        new_body = _SubstituteNames(subst).visit(copy.deepcopy(node.body))
+        bound = _substitute_fixed_defaults(self, node, pos_args, min_pos, count)
         new_args = ast.arguments(
             [], [ast.arg(a.arg) for a in pos_args[:count]], None, [], [], None, []
         )
         return ast.fix_missing_locations(
-            ast.copy_location(ast.Lambda(new_args, new_body), node)
+            ast.copy_location(ast.Lambda(new_args, bound.body), node)
         )
 
     def _function_captures(
@@ -703,42 +667,9 @@ class _LambdasMixin(_CompilerBase):
     def _infer_lambda_result(
         self, node: ast.Lambda, param_types: tuple[str, ...]
     ) -> str:
-        pos_args, min_pos = self._check_lambda_arity(node, len(param_types))
-        bound_names = [arg.arg for arg in pos_args[: len(param_types)]]
-        omitted_defaults: list[tuple[str, str]] = []
-        for idx, default_expr in enumerate(node.args.defaults, start=min_pos):
-            if idx >= len(param_types):
-                omitted_defaults.append(
-                    (pos_args[idx].arg, self._type_of(default_expr))
-                )
-        for param, default_expr in zip(
-            node.args.kwonlyargs, node.args.kw_defaults, strict=True
-        ):
-            if default_expr is not None:
-                omitted_defaults.append((param.arg, self._type_of(default_expr)))
-        all_param_names = set(bound_names) | {n for n, _ in omitted_defaults}
-        _ = self._function_captures(node, all_param_names)
-        saved_locals = dict(self.locals)
-        saved_lists = dict(self.list_elements)
-        saved_async = self.in_async
-        self.in_async = False
-        for name in _named_targets(node.body):
-            _ = self.locals.pop(name, None)
-        try:
-            for name, descriptor in [
-                *zip(bound_names, param_types, strict=True),
-                *omitted_defaults,
-            ]:
-                self.locals[name] = (0, _jvm_descriptor(descriptor))
-                self.list_elements.pop(name, None)
-                element = _list_element(descriptor)
-                if element is not None:
-                    self.list_elements[name] = element
-            return _inferred_lambda_result(self._type_of(node.body))
-        finally:
-            self.locals = saved_locals
-            self.list_elements = saved_lists
-            self.in_async = saved_async
+        if _is_variadic_params(param_types):
+            return _infer_variadic_lambda_result(self, node)
+        return _infer_fixed_lambda_result(self, node, param_types)
 
     def _emit_comparator(
         self,
@@ -847,10 +778,645 @@ def _synthetic_preamble(
     return lines
 
 
+_VARIADIC_PARAMS: tuple[str, ...] = ("...",)
+_LINKED_HASH_MAP: str = "Ljava/util/LinkedHashMap;"
+_VARIADIC_CALL_ARGS: str = f"[{_OBJECT}{_LINKED_HASH_MAP}"
+_NUMERIC_BINOPS = (
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.BitAnd,
+    ast.BitOr,
+    ast.BitXor,
+    ast.LShift,
+    ast.RShift,
+)
+
+
+def _is_variadic_params(parameters: tuple[str, ...]) -> bool:
+    return parameters == _VARIADIC_PARAMS
+
+
+def _parse_fn_type(descriptor: str) -> tuple[str, tuple[str, ...], str] | None:
+    parsed = _parse_function_type(descriptor)
+    if parsed is not None:
+        return parsed
+    prefix = "Lpy2apk$fn$var_r_"
+    if not (descriptor.startswith(prefix) and descriptor.endswith(";")):
+        return None
+    tail = descriptor[len(prefix) :]
+    probe = _parse_function_type(f"Lpy2apk$fn$_r_{tail}")
+    if probe is None:
+        return None
+    return descriptor[1:-1], _VARIADIC_PARAMS, probe[2]
+
+
+def _vararg_array_elem(extra: tuple[str, ...]) -> str:
+    if extra and len(set(extra)) == 1:
+        return extra[0]
+    return _OBJECT
+
+
+def _emit_fn_subclass(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    internal: str,
+    parameters: tuple[str, ...],
+    result: str,
+    expected: str,
+    paired: tuple[tuple[str, str], ...],
+    captures: list[tuple[str, str]],
+    prologue: Callable[[], None] | None = None,
+) -> str:
+    compiler._ensure_function_base(internal, parameters, result)
+    compiler.lambda_serial += 1
+    owner = f"{compiler.class_internal}$fn${compiler.lambda_serial}"
+    simple = compiler.class_internal.rsplit("/", 1)[-1]
+    body, limit = compiler._compile_lambda_body(
+        node,
+        owner,
+        paired,
+        result,
+        captures,
+        "lambda has type {produced}, Callable returns {result}",
+        prologue=prologue,
+    )
+    sig = _VARIADIC_CALL_ARGS if _is_variadic_params(parameters) else "".join(parameters)
+    header = f".method public call({sig}){result}"
+    text = compiler._emit_synthetic_class(
+        compiler.source.name, owner, internal, None, captures, [(header, body, limit, 32)]
+    )
+    compiler._push_function_value(owner, captures)
+    compiler.extra_classes.append((f"{simple}$fn${compiler.lambda_serial}.j", text))
+    return expected
+
+
+def _emit_fixed_vararg_lambda(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    internal: str,
+    parameters: tuple[str, ...],
+    result: str,
+    expected: str,
+) -> str:
+    pos_args, min_pos = compiler._check_lambda_arity(node, len(parameters))
+    pos_bound = min(len(pos_args), len(parameters))
+    body_node = _substitute_fixed_defaults(compiler, node, pos_args, min_pos, pos_bound)
+    pos_names = [a.arg for a in pos_args[:pos_bound]]
+    extra_params = parameters[pos_bound:]
+    extra_names = [f"$varg{i}" for i in range(len(extra_params))]
+    bound_set = set(pos_names)
+    if node.args.vararg is not None:
+        bound_set.add(node.args.vararg.arg)
+    if node.args.kwarg is not None:
+        bound_set.add(node.args.kwarg.arg)
+    captures = compiler._function_captures(body_node, bound_set)
+    paired = tuple(zip((*pos_names, *extra_names), parameters, strict=True))
+    return _emit_fn_subclass(
+        compiler,
+        body_node,
+        internal,
+        parameters,
+        result,
+        expected,
+        paired,
+        captures,
+        prologue=lambda: _emit_fixed_vararg_prologue(
+            compiler, node, extra_names, extra_params
+        ),
+    )
+
+
+def _substitute_fixed_defaults(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    pos_args: list[ast.arg],
+    min_pos: int,
+    pos_bound: int,
+) -> ast.Lambda:
+    if not node.args.defaults and not node.args.kwonlyargs:
+        return node
+    subst: dict[str, ast.expr] = {}
+    for idx, default_expr in enumerate(node.args.defaults, start=min_pos):
+        saved = compiler._save_lambda_default(default_expr)
+        if idx >= pos_bound:
+            subst[pos_args[idx].arg] = saved
+    for param, default_expr in zip(
+        node.args.kwonlyargs, node.args.kw_defaults, strict=True
+    ):
+        if default_expr is not None:
+            subst[param.arg] = compiler._save_lambda_default(default_expr)
+    new_body = _SubstituteNames(subst).visit(copy.deepcopy(node.body))
+    return ast.fix_missing_locations(
+        ast.copy_location(ast.Lambda(node.args, new_body), node)
+    )
+
+
+def _emit_fixed_vararg_prologue(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    extra_names: list[str],
+    extra_params: tuple[str, ...],
+) -> None:
+    if node.args.vararg is not None:
+        elem = _vararg_array_elem(extra_params)
+        compiler._emit_int(len(extra_params))
+        compiler._emit_blank_array(elem)
+        for idx, (ename, edesc) in enumerate(
+            zip(extra_names, extra_params, strict=True)
+        ):
+            compiler._instruction("dup")
+            compiler._emit_int(idx)
+            slot = compiler.locals[ename][0]
+            compiler._instruction(f"{compiler._load_opcode(edesc)} {slot}")
+            if elem == _OBJECT:
+                compiler._box(edesc)
+            compiler._store_item(elem)
+        vslot = compiler.next_local
+        compiler.next_local += 1
+        compiler.locals[node.args.vararg.arg] = (vslot, f"[{elem}")
+        compiler._instruction(f"astore {vslot}")
+    if node.args.kwarg is not None:
+        compiler._instruction("new java/util/LinkedHashMap")
+        compiler._instruction("dup")
+        compiler._instruction("invokespecial java/util/LinkedHashMap/<init>()V")
+        kwslot = compiler.next_local
+        compiler.next_local += 1
+        compiler.locals[node.args.kwarg.arg] = (kwslot, _LINKED_HASH_MAP)
+        compiler._instruction(f"astore {kwslot}")
+
+
+def _emit_variadic_lambda(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    internal: str,
+    result: str,
+    expected: str,
+) -> str:
+    pos_args = list(node.args.posonlyargs) + list(node.args.args)
+    saved_defaults, default_types = _save_variadic_defaults(compiler, node, pos_args)
+    param_types = _infer_variadic_param_types(
+        compiler, node, pos_args, default_types, result
+    )
+    all_names = {a.arg for a in (*pos_args, *node.args.kwonlyargs)}
+    if node.args.vararg is not None:
+        all_names.add(node.args.vararg.arg)
+    if node.args.kwarg is not None:
+        all_names.add(node.args.kwarg.arg)
+    captures = _variadic_captures(compiler, node, saved_defaults, all_names)
+    paired = (("$vargs", f"[{_OBJECT}"), ("$vkwargs", _LINKED_HASH_MAP))
+    return _emit_fn_subclass(
+        compiler,
+        node,
+        internal,
+        _VARIADIC_PARAMS,
+        result,
+        expected,
+        paired,
+        captures,
+        prologue=lambda: _emit_variadic_prologue(
+            compiler, node, pos_args, param_types, saved_defaults
+        ),
+    )
+
+
+def _save_variadic_defaults(
+    compiler: _LambdasMixin, node: ast.Lambda, pos_args: list[ast.arg]
+) -> tuple[dict[str, ast.expr], dict[str, str]]:
+    saved: dict[str, ast.expr] = {}
+    types: dict[str, str] = {}
+    min_pos = len(pos_args) - len(node.args.defaults)
+    pairs = [
+        (pos_args[idx].arg, expr)
+        for idx, expr in enumerate(node.args.defaults, start=min_pos)
+    ] + [
+        (param.arg, expr)
+        for param, expr in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True)
+        if expr is not None
+    ]
+    for name, default_expr in pairs:
+        saved_expr = compiler._save_lambda_default(default_expr)
+        saved[name] = saved_expr
+        inferred = compiler._type_of(saved_expr)
+        types[name] = _OBJECT if inferred == "null" else _jvm_descriptor(inferred)
+    return saved, types
+
+
+def _variadic_captures(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    saved_defaults: dict[str, ast.expr],
+    bound: set[str],
+) -> list[tuple[str, str]]:
+    probe = ast.Tuple([node.body, *saved_defaults.values()], ast.Load())
+    wrapped = ast.copy_location(ast.Lambda(node.args, probe), node)
+    return compiler._function_captures(wrapped, bound)
+
+
+def _infer_variadic_param_types(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    pos_args: list[ast.arg],
+    default_types: dict[str, str],
+    result: str,
+) -> dict[str, str]:
+    types: dict[str, str] = dict(default_types)
+    known_locals = {k: _jvm_descriptor(v[1]) for k, v in compiler.locals.items()}
+    required = [
+        a.arg for a in (*pos_args, *node.args.kwonlyargs) if a.arg not in types
+    ]
+    if not required:
+        return types
+    if (
+        isinstance(node.body, ast.Name)
+        and node.body.id in required
+        and result != "V"
+    ):
+        types[node.body.id] = result
+    for sub in ast.walk(node.body):
+        _infer_param_from_node(sub, required, types, known_locals, result)
+    for name in required:
+        types.setdefault(name, _OBJECT)
+    return types
+
+
+def _emit_variadic_prologue(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    pos_args: list[ast.arg],
+    param_types: dict[str, str],
+    saved_defaults: dict[str, ast.expr],
+) -> None:
+    posonly = len(node.args.posonlyargs)
+    for idx, param in enumerate(pos_args):
+        _emit_variadic_param(
+            compiler,
+            param.arg,
+            param_types[param.arg],
+            saved_defaults.get(param.arg),
+            pos_index=idx,
+            allow_kw=idx >= posonly,
+        )
+    for param in node.args.kwonlyargs:
+        _emit_variadic_param(
+            compiler,
+            param.arg,
+            param_types[param.arg],
+            saved_defaults.get(param.arg),
+            pos_index=None,
+            allow_kw=True,
+        )
+    _emit_variadic_rest(compiler, node, pos_args, posonly)
+
+
+def _emit_variadic_param(
+    compiler: _LambdasMixin,
+    name: str,
+    desc: str,
+    default_expr: ast.expr | None,
+    *,
+    pos_index: int | None,
+    allow_kw: bool,
+) -> None:
+    slot = compiler.next_local
+    compiler.next_local += 2 if desc in {"D", "J"} else 1
+    compiler.locals[name] = (slot, desc)
+    kw_lbl = compiler._label("vkw")
+    def_lbl = compiler._label("vdef")
+    done_lbl = compiler._label("vdone")
+    store = f"{compiler._store_opcode(desc)} {slot}"
+    if pos_index is not None:
+        _emit_variadic_pos_branch(
+            compiler, pos_index, desc, store, kw_lbl if allow_kw else def_lbl, done_lbl
+        )
+    if allow_kw:
+        _emit_variadic_kw_branch(compiler, name, desc, store, kw_lbl, def_lbl, done_lbl)
+    _emit_variadic_default(compiler, name, desc, default_expr, store, def_lbl, done_lbl)
+
+
+def _emit_variadic_pos_branch(
+    compiler: _LambdasMixin,
+    pos_index: int,
+    desc: str,
+    store: str,
+    miss_lbl: str,
+    done_lbl: str,
+) -> None:
+    compiler._instruction("aload 1")
+    compiler._instruction("arraylength")
+    compiler._emit_int(pos_index)
+    compiler._instruction(f"if_icmple {miss_lbl}")
+    compiler._instruction("aload 1")
+    compiler._emit_int(pos_index)
+    compiler._instruction("aaload")
+    if desc != _OBJECT:
+        _ = compiler._from_object(desc)
+    compiler._instruction(store)
+    compiler._instruction(f"goto {done_lbl}")
+
+
+def _emit_variadic_kw_branch(
+    compiler: _LambdasMixin,
+    name: str,
+    desc: str,
+    store: str,
+    kw_lbl: str,
+    def_lbl: str,
+    done_lbl: str,
+) -> None:
+    compiler._instruction(f"{kw_lbl}:")
+    compiler._instruction("aload 2")
+    compiler._instruction(f"ifnull {def_lbl}")
+    compiler._instruction("aload 2")
+    compiler._instruction(f"ldc {json.dumps(name)}")
+    compiler._instruction(
+        "invokevirtual java/util/LinkedHashMap/containsKey(Ljava/lang/Object;)Z"
+    )
+    compiler._instruction(f"ifeq {def_lbl}")
+    compiler._instruction("aload 2")
+    compiler._instruction(f"ldc {json.dumps(name)}")
+    compiler._instruction(
+        "invokevirtual java/util/LinkedHashMap/get(Ljava/lang/Object;)Ljava/lang/Object;"
+    )
+    if desc != _OBJECT:
+        _ = compiler._from_object(desc)
+    compiler._instruction(store)
+    compiler._instruction(f"goto {done_lbl}")
+
+
+def _emit_variadic_default(
+    compiler: _LambdasMixin,
+    name: str,
+    desc: str,
+    default_expr: ast.expr | None,
+    store: str,
+    def_lbl: str,
+    done_lbl: str,
+) -> None:
+    compiler._instruction(f"{def_lbl}:")
+    if default_expr is not None:
+        produced = compiler._expression_as(default_expr, desc)
+        if desc == _OBJECT and produced != _OBJECT:
+            compiler._box(produced)
+        compiler._instruction(store)
+    else:
+        compiler._instruction("new java/lang/IllegalArgumentException")
+        compiler._instruction("dup")
+        compiler._instruction(f"ldc {json.dumps(f'missing argument {name!r}')}")
+        compiler._instruction(
+            "invokespecial java/lang/IllegalArgumentException/"
+            "<init>(Ljava/lang/String;)V"
+        )
+        compiler._instruction("athrow")
+    compiler._instruction(f"{done_lbl}:")
+
+
+def _emit_variadic_rest(
+    compiler: _LambdasMixin,
+    node: ast.Lambda,
+    pos_args: list[ast.arg],
+    posonly: int,
+) -> None:
+    if node.args.vararg is not None:
+        _emit_variadic_vararg_slot(compiler, node.args.vararg.arg, len(pos_args))
+    if node.args.kwarg is not None:
+        named = (*pos_args[posonly:], *node.args.kwonlyargs)
+        _emit_variadic_kwarg_slot(compiler, node.args.kwarg.arg, named)
+
+
+def _emit_variadic_vararg_slot(
+    compiler: _LambdasMixin, vararg_name: str, pos_count: int
+) -> None:
+    vslot = compiler.next_local
+    compiler.next_local += 1
+    compiler.locals[vararg_name] = (vslot, f"[{_OBJECT}")
+    if pos_count == 0:
+        compiler._instruction("aload 1")
+    else:
+        empty_lbl = compiler._label("vempty")
+        done_lbl = compiler._label("vslice")
+        compiler._instruction("aload 1")
+        compiler._instruction("arraylength")
+        compiler._emit_int(pos_count)
+        compiler._instruction(f"if_icmple {empty_lbl}")
+        compiler._instruction("aload 1")
+        compiler._emit_int(pos_count)
+        compiler._instruction("aload 1")
+        compiler._instruction("arraylength")
+        compiler._instruction(
+            "invokestatic java/util/Arrays/copyOfRange"
+            "([Ljava/lang/Object;II)[Ljava/lang/Object;"
+        )
+        compiler._instruction(f"goto {done_lbl}")
+        compiler._instruction(f"{empty_lbl}:")
+        compiler._emit_int(0)
+        compiler._emit_blank_array(_OBJECT)
+        compiler._instruction(f"{done_lbl}:")
+    compiler._instruction(f"astore {vslot}")
+
+
+def _emit_variadic_kwarg_slot(
+    compiler: _LambdasMixin, kwarg_name: str, named: tuple[ast.arg, ...]
+) -> None:
+    kwslot = compiler.next_local
+    compiler.next_local += 1
+    compiler.locals[kwarg_name] = (kwslot, _LINKED_HASH_MAP)
+    empty_lbl = compiler._label("kwempty")
+    done_lbl = compiler._label("kwdone")
+    compiler._instruction("aload 2")
+    compiler._instruction(f"ifnull {empty_lbl}")
+    compiler._instruction("new java/util/LinkedHashMap")
+    compiler._instruction("dup")
+    compiler._instruction("aload 2")
+    compiler._instruction(
+        "invokespecial java/util/LinkedHashMap/<init>(Ljava/util/Map;)V"
+    )
+    for param in named:
+        compiler._instruction("dup")
+        compiler._instruction(f"ldc {json.dumps(param.arg)}")
+        compiler._instruction(
+            "invokevirtual java/util/LinkedHashMap/remove"
+            "(Ljava/lang/Object;)Ljava/lang/Object;"
+        )
+        compiler._instruction("pop")
+    compiler._instruction(f"goto {done_lbl}")
+    compiler._instruction(f"{empty_lbl}:")
+    compiler._instruction("new java/util/LinkedHashMap")
+    compiler._instruction("dup")
+    compiler._instruction("invokespecial java/util/LinkedHashMap/<init>()V")
+    compiler._instruction(f"{done_lbl}:")
+    compiler._instruction(f"astore {kwslot}")
+
+
+def _infer_fixed_lambda_result(
+    compiler: _LambdasMixin, node: ast.Lambda, param_types: tuple[str, ...]
+) -> str:
+    pos_args, min_pos = compiler._check_lambda_arity(node, len(param_types))
+    pos_bound = min(len(pos_args), len(param_types))
+    bindings: list[tuple[str, str]] = [
+        (arg.arg, desc)
+        for arg, desc in zip(
+            pos_args[:pos_bound], param_types[:pos_bound], strict=True
+        )
+    ]
+    if node.args.vararg is not None:
+        elem = _vararg_array_elem(param_types[pos_bound:])
+        bindings.append((node.args.vararg.arg, f"[{elem}"))
+    if node.args.kwarg is not None:
+        bindings.append((node.args.kwarg.arg, _LINKED_HASH_MAP))
+    for idx, default_expr in enumerate(node.args.defaults, start=min_pos):
+        if idx >= pos_bound:
+            bindings.append((pos_args[idx].arg, compiler._type_of(default_expr)))
+    for param, default_expr in zip(
+        node.args.kwonlyargs, node.args.kw_defaults, strict=True
+    ):
+        if default_expr is not None:
+            bindings.append((param.arg, compiler._type_of(default_expr)))
+    return _infer_lambda_body_type(compiler, node, bindings)
+
+
+def _infer_variadic_lambda_result(
+    compiler: _LambdasMixin, node: ast.Lambda
+) -> str:
+    pos_args = list(node.args.posonlyargs) + list(node.args.args)
+    min_pos = len(pos_args) - len(node.args.defaults)
+    default_types: dict[str, str] = {}
+    for idx, default_expr in enumerate(node.args.defaults, start=min_pos):
+        inferred = compiler._type_of(default_expr)
+        default_types[pos_args[idx].arg] = (
+            _OBJECT if inferred == "null" else _jvm_descriptor(inferred)
+        )
+    for param, default_expr in zip(
+        node.args.kwonlyargs, node.args.kw_defaults, strict=True
+    ):
+        if default_expr is not None:
+            inferred = compiler._type_of(default_expr)
+            default_types[param.arg] = (
+                _OBJECT if inferred == "null" else _jvm_descriptor(inferred)
+            )
+    param_types = _infer_variadic_param_types(
+        compiler, node, pos_args, default_types, _OBJECT
+    )
+    bindings: list[tuple[str, str]] = [
+        (a.arg, param_types[a.arg]) for a in (*pos_args, *node.args.kwonlyargs)
+    ]
+    if node.args.vararg is not None:
+        bindings.append((node.args.vararg.arg, f"[{_OBJECT}"))
+    if node.args.kwarg is not None:
+        bindings.append((node.args.kwarg.arg, _LINKED_HASH_MAP))
+    return _infer_lambda_body_type(compiler, node, bindings)
+
+
+def _infer_lambda_body_type(
+    compiler: _LambdasMixin, node: ast.Lambda, bindings: list[tuple[str, str]]
+) -> str:
+    _ = compiler._function_captures(node, {name for name, _ in bindings})
+    saved_locals = dict(compiler.locals)
+    saved_lists = dict(compiler.list_elements)
+    saved_async = compiler.in_async
+    compiler.in_async = False
+    for name in _named_targets(node.body):
+        _ = compiler.locals.pop(name, None)
+    try:
+        for name, descriptor in bindings:
+            compiler.locals[name] = (0, _jvm_descriptor(descriptor))
+            compiler.list_elements.pop(name, None)
+            element = _list_element(descriptor)
+            if element is not None:
+                compiler.list_elements[name] = element
+        return _inferred_lambda_result(compiler._type_of(node.body))
+    finally:
+        compiler.locals = saved_locals
+        compiler.list_elements = saved_lists
+        compiler.in_async = saved_async
+
+
+def _const_or_known_type(
+    expr: ast.expr, known: dict[str, str], types: dict[str, str]
+) -> str | None:
+    if isinstance(expr, ast.Name):
+        return types.get(expr.id) or known.get(expr.id)
+    if isinstance(expr, ast.Constant):
+        if isinstance(expr.value, bool):
+            return "Z"
+        if isinstance(expr.value, int):
+            return "I"
+        if isinstance(expr.value, float):
+            return "D"
+        if isinstance(expr.value, str):
+            return _STRING
+    return None
+
+
+def _infer_param_from_node(
+    sub: ast.AST,
+    required: list[str],
+    types: dict[str, str],
+    known_locals: dict[str, str],
+    result: str,
+) -> None:
+    if isinstance(sub, ast.BinOp):
+        _infer_binop_param(sub, required, types, known_locals, result)
+    elif isinstance(sub, ast.UnaryOp) and isinstance(
+        sub.op, (ast.UAdd, ast.USub, ast.Invert)
+    ):
+        if (
+            isinstance(sub.operand, ast.Name)
+            and sub.operand.id in required
+            and result in {"I", "J", "D"}
+        ):
+            types.setdefault(sub.operand.id, result)
+    elif isinstance(sub, ast.Compare) and len(sub.comparators) == 1:
+        _infer_pair_param(sub.left, sub.comparators[0], required, types, known_locals)
+
+
+def _infer_binop_param(
+    sub: ast.BinOp,
+    required: list[str],
+    types: dict[str, str],
+    known_locals: dict[str, str],
+    result: str,
+) -> None:
+    _infer_pair_param(sub.left, sub.right, required, types, known_locals)
+    fallback: str | None = None
+    if isinstance(sub.op, _NUMERIC_BINOPS) and result in {"I", "J", "D"}:
+        fallback = result
+    elif isinstance(sub.op, ast.Div) and result == "D":
+        fallback = "D"
+    if fallback is None:
+        return
+    for side in (sub.left, sub.right):
+        if isinstance(side, ast.Name) and side.id in required:
+            types.setdefault(side.id, fallback)
+
+
+def _infer_pair_param(
+    left: ast.expr,
+    right: ast.expr,
+    required: list[str],
+    types: dict[str, str],
+    known_locals: dict[str, str],
+) -> None:
+    if isinstance(left, ast.Name) and left.id in required:
+        other = _const_or_known_type(right, known_locals, types)
+        if other is not None and other != _OBJECT:
+            types.setdefault(left.id, other)
+    if isinstance(right, ast.Name) and right.id in required:
+        other = _const_or_known_type(left, known_locals, types)
+        if other is not None and other != _OBJECT:
+            types.setdefault(right.id, other)
+
+
 def _function_base_class(
     internal: str, parameters: tuple[str, ...], result: str
 ) -> str:
-    descriptor = "".join(parameters)
+    descriptor = (
+        _VARIADIC_CALL_ARGS
+        if _is_variadic_params(parameters)
+        else "".join(parameters)
+    )
     lines = [
         ".source py2apk$fn",
         f".class public abstract {internal}",

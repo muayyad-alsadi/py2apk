@@ -730,8 +730,6 @@ def _scan_lambda(
     seen_def: bool,
     ctx: Ctx,
 ) -> None:
-    if expr.args.vararg is not None or expr.args.kwarg is not None:
-        ctx.error(expr, "lambda with *args or **kwargs is not supported")
     for default in [*expr.args.defaults, *expr.args.kw_defaults]:
         if default is not None:
             _scan_expr(
@@ -1073,18 +1071,25 @@ def _box_field_type(kind: ast.expr) -> ast.expr:
     return copy.deepcopy(kind)
 
 
+def _box_class_key(field_type: ast.expr, with_init: bool, cls_name: str | None) -> str:
+    if cls_name is not None:
+        return f"gn:{cls_name}"
+    return f"g:{ast.unparse(field_type)}" if with_init else ast.unparse(field_type)
+
+
 def _get_or_create_box_class(
     field_type: ast.expr,
     origin: ast.AST,
     ctx: Ctx,
     *,
     with_init: bool = False,
+    cls_name: str | None = None,
 ) -> str:
-    key = f"g:{ast.unparse(field_type)}" if with_init else ast.unparse(field_type)
+    key = _box_class_key(field_type, with_init, cls_name)
     existing = ctx.box_classes.get(key)
     if existing is not None:
         return existing
-    cls_name = ctx.new_name("GBox" if with_init else "Box")
+    resolved = cls_name or ctx.new_name("GBox" if with_init else "Box")
     init_args = (
         [ast.arg("self"), ast.arg("v", annotation=copy.deepcopy(field_type))]
         if with_init
@@ -1108,7 +1113,7 @@ def _get_or_create_box_class(
         returns=ast.Constant(None),
     )
     cls_def = ast.ClassDef(
-        name=cls_name,
+        name=resolved,
         bases=[],
         keywords=[],
         body=[
@@ -1124,8 +1129,8 @@ def _get_or_create_box_class(
     )
     ast.fix_missing_locations(ast.copy_location(cls_def, origin))
     ctx.add_top_level(cls_def)
-    ctx.box_classes[key] = cls_name
-    return cls_name
+    ctx.box_classes[key] = resolved
+    return resolved
 
 
 def _infer_yield_return(
@@ -1792,28 +1797,106 @@ def _collect_global_defs(
     return imported, defs
 
 
-def _register_one_global(
+def _is_const_global_literal(expr: ast.expr | None) -> bool:
+    """Return True when ``expr`` is a plain literal safe inside ``[expr]``."""
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub)):
+        expr = expr.operand
+    return isinstance(expr, ast.Constant) and expr.value is not None
+
+
+def _fn_param_types(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> dict[str, ast.expr]:
+    """Return annotated parameter types for one function."""
+    params: dict[str, ast.expr] = {}
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        if arg.annotation is not None:
+            params[arg.arg] = arg.annotation
+    return params
+
+
+def _global_write_type(
+    stmt: ast.AST,
+    name: str,
+    known: _Known,
+    local_types: dict[str, ast.expr],
+) -> ast.expr | None:
+    """Return the inferred type of one write to ``name``, if clear."""
+    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+        return stmt.annotation if stmt.target.id == name else None
+    if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+        if stmt.target.id != name:
+            return None
+        return expr_type_of(stmt.value, known, local_types)
+    if isinstance(stmt, ast.Assign):
+        if not any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets):
+            return None
+        if isinstance(stmt.value, ast.Constant) and stmt.value.value is None:
+            return None
+        return expr_type_of(stmt.value, known, local_types)
+    return None
+
+
+def _infer_global_type_from_writes(
+    name: str,
+    tree: ast.Module,
+    known: _Known,
+) -> ast.expr | None:
+    """Infer the type of an imported global from typed writes in ``global`` scopes."""
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if name not in function_names(node).globals:
+            continue
+        local_types = _fn_param_types(node)
+        for stmt in own_nodes(node.body):
+            found = _global_write_type(stmt, name, known, local_types)
+            if found is not None:
+                return found
+    return None
+
+
+def _resolve_imported_global(
+    name: str,
+    origin: ast.AST,
+    ann: ast.expr | None,
+    tree: ast.Module,
+    known: _Known,
+    ctx: Ctx,
+) -> tuple[ast.AST, ast.expr, ast.expr | None, bool]:
+    inferred = (
+        ann
+        if ann is not None
+        else _infer_global_type_from_writes(name, tree, known)
+    )
+    if inferred is None:
+        ctx.error(
+            origin,
+            f"cannot infer type of imported mutable global '{name}'; "
+            "add a type annotation",
+        )
+    return origin, inferred, None, True
+
+
+def _resolve_global_type(
     name: str,
     tree: ast.Module,
     imported: dict[str, ast.AST],
     defs: dict[str, tuple[ast.stmt, ast.expr | None, ast.expr | None]],
     known: _Known,
     ctx: Ctx,
-) -> None:
-    if name in imported:
-        ctx.error(
-            imported[name],
-            f"cross-module mutable global '{name}' is not supported; "
-            "pass a box object or call a helper in that module",
-        )
+) -> tuple[ast.AST, ast.expr, ast.expr | None, bool]:
+    """Return ``(origin, inferred_type, init_val, is_imported)`` for ``name``."""
+    is_imported = name in imported
     if name not in defs:
-        ctx.error(
-            tree,
-            f"global '{name}' must be initialized at module level",
-        )
+        if not is_imported:
+            ctx.error(tree, f"global '{name}' must be initialized at module level")
+        return _resolve_imported_global(name, imported[name], None, tree, known, ctx)
     stmt, ann, val = defs[name]
     if val is None:
-        ctx.error(stmt, f"mutable module global '{name}' must have an initial value")
+        if not is_imported:
+            ctx.error(stmt, f"mutable module global '{name}' must have an initial value")
+        return _resolve_imported_global(name, stmt, ann, tree, known, ctx)
     is_none = isinstance(val, ast.Constant) and val.value is None
     if is_none and ann is None:
         ctx.error(
@@ -1828,10 +1911,33 @@ def _register_one_global(
             f"cannot infer type of mutable module global '{name}'; "
             "add a type annotation",
         )
-    ctx.global_boxes[name] = ctx.new_name(f"glob_{name}")
-    if ast.unparse(inferred) not in _LIST_GLOBAL_TYPES:
+    return stmt, inferred, val, False
+
+
+def _register_one_global(
+    name: str,
+    tree: ast.Module,
+    imported: dict[str, ast.AST],
+    defs: dict[str, tuple[ast.stmt, ast.expr | None, ast.expr | None]],
+    known: _Known,
+    ctx: Ctx,
+) -> None:
+    origin, inferred, val, is_imported = _resolve_global_type(
+        name, tree, imported, defs, known, ctx
+    )
+    ctx.global_boxes[name] = f"$glob_{name}"
+    use_list = (
+        not is_imported
+        and ast.unparse(inferred) in _LIST_GLOBAL_TYPES
+        and _is_const_global_literal(val)
+    )
+    if not use_list:
         ctx.global_boxed[name] = _get_or_create_box_class(
-            _box_field_type(inferred), stmt, ctx, with_init=True
+            _box_field_type(inferred),
+            origin,
+            ctx,
+            with_init=True,
+            cls_name=f"$GBox_{name}",
         )
 
 
@@ -1845,10 +1951,39 @@ def prepare_globals(tree: ast.Module, ctx: Ctx) -> None:
     ctx.processor = ""
 
 
+def _has_module_def(tree: ast.Module | None, name: str) -> bool:
+    if tree is None:
+        return False
+    for stmt in tree.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.target.id == name:
+                return True
+        elif (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and stmt.targets[0].id == name
+        ):
+            return True
+    return False
+
+
+def _imported_global_names(node: ast.ImportFrom, ctx: Ctx) -> list[str]:
+    """Return local names from ``node`` that need an imported-global box decl."""
+    names: list[str] = []
+    for alias in node.names:
+        local = alias.asname or alias.name
+        if local in ctx.global_boxes and not _has_module_def(ctx.module, local):
+            names.append(local)
+    return names
+
+
 def is_global_decl(node: ast.AST, ctx: Ctx) -> bool:
-    """Match a module-level definition of a mutable global."""
+    """Match a module-level definition or import of a mutable global."""
     if not ctx.global_boxes or ctx.func_stack or ctx.enclosing_class is not None:
         return False
+    if isinstance(node, ast.ImportFrom):
+        return bool(_imported_global_names(node, ctx))
     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
         return node.target.id in ctx.global_boxes
     if (
@@ -1860,12 +1995,49 @@ def is_global_decl(node: ast.AST, ctx: Ctx) -> bool:
     return False
 
 
-def lower_global_decl(node: ast.AST, ctx: Ctx) -> ast.AST:
-    """Lower ``count: int = 0`` to ``$glob_count: list[int] = [0]``."""
+def _make_global_decl(
+    name: str,
+    ann: ast.expr | None,
+    val: ast.expr,
+    ctx: Ctx,
+) -> ast.AnnAssign | None:
+    box_name = ctx.global_boxes[name]
+    boxed_cls = ctx.global_boxed.get(name)
+    if boxed_cls is not None:
+        return ast.AnnAssign(
+            target=ast.Name(box_name, ast.Store()),
+            annotation=ast.Name(boxed_cls, ast.Load()),
+            value=ast.Call(ast.Name(boxed_cls, ast.Load()), [val], []),
+            simple=1,
+        )
+    if ann is None:
+        return None
+    list_ann = ast.Subscript(ast.Name("list", ast.Load()), ann, ast.Load())
+    return ast.AnnAssign(
+        target=ast.Name(box_name, ast.Store()),
+        annotation=list_ann,
+        value=ast.List([val], ast.Load()),
+        simple=1,
+    )
+
+
+def lower_global_decl(node: ast.AST, ctx: Ctx) -> ast.AST | list[ast.stmt]:
+    """Lower ``count: int = 0`` or ``from other import count`` to a global box."""
+    if isinstance(node, ast.ImportFrom):
+        decls: list[ast.stmt] = [node]
+        decls.extend(
+            decl
+            for name in _imported_global_names(node, ctx)
+            if (decl := _make_global_decl(name, None, ast.Name(name, ast.Load()), ctx))
+            is not None
+        )
+        return decls
     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
         name = node.target.id
-        ann = copy.deepcopy(node.annotation)
-        val = node.value
+        ann: ast.expr | None = copy.deepcopy(node.annotation)
+        val: ast.expr | None = (
+            node.value if node.value is not None else ast.Name(name, ast.Load())
+        )
     elif (
         isinstance(node, ast.Assign)
         and len(node.targets) == 1
@@ -1877,24 +2049,10 @@ def lower_global_decl(node: ast.AST, ctx: Ctx) -> ast.AST:
         val = node.value
     else:
         return node
-    if ann is None or val is None:
+    if val is None:
         return node
-    box_name = ctx.global_boxes[name]
-    boxed_cls = ctx.global_boxed.get(name)
-    if boxed_cls is not None:
-        return ast.AnnAssign(
-            target=ast.Name(box_name, ast.Store()),
-            annotation=ast.Name(boxed_cls, ast.Load()),
-            value=ast.Call(ast.Name(boxed_cls, ast.Load()), [val], []),
-            simple=1,
-        )
-    list_ann = ast.Subscript(ast.Name("list", ast.Load()), ann, ast.Load())
-    return ast.AnnAssign(
-        target=ast.Name(box_name, ast.Store()),
-        annotation=list_ann,
-        value=ast.List([val], ast.Load()),
-        simple=1,
-    )
+    decl = _make_global_decl(name, ann, val, ctx)
+    return decl if decl is not None else node
 
 
 def _glob_sub(box_name: str, mode: ast.expr_context) -> ast.Subscript:

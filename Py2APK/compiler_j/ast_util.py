@@ -45,7 +45,7 @@ _METHOD_KINDS = ("property", "staticmethod")
 
 
 def method_kind(node: ast.AST) -> str:
-    """Return ``property``, ``staticmethod``, ``setter``, or an empty string."""
+    """Return ``property``, ``staticmethod``, ``setter``, ``deleter``, or ``""``."""
     found = getattr(node, "decorator_list", [])
     if len(found) != 1:
         return ""
@@ -54,10 +54,10 @@ def method_kind(node: ast.AST) -> str:
         return decorator.id if decorator.id in _METHOD_KINDS else ""
     if (
         isinstance(decorator, ast.Attribute)
-        and decorator.attr == "setter"
+        and decorator.attr in {"setter", "deleter"}
         and isinstance(decorator.value, ast.Name)
         and isinstance(node, ast.FunctionDef)
         and decorator.value.id == node.name
     ):
-        return "setter"
+        return decorator.attr
     return ""
