@@ -1,0 +1,24 @@
+{
+  "goal_slug": "dict-operator-protocol",
+  "certified_at": "2027-01-02T04:23:49.820214506Z",
+  "certified_by": "self",
+  "self_certified": true,
+  "self_certify_reason": "All 9 targeted test suites and JVM-vs-CPython idioms pass; no external reviewer was requested",
+  "evidence_file": "goals/dict-operator-protocol/evidence.md",
+  "note": "certified from review document: evidence.md",
+  "verified": true,
+  "evidence_kind": "review_document",
+  "commit_sha": "2ee89a1cb959a641a8afcffa923f4c3ccfdaae48",
+  "memory_required": true,
+  "memory_verified": true,
+  "memory": {
+    "required": true,
+    "status": "verified",
+    "prime": true,
+    "recall": true,
+    "writes": true,
+    "facts": true,
+    "handoff": true,
+    "verified": true
+  }
+}

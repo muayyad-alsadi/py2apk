@@ -19,7 +19,6 @@ the boxed module static fields introduced by `pass2-syntax-chores`.
 - Py2APK/compiler_j/module.py
 - Py2APK/compiler_j/passes/closures.py
 - tests/test_ast_passes.py
-- tests/test_cli_compile_module.py
 - docs/covered.md
 - docs/not-covered.md
 

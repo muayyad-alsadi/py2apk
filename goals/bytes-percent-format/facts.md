@@ -18,3 +18,7 @@
   concatenation for arbitrary non-UTF-8 `bytes` payloads).
 - Keep `"%b"` on `str` rejected to preserve CPython parity.
 - Touch `Py2APK/stdlib` after editing `Py2APK/stdlib/py2apk.py`.
+
+## Git Pin Points
+- goal first verification passed: `2ee89a1`
+- goal last verification passed: `2ee89a1`

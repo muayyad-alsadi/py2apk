@@ -1,0 +1,82 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "runtime-format-templates",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "b1a5b62883d9bbf052e7857746b63f4257c3dbf40c9fa12ac116dbba14c1ba2d",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "67df7c484e364bb5835495812b2595780535a35de757ffbecfaed3c8784d0cec",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/expr.py",
+        "kind": "file",
+        "hash": "acb92bfc7e7b7fb02d3afc8b6c00cf22cd23818a2ec41a2ecd2f127403588aee"
+      },
+      {
+        "path": "Py2APK/compiler_j/passes/text_formats.py",
+        "kind": "file",
+        "hash": "6441bd3e903007a48cc27fbec5947bcade4f3fb01c5c6ba745e771b004ce8dce"
+      },
+      {
+        "path": "Py2APK/stdlib/py2apk.py",
+        "kind": "file",
+        "hash": "030a2645f9d4b0666cee75cade9556d95a9a502a914ad2bbe9429c3466ed5537"
+      },
+      {
+        "path": "ROADMAP.md",
+        "kind": "file",
+        "hash": "cd1b3b83931f12db9fff098dacb3d7010572e0126a1181d74c1804698793e736"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "550a4c6ec783d8e0fcfa353b1c4a1aa898fa7f1a62054bb3b4fa71b16d066c0a"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "1c692f0371f36b12d7ee24aa020a3024e0fe0f35c3e97b2f61125a51d9f9bcae"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/runtime_format_templates.py",
+        "kind": "file",
+        "hash": "40e1f45e546886046067cfba831bf73cc42f066f5d2427e2c1a3b768079c4d3e"
+      },
+      {
+        "path": "tests/test_cli_compile_fstring.py",
+        "kind": "file",
+        "hash": "a0a68156f188e0adff7612ff5275585ca76eed119bb1c5954812494f4a810e96"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2027-01-02T04:23:43Z"
+}

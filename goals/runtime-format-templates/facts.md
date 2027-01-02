@@ -19,3 +19,7 @@
 - Keep compile-time literal/module-constant template lowering untouched
   as the fast path.
 - Touch `Py2APK/stdlib` after editing `Py2APK/stdlib/py2apk.py`.
+
+## Git Pin Points
+- goal first verification passed: `2ee89a1`
+- goal last verification passed: `2ee89a1`

@@ -29,32 +29,9 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 ## Summary
 - **Total Goals**: 42
 - 🟡 **Ready to Execute (Pending)**: 0 (0 independent ⚡, 0 unblocked 🔗)
-- 🔵 **In Progress (Claimed)**: 2
-- 🟢 **Implemented**: 34 (1 verified 📜, 33 stale ⚠️, 0 unverified)
+- 🟢 **Implemented**: 42 (8 verified 📜, 34 stale ⚠️, 0 unverified)
 - 🎯 **By Tier**: 2 immediate (Tier 1), 40 roadmap (Tier 2), 0 nice-to-have (Tier 3), 0 wont-fix (Tier 4)
-- 📋 **Execution Tasks Progress**: 667/712 completed (93%)
-
----
-
-## 🔵 In Progress (Claimed Goals)
-
-| Goal Package | Tier | Mode | Agent | Status & Note | Started |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`class-annotation-chores`](class-annotation-chores/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@antigravity` | in progress | 2027-01-02 03:43Z |
-| [`optional-slice-bounds`](optional-slice-bounds/goal.md) | `🗺️ Roadmap` | `🔗 Dep` | `@antigravity` | in progress | 2027-01-02 03:43Z |
-
----
-
-## 🟡 Ready to Execute (Pending Goals)
-
-| Goal Package | Tier | Mode & Sequence | Dependencies | Focus & Description | Launch Command |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| [`bytes-percent-format`](bytes-percent-format/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#51)` | Deps met: text-formats | Support bytes percent formatting including %b — Support `bytes % values` templates (including `b"%b"`, `b"%s"`, `b"%d"`, `b"%x"`... | `/goal goals/bytes-percent-format/goal.md` |
-| [`slice-objects`](slice-objects/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#52)` | Deps met: pass2-syntax-chores | Support first-class runtime slice objects and tuple subscripts — Support storing `slice(...)` objects in variables (`s = slice(1, 5, 2); xs[s]`, ... | `/goal goals/slice-objects/goal.md` |
-| [`cross-module-globals`](cross-module-globals/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#54)` | Deps met: pass2-syntax-chores | Support cross-module mutable globals — Support importing and mutating a module-level global variable across modules (`f... | `/goal goals/cross-module-globals/goal.md` |
-| [`callable-signatures`](callable-signatures/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#55)` | Deps met: pass2-syntax-chores | Support lambda *args/**kwargs, keyword calls, and multi-arity Callable values — Extend first-class function values (`py2apk$fn$`) to support `lambda *args, **kw... | `/goal goals/callable-signatures/goal.md` |
-| [`runtime-format-templates`](runtime-format-templates/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#56)` | Deps met: pass2-syntax-chores | Support runtime format templates, *args/**kwargs in str.format, and dynamic tuple % args — Support non-literal runtime format templates (`local_tmpl.format(...)`, `local_t... | `/goal goals/runtime-format-templates/goal.md` |
-| [`dict-operator-protocol`](dict-operator-protocol/goal.md) | `🗺️ Roadmap` | `🚢 SHIP 🔗 Ready (#57)` | Deps met: pass2-syntax-chores | Support unannotated empty dict merge and custom __or__/__ior__ operators — Support unannotated empty dict merge (`a = {}; a |= {...}`) via alias-safe type ... | `/goal goals/dict-operator-protocol/goal.md` |
+- 📋 **Execution Tasks Progress**: 712/712 completed (100%)
 
 ---
 
@@ -92,7 +69,15 @@ This index tracks all goal packages under `goals/`, their execution mode (Indepe
 | [`keyerror-message`](keyerror-message/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `b12cdbb` |
 | [`const-format-templates`](const-format-templates/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `8a2b216` |
 | [`compiler-gaps`](compiler-gaps/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `370ce6f` |
-| [`pass2-syntax-chores`](pass2-syntax-chores/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `92e98b3` |
+| [`pass2-syntax-chores`](pass2-syntax-chores/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `92e98b3` |
+| [`bytes-percent-format`](bytes-percent-format/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
 | [`aiohttp-client`](aiohttp-client/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `737a96c` |
+| [`class-annotation-chores`](class-annotation-chores/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
+| [`slice-objects`](slice-objects/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
+| [`optional-slice-bounds`](optional-slice-bounds/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
+| [`cross-module-globals`](cross-module-globals/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
+| [`callable-signatures`](callable-signatures/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
+| [`runtime-format-templates`](runtime-format-templates/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
+| [`dict-operator-protocol`](dict-operator-protocol/goal.md) | `🔗 Dep` | 🚢 SHIP | reviewed 📜 (L1) | Git Commit | `2ee89a1` |
 | [`async-suspend`](async-suspend/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `0ac31a1` |
 | [`async-nio`](async-nio/goal.md) | `🔗 Dep` | 🚢 SHIP | stale ⚠️ | Git Commit | `c40e7b1` |

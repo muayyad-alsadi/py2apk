@@ -16,3 +16,7 @@
 - Dispatch `|` and `|=` to user-defined `__or__` and `__ior__` methods
   on user classes (falling back to `__or__` when `__ior__` is absent,
   matching CPython).
+
+## Git Pin Points
+- goal first verification passed: `2ee89a1`
+- goal last verification passed: `2ee89a1`

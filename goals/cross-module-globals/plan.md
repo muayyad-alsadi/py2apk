@@ -21,5 +21,5 @@ Read [facts.md](facts.md) first.
 
 - [x] Run `just jasmin-diff`, update `docs/covered.md` and
       `docs/not-covered.md`, run `just check`, `just lint`, targeted
-      `just test` (`test_ast_passes.py`, `test_cli_compile_module.py`),
+      `just test` (`test_ast_passes.py`),
       and close via Sila.

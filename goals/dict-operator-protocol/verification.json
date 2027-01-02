@@ -1,0 +1,77 @@
+{
+  "version": "sila/verification/v2",
+  "goal_slug": "dict-operator-protocol",
+  "level": "L1",
+  "outcome": "passed",
+  "method": "evidence",
+  "spec_hash": "a7b32a1a282286d7c868939e2d495ffe1ad54747cd479ebaa557d1a9f3ec5d56",
+  "subject": {
+    "algorithm": "sha256",
+    "hash": "733877817b58e7c671c46e5c35436883ebcc8ffda51bae22d2afc63e1f2dce7c",
+    "paths": [
+      {
+        "path": "Py2APK/compiler_j/expr.py",
+        "kind": "file",
+        "hash": "acb92bfc7e7b7fb02d3afc8b6c00cf22cd23818a2ec41a2ecd2f127403588aee"
+      },
+      {
+        "path": "Py2APK/compiler_j/infer.py",
+        "kind": "file",
+        "hash": "e070bdd6bc4c938d54f8a0462172e726a2178ff532e79232e052aac0b5ccdbf3"
+      },
+      {
+        "path": "Py2APK/compiler_j/module.py",
+        "kind": "file",
+        "hash": "110dc6c5b3008ddfc0f6f0a4ac2ed266e3aa55e28a17a503a36ddae5f42a8b06"
+      },
+      {
+        "path": "docs/covered.md",
+        "kind": "file",
+        "hash": "550a4c6ec783d8e0fcfa353b1c4a1aa898fa7f1a62054bb3b4fa71b16d066c0a"
+      },
+      {
+        "path": "docs/not-covered.md",
+        "kind": "file",
+        "hash": "1c692f0371f36b12d7ee24aa020a3024e0fe0f35c3e97b2f61125a51d9f9bcae"
+      },
+      {
+        "path": "go.mod",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "go.work.sum",
+        "kind": "missing",
+        "hash": ""
+      },
+      {
+        "path": "tests/idioms/dict_operator_protocol.py",
+        "kind": "file",
+        "hash": "242f3c74e46edeb5f8635d44cf5c627cfc682d6be058d5cf7b0c15dae4f37a43"
+      },
+      {
+        "path": "tests/test_cli_compile_collections.py",
+        "kind": "file",
+        "hash": "f58f306c1db75d7b7d39573c405800a95313af7ee0eae1fda3fddb7bfc68ff23"
+      }
+    ]
+  },
+  "environment": {
+    "go_version": "go1.27.5",
+    "os": "linux",
+    "arch": "amd64",
+    "sila_version": "v1.2.8",
+    "bwrap": "bubblewrap 0.13.1"
+  },
+  "verified_at": "2027-01-02T04:23:49Z"
+}

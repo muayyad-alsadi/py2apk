@@ -15,3 +15,7 @@
   call-ABI redesign for first-class function values (`py2apk$fn$`
   overloads or varargs/kwargs dispatch conventions) without regressing
   zero-overhead fixed-arity lambdas.
+
+## Git Pin Points
+- goal first verification passed: `2ee89a1`
+- goal last verification passed: `2ee89a1`

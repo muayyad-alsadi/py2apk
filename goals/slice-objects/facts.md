@@ -17,3 +17,7 @@
 - Keep inline `xs[slice(...)]` fast path from `pass2-syntax-chores`
   allocating zero `Slice` objects.
 - Touch `Py2APK/stdlib` after editing `Py2APK/stdlib/py2apk.py`.
+
+## Git Pin Points
+- goal first verification passed: `2ee89a1`
+- goal last verification passed: `2ee89a1`
